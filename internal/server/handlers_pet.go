@@ -128,6 +128,11 @@ func (s *Server) SetPetState(state, bubble, toolName, detail string) {
 	snap := s.petState
 	s.petMu.Unlock()
 
+	switch state {
+	case "thinking", "reading", "working", "waiting_approval", "celebrating", "confused":
+		s.callHost("pet.peek", map[string]any{"peek": false})
+	}
+
 	s.emitWailsEvent("pet:state", snap)
 }
 

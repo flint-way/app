@@ -1,55 +1,80 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
-  Bot,
-  Brain,
+  Atom,
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Copy,
+  Cpu,
   FlaskConical,
   FileText,
+  Globe,
   History,
   ListTodo,
   Loader2,
+  PenLine,
   RotateCcw,
+  Search,
   ShieldCheck,
   ShieldAlert,
-  Sparkles,
   User,
-  Wrench,
+  Wifi,
   XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
+import { FlintLogo } from '@/components/FlintLogo';
 import { cn, fmtStepDur, formatMaybeJSON, summarizeOutput, toolMeta } from '@/lib/utils';
 import type { AssistantTurnData, DryRunNoticeData, ToolGroup, UserMessageData } from '@/lib/types';
 
 const QUICK_PROMPTS = [
   {
-    title: '代码库架构导览',
-    desc: '自动检索项目文件并汇总核心链路',
-    prompt: '用 find_files 和 grep_search 梳理当前项目的核心架构与模块分工。',
+    title: '规划今日待办与节奏',
+    desc: '结合个人记忆梳理今天最重要的三件事',
+    prompt: '帮我梳理今天的待办清单与优先级安排，给出可执行的推进节奏。',
+    icon: ListTodo,
   },
   {
-    title: '运行全量测试',
-    desc: '审批后执行受控测试并解读报告',
-    prompt: '帮我运行 go test ./... 并分析所有测试结果。',
+    title: '联网深研与方案对比',
+    desc: '自动搜集最新资料并用表格总结差异',
+    prompt: '帮我联网搜索并对比以下主题的核心差异，用 Markdown 表格给出结论：',
+    icon: Globe,
   },
   {
-    title: '带任务清单的深度巡检',
-    desc: '实时展示 Live Task Checklist 推进进度',
-    prompt: '请先使用 update_steps 制定 4 步计划，然后检查 server/ 和 agent/ 是否有潜在边界问题。',
+    title: '本地文档提炼与问答',
+    desc: '直接把文件拖进窗口，秒出重点与结论',
+    prompt: '请帮我阅读并提炼本地文档的核心结论、关键数据与行动项：',
+    icon: BookOpen,
   },
   {
-    title: '知识库检索问答',
-    desc: '按需调用 search_knowledge 获取依据',
-    prompt: '检索本地知识库，说明 Flintway 的工具安全与权限机制。',
+    title: '深度写作与思路润色',
+    desc: '起草邮件、方案、周报或精炼表达',
+    prompt: '请帮我起草一份结构清晰、语言精炼的文稿，主题是：',
+    icon: PenLine,
   },
 ];
+
+function getEditorialGreeting(): string {
+  const h = new Date().getHours();
+  if (h < 6) return '夜深了，今天想一起梳理点什么？';
+  if (h < 12) return '上午好，今天想先搞定什么？';
+  if (h < 18) return '下午好，有什么可以帮你的？';
+  return '晚上好，今天想聊点什么？';
+}
+
+function fmtZhElapsed(ms: number): string {
+  const totalSec = Math.max(1, Math.round(ms / 1000));
+  if (totalSec < 60) return `${totalSec}秒`;
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return sec > 0 ? `${min}分${sec}秒` : `${min}分`;
+}
 
 function ToolGroupRow({ group }: { group: ToolGroup }) {
   const { previewFile } = useFlintway();
@@ -261,10 +286,179 @@ function DryRunNotice({ data }: { data: DryRunNoticeData }) {
   );
 }
 
+function ProcessTimeline({ data }: { data: AssistantTurnData }) {
+  const hasReasoning = Boolean(data.reasoning?.trim());
+  const toolCount = data.toolGroups.length;
+  const isStreaming = data.status === 'streaming';
+  const isWorking = isStreaming && !data.content;
+
+  const [open, setOpen] = useState(isWorking);
+  const [toolsExpanded, setToolsExpanded] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const userToggledRef = useRef(false);
+
+  useEffect(() => {
+    if (!isStreaming) return;
+    const timer = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [isStreaming]);
+
+  useEffect(() => {
+    if (userToggledRef.current) return;
+    if (isWorking) {
+      setOpen(true);
+    } else if (!isStreaming) {
+      setOpen(false);
+    }
+  }, [isWorking, isStreaming]);
+
+  const totalToolMs = useMemo(
+    () =>
+      data.toolGroups.reduce(
+        (acc, g) => acc + g.calls.reduce((s, c) => s + (c.durationMs || 0), 0),
+        0
+      ),
+    [data.toolGroups]
+  );
+
+  const elapsedMs = useMemo(() => {
+    if (isStreaming && data.startedAt) return Math.max(0, nowTick - data.startedAt);
+    if (data.finishedAt && data.startedAt && data.finishedAt > data.startedAt) {
+      return data.finishedAt - data.startedAt;
+    }
+    return totalToolMs;
+  }, [isStreaming, nowTick, data.startedAt, data.finishedAt, totalToolMs]);
+
+  const activeGroup = useMemo(
+    () => [...data.toolGroups].reverse().find((g) => g.calls.some((c) => c.phase === 'start')),
+    [data.toolGroups]
+  );
+
+  const hasError = useMemo(
+    () => data.toolGroups.some((g) => g.calls.some((c) => c.phase === 'error')),
+    [data.toolGroups]
+  );
+
+  const mergedToolSummary = useMemo(() => {
+    if (data.toolGroups.length === 0) return '';
+    if (activeGroup) {
+      const meta = toolMeta(activeGroup.name);
+      const brief = [...activeGroup.calls].reverse().find((c) => c.brief)?.brief;
+      return brief ? `正在${meta.label} · ${brief}` : `正在${meta.label}…`;
+    }
+    const uniqueLabels: string[] = [];
+    for (const g of data.toolGroups) {
+      const label = toolMeta(g.name).label;
+      if (!uniqueLabels.includes(label)) uniqueLabels.push(label);
+    }
+    const shown = uniqueLabels.slice(0, 3).map((l) => (l.startsWith('已') ? l : `已${l}`));
+    const suffix = uniqueLabels.length > 3 || data.toolGroups.length > 3 ? '等' : '';
+    return `${shown.join('，')}${suffix}`;
+  }, [data.toolGroups, activeGroup]);
+
+  const headerText = useMemo(() => {
+    if (isWorking) {
+      if (activeGroup) {
+        const meta = toolMeta(activeGroup.name);
+        return elapsedMs >= 1000
+          ? `正在${meta.label}，已用时 ${fmtZhElapsed(elapsedMs)}`
+          : `正在${meta.label}…`;
+      }
+      return elapsedMs >= 1000
+        ? `深度思考中，已用时 ${fmtZhElapsed(elapsedMs)}`
+        : '深度思考中…';
+    }
+    if (elapsedMs >= 1000) return `已完成，用时 ${fmtZhElapsed(elapsedMs)}`;
+    return '已完成分析';
+  }, [isWorking, activeGroup, elapsedMs]);
+
+  return (
+    <div className="mb-3">
+      <button
+        type="button"
+        onClick={() => {
+          userToggledRef.current = true;
+          setOpen((v) => !v);
+        }}
+        className={cn(
+          'group/hdr inline-flex items-center gap-1.5 py-0.5 text-[13px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] cursor-pointer',
+          hasError && !isWorking && 'text-[var(--danger)]'
+        )}
+      >
+        <span className={cn('tabular-nums', isWorking && 'fw-thinking-shimmer text-[var(--text-secondary)]')}>
+          {headerText}
+        </span>
+        <span className="text-[var(--text-muted)]/80 group-hover/hdr:text-[var(--text-primary)]">
+          {open ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+        </span>
+      </button>
+
+      {open && (
+        <div className="fw-msg-in mt-2 border-y border-[var(--border-subtle)]/75 py-3 space-y-2.5 text-[13px]">
+          {hasReasoning && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2 text-[var(--text-muted)]">
+                <Atom className={cn('h-3.5 w-3.5 shrink-0', isWorking && 'animate-spin [animation-duration:6s] text-[var(--accent)]')} />
+                <span>{isWorking ? '正在分析…' : '已完成分析'}</span>
+              </div>
+              <div className="max-h-72 overflow-y-auto border-l-2 border-[var(--border-subtle)]/90 pl-3 whitespace-pre-wrap text-[12.5px] leading-[1.68] text-[var(--text-muted)]/85">
+                {data.reasoning}
+              </div>
+            </div>
+          )}
+
+          {toolCount > 0 && (
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => setToolsExpanded((v) => !v)}
+                className="group/tools flex w-full items-center gap-2 rounded-md py-0.5 text-left text-[13px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {activeGroup ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
+                ) : (
+                  <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                )}
+                <span className="min-w-0 truncate">{mergedToolSummary}</span>
+                {totalToolMs > 0 && !activeGroup && (
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-muted)]/80">
+                    · {fmtStepDur(totalToolMs)}
+                  </span>
+                )}
+                <span className="ml-auto shrink-0 text-[var(--text-muted)]/70 group-hover/tools:text-[var(--text-primary)]">
+                  {toolsExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                </span>
+              </button>
+              {toolsExpanded && (
+                <div className="fw-msg-in pl-4 pt-1 space-y-1.5">
+                  {data.toolGroups.map((grp) => (
+                    <ToolGroupRow key={grp.key} group={grp} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {data.retries.length > 0 && (
+            <div className="space-y-1">
+              {data.retries.map((r) => (
+                <div key={r.id} className="flex items-center gap-2 text-[13px] text-[var(--text-muted)]">
+                  <Wifi className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                  <span className="leading-snug">{r.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AssistantBubble({ data }: { data: AssistantTurnData }) {
   const { sendMessage, busy } = useFlintway();
-  const [reasonOpen, setReasonOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  const hasProcess = Boolean(data.reasoning?.trim() || data.toolGroups.length > 0 || data.retries.length > 0);
 
   const handleCopy = () => {
     void navigator.clipboard.writeText(data.content || '');
@@ -274,60 +468,20 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
   };
 
   return (
-    <div className={cn('group flex items-start gap-2.5', data.interrupted && 'opacity-60')}>
-      <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent-hover)]">
-        <Bot className="h-3.5 w-3.5" />
+    <div className={cn('fw-msg-in group flex items-start gap-2.5', data.interrupted && 'opacity-60')}>
+      <div className="fw-logo-trigger mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center text-[var(--text-primary)]">
+        <FlintLogo className="h-5 w-5" active={data.status === 'streaming'} interactive />
       </div>
       <div className="min-w-0 flex-1 space-y-2">
-        {/* Reasoning Block */}
-        {data.reasoning && (
-          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-            <button
-              type="button"
-              onClick={() => setReasonOpen((v) => !v)}
-              className="flex w-full items-center justify-between px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              <span className="flex items-center gap-1.5 font-medium">
-                <Brain className="h-3.5 w-3.5 text-[var(--accent)]" />
-                深度思考过程
-              </span>
-              {reasonOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-            </button>
-            {reasonOpen && (
-              <div className="border-t border-[var(--border-subtle)] px-3 py-2 text-xs leading-relaxed text-[var(--text-muted)] whitespace-pre-wrap">
-                {data.reasoning}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Retry / Failover notices */}
-        {data.retries.map((r) => (
-          <div
-            key={r.id}
-            className="flex items-center gap-1.5 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300"
-          >
-            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-            <span>{r.message}</span>
-          </div>
-        ))}
-
-        {/* Tool Groups */}
-        {data.toolGroups.length > 0 && (
-          <div className="space-y-1.5">
-            {data.toolGroups.map((grp) => (
-              <ToolGroupRow key={grp.key} group={grp} />
-            ))}
-          </div>
-        )}
+        {hasProcess && <ProcessTimeline data={data} />}
 
         {/* Main Content */}
         {data.content ? (
           <MarkdownRenderer content={data.content} streaming={data.status === 'streaming'} />
-        ) : data.status === 'streaming' ? (
+        ) : data.status === 'streaming' && !hasProcess ? (
           <div className="flex items-center gap-2 py-1 text-xs text-[var(--text-muted)]">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-            <span>思考与编排中…</span>
+            <span className="fw-thinking-shimmer font-medium">思考与检索中…</span>
           </div>
         ) : null}
 
@@ -352,7 +506,7 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
                 onClick={handleCopy}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
-                {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
                 <span>复制</span>
               </button>
             )}
@@ -384,6 +538,8 @@ export function ChatPane() {
     sessions,
     sessionTabs,
     currentSessionId,
+    currentModel,
+    setActiveView,
     switchSession,
     liveSteps,
     entries,
@@ -492,43 +648,61 @@ export function ChatPane() {
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 py-6"
       >
-        <div className="mx-auto max-w-3xl space-y-6">
+        <div className="mx-auto max-w-[760px] space-y-6">
           {entries.length === 0 ? (
-            <section className="flex flex-col items-center justify-center py-12 text-center">
-              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-sm">
-                <img src="/brand.svg" alt="Flintway" className="h-7 w-7 object-contain" />
+            <section className="fw-msg-in flex flex-col items-center justify-center py-10 text-center">
+              <div
+                title="悬停触发线性重绘 · 点击擦出火石火花"
+                className="fw-logo-trigger fw-hero-float mb-5 flex h-14 w-14 items-center justify-center text-[var(--text-primary)]"
+              >
+                <FlintLogo className="h-12 w-12" animated interactive />
               </div>
-              <div className="mb-1.5 flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                <Sparkles className="h-3 w-3 text-[var(--accent)]" />
-                <span>Flintway · Agentic Workspace</span>
-              </div>
-              <h1 className="mt-2 text-xl font-semibold tracking-tight text-[var(--text-primary)]">
-                想一起构建或排查什么？
+              <h1 className="font-editorial text-[26px] sm:text-[30px] font-medium tracking-tight text-[var(--text-primary)]">
+                {getEditorialGreeting()}
               </h1>
-              <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[var(--text-muted)]">
-                输入 <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 font-mono">@文件名</code>{' '}
-                引用工作区文件，输入{' '}
-                <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 font-mono">/</code>{' '}
-                使用快捷指令，按{' '}
-                <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 font-mono">Ctrl+Shift+P</code>{' '}
-                打开命令面板。
+              <p className="mt-2 max-w-md text-xs leading-relaxed text-[var(--text-muted)]">
+                按 <code className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono">Alt+Space</code> 随时呼出悬浮速问，直接拖入本地文件或输入{' '}
+                <code className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono">/</code> 使用快捷指令。
               </p>
 
-              <div className="mt-7 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {QUICK_PROMPTS.map((card) => (
-                  <button
-                    key={card.title}
-                    type="button"
-                    onClick={() => void sendMessage(card.prompt)}
-                    className="group rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-left transition-all hover:border-[var(--accent)]/50 hover:bg-[var(--bg-elevated)] cursor-pointer"
-                  >
-                    <div className="flex items-center justify-between text-xs font-medium text-[var(--text-primary)]">
-                      <span>{card.title}</span>
-                      <Wrench className="h-3.5 w-3.5 text-[var(--text-muted)] transition-colors group-hover:text-[var(--accent)]" />
+              {/* 首次使用极简模型配置引导（未配置模型时展示） */}
+              {!currentModel && (
+                <div className="mt-5 flex w-full max-w-lg items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-4 py-3 text-left">
+                  <div className="flex items-center gap-2.5">
+                    <Cpu className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                    <div>
+                      <div className="text-xs font-medium text-[var(--text-primary)]">欢迎使用 Flintway 个人全能助手</div>
+                      <div className="text-[11px] text-[var(--text-secondary)]">先配置一个模型服务商和 API Key，即可开始对话</div>
                     </div>
-                    <div className="mt-1 text-[11px] text-[var(--text-muted)]">{card.desc}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('models')}
+                    className="shrink-0 rounded-full bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-90 cursor-pointer"
+                  >
+                    去配置
                   </button>
-                ))}
+                </div>
+              )}
+
+              <div className="mt-7 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {QUICK_PROMPTS.map((card) => {
+                  const Icon = card.icon;
+                  return (
+                    <button
+                      key={card.title}
+                      type="button"
+                      onClick={() => void sendMessage(card.prompt)}
+                      className="fw-card-lift group rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-left hover:border-[var(--accent)]/40 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between text-[13px] font-medium text-[var(--text-primary)]">
+                        <span>{card.title}</span>
+                        <Icon className="h-4 w-4 text-[var(--text-muted)] transition-colors group-hover:text-[var(--accent)]" />
+                      </div>
+                      <div className="mt-1 text-xs text-[var(--text-muted)]">{card.desc}</div>
+                    </button>
+                  );
+                })}
               </div>
             </section>
           ) : (

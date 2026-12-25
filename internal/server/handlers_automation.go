@@ -144,7 +144,7 @@ func (s *Server) loadAutomationLocked() {
 		return
 	}
 	s.autoLoaded = true
-	s.clipEnabled = true
+	s.clipEnabled = false
 	dir := s.resolveAutomationDir()
 	if raw, err := os.ReadFile(filepath.Join(dir, "archive_rules.json")); err == nil {
 		var doc struct {

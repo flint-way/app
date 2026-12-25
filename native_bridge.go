@@ -22,17 +22,21 @@ import (
 // desktopHost 实现 server.Host：把统一桥接层的原生动作委派给 Wails 窗口与对话框。
 // HTTP 服务先于窗口启动，故用带锁的延迟注入（attach）。
 type desktopHost struct {
-	mu       sync.RWMutex
-	app      *application.App
-	win      application.Window
-	quickWin application.Window
-	petWin   application.Window
-	tray     *application.SystemTray
-	srv      *server.Server
-	url      string
-	cfg      *configStore
-	pinned   atomic.Bool
-	quitting atomic.Bool // 托盘「退出」置位，放行 WindowClosing 钩子
+	mu            sync.RWMutex
+	app           *application.App
+	win           application.Window
+	quickWin      application.Window
+	petWin        application.Window
+	tray          *application.SystemTray
+	srv           *server.Server
+	url           string
+	cfg           *configStore
+	pinned        atomic.Bool
+	quitting      atomic.Bool // 托盘「退出」置位，放行 WindowClosing 钩子
+	petDragStartX int
+	petDragStartY int
+	petDocked     string // "" | "left" | "right"
+	petPeeking    bool
 }
 
 func (h *desktopHost) attach(app *application.App, win application.Window) {
@@ -87,9 +91,26 @@ func (h *desktopHost) ensurePetWindow() application.Window {
 		e.Cancel()
 		pw.Hide()
 	})
+	wa := h.petWorkArea(pw)
+	pw.SetPosition(wa.X+wa.Width-220, wa.Y+wa.Height-280)
+	h.petDocked = "right"
 	h.petWin = pw
 	h.mu.Unlock()
 	return pw
+}
+
+func (h *desktopHost) petWorkArea(pw application.Window) application.Rect {
+	if pw != nil {
+		if scr, err := pw.GetScreen(); err == nil && scr != nil {
+			if scr.WorkArea.Width > 0 && scr.WorkArea.Height > 0 {
+				return scr.WorkArea
+			}
+			if scr.Bounds.Width > 0 && scr.Bounds.Height > 0 {
+				return scr.Bounds
+			}
+		}
+	}
+	return application.Rect{X: 0, Y: 0, Width: 1920, Height: 1040}
 }
 
 func (h *desktopHost) Available() bool {
@@ -254,6 +275,123 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 		pw.Show()
 		pw.Focus()
 		return map[string]any{"ok": true, "visible": true}, nil
+	case "pet.dragStart":
+		pw := h.ensurePetWindow()
+		if pw == nil {
+			return nil, fmt.Errorf("伴侣窗口尚未就绪")
+		}
+		x, y := pw.Position()
+		h.mu.Lock()
+		h.petDragStartX = x
+		h.petDragStartY = y
+		h.petPeeking = false
+		h.mu.Unlock()
+		return map[string]any{"ok": true, "x": x, "y": y}, nil
+	case "pet.dragMove":
+		pw := h.ensurePetWindow()
+		if pw == nil {
+			return nil, fmt.Errorf("伴侣窗口尚未就绪")
+		}
+		dx, dy := 0, 0
+		if v, ok := args["dx"].(float64); ok {
+			dx = int(v)
+		}
+		if v, ok := args["dy"].(float64); ok {
+			dy = int(v)
+		}
+		h.mu.RLock()
+		nx, ny := h.petDragStartX+dx, h.petDragStartY+dy
+		h.mu.RUnlock()
+		pw.SetPosition(nx, ny)
+		return map[string]any{"ok": true, "x": nx, "y": ny}, nil
+	case "pet.dragEnd":
+		pw := h.ensurePetWindow()
+		if pw == nil {
+			return nil, fmt.Errorf("伴侣窗口尚未就绪")
+		}
+		x, y := pw.Position()
+		w, hh := pw.Size()
+		wa := h.petWorkArea(pw)
+		if y < wa.Y {
+			y = wa.Y
+		} else if y+hh > wa.Y+wa.Height {
+			y = wa.Y + wa.Height - hh
+		}
+		docked := ""
+		const snapThreshold = 56
+		if x <= wa.X+snapThreshold {
+			docked = "left"
+			x = wa.X
+		} else if x+w >= wa.X+wa.Width-snapThreshold {
+			docked = "right"
+			x = wa.X + wa.Width - w
+		}
+		pw.SetPosition(x, y)
+		h.mu.Lock()
+		h.petDocked = docked
+		h.petPeeking = false
+		h.mu.Unlock()
+		return map[string]any{"ok": true, "x": x, "y": y, "docked": docked}, nil
+	case "pet.dock":
+		pw := h.ensurePetWindow()
+		if pw == nil {
+			return nil, fmt.Errorf("伴侣窗口尚未就绪")
+		}
+		side := argString(args, "side")
+		_, y := pw.Position()
+		w, hh := pw.Size()
+		wa := h.petWorkArea(pw)
+		if y < wa.Y {
+			y = wa.Y
+		} else if y+hh > wa.Y+wa.Height {
+			y = wa.Y + wa.Height - hh
+		}
+		x := wa.X + wa.Width - w
+		if side == "left" {
+			x = wa.X
+		} else {
+			side = "right"
+		}
+		pw.SetPosition(x, y)
+		h.mu.Lock()
+		h.petDocked = side
+		h.petPeeking = false
+		h.mu.Unlock()
+		return map[string]any{"ok": true, "x": x, "y": y, "docked": side}, nil
+	case "pet.peek":
+		pw := h.ensurePetWindow()
+		if pw == nil {
+			return nil, fmt.Errorf("伴侣窗口尚未就绪")
+		}
+		peek, _ := args["peek"].(bool)
+		h.mu.RLock()
+		docked := h.petDocked
+		h.mu.RUnlock()
+		if docked == "" {
+			return map[string]any{"ok": true, "docked": "", "peeking": false}, nil
+		}
+		_, y := pw.Position()
+		w, _ := pw.Size()
+		wa := h.petWorkArea(pw)
+		var x int
+		if docked == "left" {
+			if peek {
+				x = wa.X - w/2
+			} else {
+				x = wa.X
+			}
+		} else {
+			if peek {
+				x = wa.X + wa.Width - w/2
+			} else {
+				x = wa.X + wa.Width - w
+			}
+		}
+		pw.SetPosition(x, y)
+		h.mu.Lock()
+		h.petPeeking = peek
+		h.mu.Unlock()
+		return map[string]any{"ok": true, "docked": docked, "peeking": peek}, nil
 	case "screen.capture":
 		dataURL, err := captureScreenPNG()
 		if err != nil {

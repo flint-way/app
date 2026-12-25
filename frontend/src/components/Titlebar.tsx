@@ -2,20 +2,17 @@ import React from 'react';
 import {
   AppWindow,
   Copy,
-  Layers,
   Minus,
   Moon,
   PanelLeft,
   PanelRight,
   Pin,
   PinOff,
-  Sparkles,
   Square,
   Sun,
   X,
 } from 'lucide-react';
-import { toast } from 'sonner';
-import { api } from '@/lib/api';
+import { FlintLogo } from '@/components/FlintLogo';
 import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
 
@@ -28,7 +25,7 @@ export function Titlebar() {
     rightOpen,
     setRightOpen,
     proMode,
-    toggleProMode,
+    setActiveView,
   } = useUIStore();
   const {
     platformMode,
@@ -75,19 +72,20 @@ export function Titlebar() {
           <PanelLeft className="h-4 w-4" />
         </button>
 
-        <div className="flex items-center gap-1.5">
-          <img
-            src="/brand.svg"
-            alt="Flintway"
-            className="h-4 w-4 rounded-sm object-contain"
-          />
+        <button
+          type="button"
+          onClick={() => setActiveView('chat')}
+          title="Flintway · 悬停触发线性动效，点击擦出火花并返回对话"
+          className="no-drag fw-logo-trigger flex items-center gap-1.5 px-1 py-0.5 text-[var(--text-primary)] transition-opacity hover:opacity-90 cursor-pointer"
+        >
+          <FlintLogo className="h-5 w-5" animated interactive />
           <span className="text-xs font-semibold tracking-wider text-[var(--text-primary)]">
             Flintway
           </span>
           <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
             {platformMode === 'desktop' ? 'DESKTOP' : 'WEB'}
           </span>
-        </div>
+        </button>
 
         <span className="text-[var(--border-strong)]">/</span>
         <span
@@ -121,41 +119,7 @@ export function Titlebar() {
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => {
-            void api
-              .togglePet()
-              .then((res) => {
-                if (!res.ok) {
-                  toast.error(res.error || '切换桌面伴侣失败');
-                } else {
-                  toast.success(res.visible ? '已召唤桌面动漫伴侣' : '已隐藏桌面动漫伴侣');
-                }
-              })
-              .catch((e) => toast.error('切换失败: ' + (e as Error).message));
-          }}
-          title="召唤 / 隐藏桌面动漫伴侣 (Flint 酱)"
-          className="no-drag inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
-        >
-          <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-          <span className="hidden sm:inline">伴侣</span>
-        </button>
 
-        <button
-          type="button"
-          onClick={toggleProMode}
-          title={proMode ? '切换为精简个人助手视图' : '开启专业工作台 (显示终端、预演、回放、指标)'}
-          className={cn(
-            'no-drag inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors cursor-pointer',
-            proMode
-              ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-hover)]'
-              : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-          )}
-        >
-          <Layers className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">{proMode ? 'Pro' : '助手'}</span>
-        </button>
 
         <button
           type="button"

@@ -55,6 +55,12 @@ func TestClipboardClassifierAndHistory(t *testing.T) {
 		events = append(events, name)
 		mu.Unlock()
 	})
+	h := srv.Handler()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/automation/clipboard/toggle", bytes.NewBufferString(`{"enabled":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("toggle clipboard = %d", rec.Code)
+	}
 
 	entry, added := srv.ProcessClipboardText("https://example.com/docs")
 	if !added || entry.Kind != "url" {

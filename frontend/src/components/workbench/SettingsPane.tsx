@@ -88,9 +88,9 @@ export function SettingsPane() {
 
         <div className="flex items-center justify-between gap-4 text-xs">
           <div>
-            <div className="text-[var(--text-secondary)]">专业工作台模式 (Pro Workbench)</div>
+            <div className="text-[var(--text-secondary)]">开发者模式（高级调试工作台）</div>
             <div className="text-[10px] text-[var(--text-muted)]">
-              开启后显示终端、时间旅行预演、轨迹回放、风控审计与指标面板
+              默认关闭以保持极简个人助手视图；开启后显示终端、时间旅行、轨迹回放、风控权限与指标面板
             </div>
           </div>
           <Switch

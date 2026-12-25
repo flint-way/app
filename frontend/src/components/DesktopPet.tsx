@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { onWailsEvent } from '@/lib/wails';
 import type { PetActionState, PetState } from '@/lib/types';
@@ -15,7 +15,13 @@ const STATE_LABEL: Record<PetActionState, string> = {
   confused: '出了点状况',
 };
 
-function ChibiCharacter({ state }: { state: PetActionState }) {
+function ChibiCharacter({
+  state,
+  tiltClass,
+}: {
+  state: PetActionState;
+  tiltClass?: string;
+}) {
   const isSleeping = state === 'sleeping';
   const isThinking = state === 'thinking';
   const isReading = state === 'reading';
@@ -33,7 +39,7 @@ function ChibiCharacter({ state }: { state: PetActionState }) {
   return (
     <svg
       viewBox="0 0 180 190"
-      className={`h-36 w-36 drop-shadow-[0_10px_18px_rgba(0,0,0,0.45)] transition-transform duration-300 ${bounceClass}`}
+      className={`h-36 w-36 drop-shadow-[0_10px_18px_rgba(0,0,0,0.45)] transition-transform duration-300 ${bounceClass} ${tiltClass || ''}`}
       aria-label={`Flint 酱 (${STATE_LABEL[state]})`}
     >
       <defs>
@@ -47,24 +53,20 @@ function ChibiCharacter({ state }: { state: PetActionState }) {
         </linearGradient>
       </defs>
 
-      {/* 地面柔影 */}
       <ellipse cx="90" cy="176" rx="46" ry="8" fill="rgba(0,0,0,0.28)" />
 
-      {/* 身体（连帽卫衣） */}
       <path
         d="M52 122 C52 106, 128 106, 128 122 L134 166 C134 172, 46 172, 46 166 Z"
         fill="url(#flintHoodie)"
         stroke="#475569"
         strokeWidth="2"
       />
-      {/* 胸前星徽 */}
       <circle cx="90" cy="142" r="9" fill="#38bdf8" opacity="0.22" />
       <path
         d="M90 135 L92 140 L97 140 L93 143 L94.5 148 L90 145 L85.5 148 L87 143 L83 140 L88 140 Z"
         fill="#38bdf8"
       />
 
-      {/* 手臂动作变化 */}
       {isApproval ? (
         <>
           <path d="M52 126 L30 92" stroke="#1e293b" strokeWidth="14" strokeLinecap="round" />
@@ -88,9 +90,7 @@ function ChibiCharacter({ state }: { state: PetActionState }) {
         </>
       )}
 
-      {/* 后发 */}
       <circle cx="90" cy="70" r="48" fill="url(#flintHair)" />
-      {/* 呆毛 */}
       <path
         d="M90 22 C86 6, 106 4, 102 22"
         fill="none"
@@ -98,24 +98,19 @@ function ChibiCharacter({ state }: { state: PetActionState }) {
         strokeWidth="5"
         strokeLinecap="round"
       />
-      {/* 猫耳发饰 */}
       <path d="M50 42 L42 18 L66 30 Z" fill="#4f46e5" />
       <path d="M130 42 L138 18 L114 30 Z" fill="#4f46e5" />
       <path d="M50 38 L46 24 L61 31 Z" fill="#f472b6" opacity="0.7" />
       <path d="M130 38 L134 24 L119 31 Z" fill="#f472b6" opacity="0.7" />
 
-      {/* 脸部 */}
       <ellipse cx="90" cy="76" rx="40" ry="36" fill="#fde6d8" />
-      {/* 刘海 */}
       <path
         d="M48 64 C54 38, 126 38, 132 64 C120 54, 106 60, 96 52 C86 62, 72 54, 60 62 Z"
         fill="url(#flintHair)"
       />
-      {/* 腮红 */}
       <ellipse cx="64" cy="86" rx="6" ry="3.2" fill="#fb7185" opacity="0.45" />
       <ellipse cx="116" cy="86" rx="6" ry="3.2" fill="#fb7185" opacity="0.45" />
 
-      {/* 眼睛状态 */}
       {isSleeping ? (
         <>
           <path d="M64 76 Q71 82 78 76" fill="none" stroke="#1e293b" strokeWidth="3" strokeLinecap="round" />
@@ -143,7 +138,6 @@ function ChibiCharacter({ state }: { state: PetActionState }) {
         </>
       )}
 
-      {/* 嘴巴 */}
       {isCelebrating ? (
         <path d="M83 90 Q90 99 97 90 Z" fill="#f43f5e" />
       ) : isThinking || isConfused ? (
@@ -152,7 +146,6 @@ function ChibiCharacter({ state }: { state: PetActionState }) {
         <path d="M84 91 Q90 96 96 91" fill="none" stroke="#be123c" strokeWidth="2.3" strokeLinecap="round" />
       )}
 
-      {/* 状态道具：看书 / 笔记本电脑 / 思考云 / 求审批牌 */}
       {isReading && (
         <g transform="translate(52, 132)">
           <rect x="0" y="4" width="36" height="26" rx="3" fill="#fef3c7" stroke="#d97706" strokeWidth="2" />
@@ -197,6 +190,28 @@ export function DesktopPet() {
     updated_at: Date.now(),
   });
   const [menuOpen, setMenuOpen] = useState(false);
+  const [docked, setDocked] = useState<'left' | 'right' | ''>('right');
+  const [peeking, setPeeking] = useState(false);
+
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    rafId: number | null;
+    pendingDx: number;
+    pendingDy: number;
+  }>({
+    active: false,
+    moved: false,
+    startX: 0,
+    startY: 0,
+    rafId: null,
+    pendingDx: 0,
+    pendingDy: 0,
+  });
+  const hideTimerRef = useRef<number | null>(null);
+  const clickTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     void api
@@ -206,52 +221,166 @@ export function DesktopPet() {
       })
       .catch(() => {});
     return onWailsEvent<PetState>('pet:state', (next) => {
-      if (next && next.state) setPet(next);
+      if (next && next.state) {
+        setPet(next);
+        if (next.state !== 'idle' && next.state !== 'sleeping') {
+          setPeeking(false);
+        }
+      }
     });
   }, []);
 
-  const handleClick = () => {
-    setMenuOpen(false);
-    if (pet.state === 'waiting_approval' || pet.state === 'confused') {
-      void api.nativeCall('window.showMain');
-    } else {
-      void api.nativeCall('window.quickbar');
+  const clearHideTimer = () => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
     }
   };
 
-  const handleDoubleClick = () => {
-    setMenuOpen(false);
-    void api.nativeCall('window.showMain');
+  const scheduleHalfHide = (targetDocked = docked) => {
+    clearHideTimer();
+    if (!targetDocked || dragRef.current.active || menuOpen) return;
+    if (pet.state !== 'idle' && pet.state !== 'sleeping') return;
+    hideTimerRef.current = window.setTimeout(() => {
+      void api.nativeCall('pet.peek', { peek: true }).then((res) => {
+        if (res?.ok) setPeeking(Boolean(res.peeking));
+      });
+    }, 650);
   };
 
-  const handleContextMenu = (e: React.MouseEvent) => {
-    e.preventDefault();
-    setMenuOpen((v) => !v);
+  const handleMouseEnter = () => {
+    clearHideTimer();
+    if (peeking) {
+      setPeeking(false);
+      void api.nativeCall('pet.peek', { peek: false });
+    }
   };
+
+  const handleMouseLeave = () => {
+    scheduleHalfHide();
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    clearHideTimer();
+    setMenuOpen(false);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragRef.current = {
+      active: true,
+      moved: false,
+      startX: e.screenX,
+      startY: e.screenY,
+      rafId: null,
+      pendingDx: 0,
+      pendingDy: 0,
+    };
+    void api.nativeCall('pet.dragStart');
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d.active) return;
+    const dx = Math.round(e.screenX - d.startX);
+    const dy = Math.round(e.screenY - d.startY);
+    if (!d.moved && Math.hypot(dx, dy) > 4) {
+      d.moved = true;
+    }
+    if (!d.moved) return;
+    d.pendingDx = dx;
+    d.pendingDy = dy;
+    if (d.rafId === null) {
+      d.rafId = window.requestAnimationFrame(() => {
+        d.rafId = null;
+        if (d.active) {
+          void api.nativeCall('pet.dragMove', { dx: d.pendingDx, dy: d.pendingDy });
+        }
+      });
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d.active) return;
+    d.active = false;
+    if (d.rafId !== null) {
+      window.cancelAnimationFrame(d.rafId);
+      d.rafId = null;
+    }
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    if (d.moved) {
+      void api.nativeCall('pet.dragEnd').then((res) => {
+        const nextDock = (res?.docked as 'left' | 'right' | '') || '';
+        setDocked(nextDock);
+        setPeeking(false);
+        if (nextDock) {
+          scheduleHalfHide(nextDock);
+        }
+      });
+      return;
+    }
+
+    // 单击 vs 双击
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+      void api.nativeCall('window.showMain');
+    } else {
+      clickTimerRef.current = window.setTimeout(() => {
+        clickTimerRef.current = null;
+        if (pet.state === 'waiting_approval' || pet.state === 'confused') {
+          void api.nativeCall('window.showMain');
+        } else {
+          void api.nativeCall('window.quickbar');
+        }
+      }, 220);
+    }
+  };
+
+  const handleDockSide = (side: 'left' | 'right') => {
+    setMenuOpen(false);
+    void api.nativeCall('pet.dock', { side }).then(() => {
+      setDocked(side);
+      setPeeking(false);
+    });
+  };
+
+  const tiltClass =
+    peeking && docked === 'left'
+      ? 'rotate-12'
+      : peeking && docked === 'right'
+      ? '-rotate-12'
+      : '';
 
   return (
     <div
-      onContextMenu={handleContextMenu}
-      style={{ ['--wails-draggable' as string]: 'drag' }}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenuOpen((v) => !v);
+      }}
       className="relative flex h-screen w-screen flex-col items-center justify-end select-none bg-transparent pb-2"
     >
-      {/* 气泡提示 */}
-      {pet.bubble_enabled && pet.bubble && (
+      {pet.bubble_enabled && pet.bubble && !peeking && (
         <div
-          style={{ ['--wails-draggable' as string]: 'no-drag' }}
-          onClick={handleClick}
+          onClick={() => {
+            if (pet.state === 'waiting_approval' || pet.state === 'confused') {
+              void api.nativeCall('window.showMain');
+            } else {
+              void api.nativeCall('window.quickbar');
+            }
+          }}
           className="mb-1 max-w-[195px] cursor-pointer rounded-xl border border-white/15 bg-slate-900/90 px-2.5 py-1.5 text-center text-[11px] font-medium text-slate-100 shadow-lg backdrop-blur-md"
         >
           {pet.bubble}
         </div>
       )}
 
-      {/* 右键菜单 */}
       {menuOpen && (
-        <div
-          style={{ ['--wails-draggable' as string]: 'no-drag' }}
-          className="absolute top-2 right-2 z-20 w-32 rounded-lg border border-white/15 bg-slate-900/95 p-1 text-[11px] text-slate-100 shadow-xl backdrop-blur-md"
-        >
+        <div className="absolute top-2 right-2 z-20 w-32 rounded-lg border border-white/15 bg-slate-900/95 p-1 text-[11px] text-slate-100 shadow-xl backdrop-blur-md">
           <button
             type="button"
             onClick={() => {
@@ -261,6 +390,20 @@ export function DesktopPet() {
             className="block w-full rounded px-2 py-1 text-left hover:bg-white/10 cursor-pointer"
           >
             打开主窗口
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDockSide('left')}
+            className="block w-full rounded px-2 py-1 text-left hover:bg-white/10 cursor-pointer"
+          >
+            贴靠左边隐藏
+          </button>
+          <button
+            type="button"
+            onClick={() => handleDockSide('right')}
+            className="block w-full rounded px-2 py-1 text-left hover:bg-white/10 cursor-pointer"
+          >
+            贴靠右边隐藏
           </button>
           <button
             type="button"
@@ -285,15 +428,14 @@ export function DesktopPet() {
         </div>
       )}
 
-      {/* 角色本体 */}
       <div
-        style={{ ['--wails-draggable' as string]: 'no-drag' }}
-        onClick={handleClick}
-        onDoubleClick={handleDoubleClick}
-        title="单击快速提问 / 双击打开主窗口 / 右键菜单 / 顶部可拖拽"
-        className="cursor-pointer transition-transform hover:scale-105 active:scale-95"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        title="按住拖拽（拖到屏幕左右边缘自动靠边隐藏一半）/ 单击速问 / 双击主窗口 / 右键菜单"
+        className="cursor-grab active:cursor-grabbing transition-transform hover:scale-105"
       >
-        <ChibiCharacter state={pet.state} />
+        <ChibiCharacter state={pet.state} tiltClass={tiltClass} />
       </div>
     </div>
   );
