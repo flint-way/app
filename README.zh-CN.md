@@ -71,8 +71,8 @@
 | :--- | :--- | :--- |
 | **IPC 与状态架构** | **全量 Wails v3 Service + Events 桥接**（零本地 HTTP 端口、零 `fetch`/SSE、零 `localStorage` 业务状态） | HTTP + SSE + 浏览器存储 |
 | **文件系统与 Shell** | 开放全机路径 + 系统 Shell + 后台任务 + 7 阶段 `hooks.json` | 严格锁死在 `WorkDir`，禁用 Shell |
-| **窗口质感与交互** | 无边框 Wails v3 Mica 窗口、置顶与多开、`Alt+Space` **Quick-Ask 悬浮条**、透明置顶 **桌面动漫伴侣**（`?mode=pet`） | 普通浏览器标签页 |
-| **标准 MCP 管理器** | Go 进程管理器直连 `stdio` / Streamable HTTP MCP（自动探测 `node`/`npx`/`python`/`uvx`，一键预设与工具热插拔） | 仅会话内交互 |
+| **窗口质感与交互** | 无边框 Wails v3 Mica 窗口、置顶与多开、`Alt+Space` **Quick-Ask 悬浮条**、可拖拽 **桌面动漫伴侣**（`?mode=pet`，支持靠边隐藏一半与标题栏开关） | 普通浏览器标签页 |
+| **标准 MCP 管理器** | Go 进程管理器直连 `stdio` / Streamable HTTP MCP（自动探测 `node`/`npx`/`python`/`uvx`、按需自动安装 `uvx`、一键预设与工具热插拔） | 仅会话内交互 |
 | **个人中枢与自动管家** | 本地个人画像、长期记忆、待办联动 Cron 提醒、**剪贴板智能感知浮窗**、**可撤回目录自动归档** | 无 |
 | **纯 Go 电脑管家工具** | 电脑体检（`pc_system_info`）、软件与系统控制（`pc_app_control` / `pc_system_control` / `pc_scene_macro`）、屏幕感知、Everything 混合全盘搜文件、纯 Go 读取 `.docx`/`.xlsx`/`.pptx`/`.pdf` | 无 |
 | **文件与目录拖拽** | 零拷贝原生系统拖拽（`WindowFilesDropped`），直传真实本地路径 + 增量本地 RAG 知识投喂 | 浏览器上传（限 20MB） |
@@ -103,8 +103,10 @@ MODEL=your_default_model
 MODELS=backup_model_1,backup_model_2
 EOF
 
-# 2. 启动原生桌面应用
+# 2. 启动原生桌面应用（Windows 也可直接运行 start.cmd 一键构建前端并启动）
 go run .
+# Windows 一键启动：
+.\start.cmd
 ```
 
 ### 前端开发与构建
@@ -125,6 +127,7 @@ npm run build    # 构建内嵌产物至 ../internal/ui/assets（供 go run . / 
 ### 原生桥接能力（`WailsBridge.CallNative`）
 
 - `window.minimize` / `window.maximize` / `window.close` / `window.pin` / `window.new` / `window.quickbar` / `window.pet` / `window.showMain` — 无边框窗口控制、Quick-Ask 悬浮条、透明置顶桌面动漫伴侣与多开窗口
+- `pet.dragStart` / `pet.dragMove` / `pet.dragEnd` / `pet.dock` / `pet.peek` — 角色本体拖拽、屏幕边缘吸附及靠边半隐藏（悬停/任务触发自动探头）
 - `screen.capture` — 原生一键截屏并返回 PNG 数据直传多模态提问
 - `workspace.pick` / `files.pick` — 调用系统原生目录与附件选择弹窗
 - `tray.status` — 根据审批状态实时更新系统托盘悬浮提示

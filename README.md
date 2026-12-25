@@ -71,8 +71,8 @@ While `flint-way/web` is strictly sandboxed for browser exposure, **`flint-way/a
 | :--- | :--- | :--- |
 | **IPC & State Architecture** | **Pure Wails v3 Service + Events bridge** (zero local HTTP port, zero `fetch`/SSE, zero `localStorage` business state) | HTTP + SSE + browser storage |
 | **Filesystem & Shell** | Unrestricted host paths + system shell + background tasks + `hooks.json` | Confined to `WorkDir`, no shell |
-| **Window & Backdrop** | Frameless translucent Wails v3 Mica window, pin-on-top, multi-window, `Alt+Space` **Quick-Ask Bar**, &amp; **Desktop Anime Companion** (`?mode=pet`) | Standard browser tab |
-| **Standard MCP Manager** | Go-managed `stdio` &amp; Streamable HTTP MCP lifecycle (`node`/`npx`/`python`/`uvx` detection, 1-click presets &amp; live tool mounting) | Manual session-only |
+| **Window & Backdrop** | Frameless translucent Wails v3 Mica window, pin-on-top, multi-window, `Alt+Space` **Quick-Ask Bar**, &amp; draggable **Desktop Anime Companion** (`?mode=pet` with screen-edge half-hide &amp; titlebar toggle) | Standard browser tab |
+| **Standard MCP Manager** | Go-managed `stdio` &amp; Streamable HTTP MCP lifecycle (`node`/`npx`/`python`/`uvx` detection, auto on-demand `uvx` install, 1-click presets &amp; live tool mounting) | Manual session-only |
 | **Personal Hub & Automation** | Local-first Profile, Long-Term Memories, Todos + Cron reminders, **Clipboard Watcher**, &amp; **Undoable Auto Folder Archiver** | None |
 | **Pure-Go PC Butler Tools** | PC Health (`pc_system_info`), App &amp; System Control (`pc_app_control` / `pc_system_control` / `pc_scene_macro`), Screen Inspect, Hybrid Everything File Search, &amp; Pure-Go `.docx`/`.xlsx`/`.pptx`/`.pdf` Reader | None |
 | **File Drag & Drop** | Zero-copy native OS file/folder drop passing real filesystem paths (`WindowFilesDropped`) + incremental local RAG | Browser upload (20MB cap) |
@@ -103,8 +103,10 @@ MODEL=your_default_model
 MODELS=backup_model_1,backup_model_2
 EOF
 
-# 2. Launch native desktop app
+# 2. Launch native desktop app (or run start.cmd on Windows to build frontend + launch)
 go run .
+# Windows one-click launcher:
+.\start.cmd
 ```
 
 ### Frontend Development
@@ -125,6 +127,7 @@ npm run build    # Rebuild embedded assets into ../internal/ui/assets before `go
 ### Native Bridge Actions (`WailsBridge.CallNative`)
 
 - `window.minimize` / `window.maximize` / `window.close` / `window.pin` / `window.new` / `window.quickbar` / `window.pet` / `window.showMain` — Frameless window controls, Quick-Ask floating bar, transparent Desktop Anime Companion, and multi-window spawning
+- `pet.dragStart` / `pet.dragMove` / `pet.dragEnd` / `pet.dock` / `pet.peek` — Direct character dragging, screen-edge snapping, and automatic half-hide with hover/activity pop-out
 - `screen.capture` — Native primary-screen capture returning PNG data URL for multimodal Q&A
 - `workspace.pick` / `files.pick` — Native OS folder and attachment picker dialogs
 - `tray.status` — Live system tray tooltip updates for pending approvals
