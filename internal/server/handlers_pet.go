@@ -131,6 +131,15 @@ func (s *Server) SetPetState(state, bubble, toolName, detail string) {
 	s.emitWailsEvent("pet:state", snap)
 }
 
+// SetPetVisible 更新桌面伴侣窗口的初始/当前可见状态。
+func (s *Server) SetPetVisible(visible bool) {
+	s.petMu.Lock()
+	s.loadPetLocked()
+	s.petState.Visible = visible
+	s.petState.UpdatedAt = time.Now().UnixMilli()
+	s.petMu.Unlock()
+}
+
 // SetPetStateIfIdle 仅在当前处于待机或打盹时触发提示动作，不打断进行中的任务动作。
 func (s *Server) SetPetStateIfIdle(state, bubble string) {
 	s.petMu.Lock()

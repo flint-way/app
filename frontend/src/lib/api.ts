@@ -245,7 +245,10 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
     }),
-  togglePet: () => apiJSON<{ ok: boolean; visible: boolean; state: PetState }>('/api/pet/toggle', { method: 'POST' }),
+  togglePet: () =>
+    apiJSON<{ ok: boolean; visible: boolean; error?: string; state: PetState }>('/api/pet/toggle', {
+      method: 'POST',
+    }),
   getTools: () => apiJSON<{ tools: ToolDef[] }>('/api/tools'),
   getMetrics: () => apiJSON<MetricsData>('/api/metrics'),
   getRagStatus: () => apiJSON<RAGStatus>('/api/rag/status'),

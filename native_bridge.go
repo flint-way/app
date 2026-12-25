@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/flint-way/app/internal/server"
 )
 
@@ -45,6 +46,50 @@ func (h *desktopHost) setTray(tray *application.SystemTray) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.tray = tray
+}
+
+func (h *desktopHost) ensurePetWindow() application.Window {
+	h.mu.Lock()
+	if h.petWin != nil {
+		pw := h.petWin
+		h.mu.Unlock()
+		return pw
+	}
+	app := h.app
+	url := h.url
+	if app == nil || url == "" {
+		h.mu.Unlock()
+		return nil
+	}
+	pw := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:            "Flintway Companion",
+		Width:            220,
+		Height:           260,
+		MinWidth:         180,
+		MinHeight:        220,
+		Frameless:        true,
+		AlwaysOnTop:      true,
+		DisableResize:    true,
+		InitialPosition:  application.WindowCentered,
+		BackgroundType:   application.BackgroundTypeTransparent,
+		BackgroundColour: application.NewRGBA(0, 0, 0, 0),
+		DevToolsEnabled:  true,
+		URL:              url + "?mode=pet",
+		Windows: application.WindowsWindow{
+			BackdropType:                    application.None,
+			DisableFramelessWindowDecorations: true,
+		},
+	})
+	pw.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if h.quitting.Load() {
+			return
+		}
+		e.Cancel()
+		pw.Hide()
+	})
+	h.petWin = pw
+	h.mu.Unlock()
+	return pw
 }
 
 func (h *desktopHost) Available() bool {
@@ -198,35 +243,16 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 		if h.url == "" {
 			return nil, fmt.Errorf("服务地址尚未就绪")
 		}
-		h.mu.Lock()
-		pw := h.petWin
+		pw := h.ensurePetWindow()
 		if pw == nil {
-			pw = app.Window.NewWithOptions(application.WebviewWindowOptions{
-				Title:            "Flintway Companion",
-				Width:            220,
-				Height:           260,
-				MinWidth:         180,
-				MinHeight:        220,
-				Frameless:        true,
-				AlwaysOnTop:      true,
-				DisableResize:    true,
-				InitialPosition:  application.WindowCentered,
-				BackgroundType:   application.BackgroundTypeTransparent,
-				BackgroundColour: application.NewRGBA(0, 0, 0, 0),
-				DevToolsEnabled:  true,
-				URL:              h.url + "?mode=pet",
-			})
-			h.petWin = pw
-			h.mu.Unlock()
-			pw.Show()
-			return map[string]any{"ok": true, "visible": true}, nil
+			return nil, fmt.Errorf("伴侣窗口创建失败")
 		}
-		h.mu.Unlock()
 		if pw.IsVisible() {
 			pw.Hide()
 			return map[string]any{"ok": true, "visible": false}, nil
 		}
 		pw.Show()
+		pw.Focus()
 		return map[string]any{"ok": true, "visible": true}, nil
 	case "screen.capture":
 		dataURL, err := captureScreenPNG()

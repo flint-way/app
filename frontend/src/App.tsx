@@ -79,6 +79,9 @@ export default function App() {
       : null;
 
   if (mode === 'pet') {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.mode = 'pet';
+    }
     return <DesktopPet />;
   }
 

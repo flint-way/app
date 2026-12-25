@@ -9,10 +9,13 @@ import {
   PanelRight,
   Pin,
   PinOff,
+  Sparkles,
   Square,
   Sun,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
+import { api } from '@/lib/api';
 import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
 
@@ -117,6 +120,27 @@ export function Titlebar() {
             <span className="font-mono text-[10px]">{ctxLabel}</span>
           </div>
         )}
+
+        <button
+          type="button"
+          onClick={() => {
+            void api
+              .togglePet()
+              .then((res) => {
+                if (!res.ok) {
+                  toast.error(res.error || '切换桌面伴侣失败');
+                } else {
+                  toast.success(res.visible ? '已召唤桌面动漫伴侣' : '已隐藏桌面动漫伴侣');
+                }
+              })
+              .catch((e) => toast.error('切换失败: ' + (e as Error).message));
+          }}
+          title="召唤 / 隐藏桌面动漫伴侣 (Flint 酱)"
+          className="no-drag inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
+        >
+          <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+          <span className="hidden sm:inline">伴侣</span>
+        </button>
 
         <button
           type="button"

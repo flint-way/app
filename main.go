@@ -96,6 +96,11 @@ func main() {
 	})
 	// 窗口创建完成后注入宿主引用，之后前端的 window.* / workspace.pick 才可用。
 	host.attach(app, win)
+	// 预创建透明置顶桌面动漫伴侣窗口，随主窗口一起显示
+	if petWin := host.ensurePetWindow(); petWin != nil {
+		petWin.Show()
+		srv.SetPetVisible(true)
+	}
 
 	// 原生文件/文件夹拖拽（零拷贝真实路径，不走浏览器 20MB 上传）
 	win.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {

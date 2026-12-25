@@ -112,6 +112,10 @@ export function SettingsPane() {
               size="sm"
               onClick={() => {
                 void api.togglePet().then((res) => {
+                  if (!res.ok) {
+                    toast.error(res.error || '召唤失败');
+                    return;
+                  }
                   setPetVisible(Boolean(res.visible));
                   toast.success(res.visible ? '已召唤桌面动漫伴侣' : '已隐藏桌面动漫伴侣');
                 });

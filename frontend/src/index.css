@@ -64,6 +64,13 @@ body,
   -moz-osx-font-smoothing: grayscale;
 }
 
+html[data-mode="pet"],
+html[data-mode="pet"] body,
+html[data-mode="pet"] #root {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
 code,
 pre,
 .font-mono {
