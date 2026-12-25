@@ -211,7 +211,6 @@ export function DesktopPet() {
     pendingDy: 0,
   });
   const hideTimerRef = useRef<number | null>(null);
-  const clickTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     void api
@@ -322,21 +321,8 @@ export function DesktopPet() {
       return;
     }
 
-    // 单击 vs 双击
-    if (clickTimerRef.current !== null) {
-      window.clearTimeout(clickTimerRef.current);
-      clickTimerRef.current = null;
-      void api.nativeCall('window.showMain');
-    } else {
-      clickTimerRef.current = window.setTimeout(() => {
-        clickTimerRef.current = null;
-        if (pet.state === 'waiting_approval' || pet.state === 'confused') {
-          void api.nativeCall('window.showMain');
-        } else {
-          void api.nativeCall('window.quickbar');
-        }
-      }, 220);
-    }
+    // 点击桌宠直接唤起并置顶主窗口（不再弹出 QuickBar）
+    void api.nativeCall('window.showMain');
   };
 
   const handleDockSide = (side: 'left' | 'right') => {
@@ -367,11 +353,7 @@ export function DesktopPet() {
       {pet.bubble_enabled && pet.bubble && !peeking && (
         <div
           onClick={() => {
-            if (pet.state === 'waiting_approval' || pet.state === 'confused') {
-              void api.nativeCall('window.showMain');
-            } else {
-              void api.nativeCall('window.quickbar');
-            }
+            void api.nativeCall('window.showMain');
           }}
           className="mb-1 max-w-[195px] cursor-pointer rounded-xl border border-white/15 bg-slate-900/90 px-2.5 py-1.5 text-center text-[11px] font-medium text-slate-100 shadow-lg backdrop-blur-md"
         >
@@ -432,7 +414,7 @@ export function DesktopPet() {
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        title="按住拖拽（拖到屏幕左右边缘自动靠边隐藏一半）/ 单击速问 / 双击主窗口 / 右键菜单"
+        title="按住拖拽（拖到屏幕左右边缘自动靠边隐藏一半）/ 单击唤起主窗口 / 右键菜单"
         className="cursor-grab active:cursor-grabbing transition-transform hover:scale-105"
       >
         <ChibiCharacter state={pet.state} tiltClass={tiltClass} />

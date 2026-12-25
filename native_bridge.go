@@ -80,8 +80,9 @@ func (h *desktopHost) ensurePetWindow() application.Window {
 		DevToolsEnabled:  true,
 		URL:              url + "?mode=pet",
 		Windows: application.WindowsWindow{
-			BackdropType:                    application.None,
+			BackdropType:                      application.None,
 			DisableFramelessWindowDecorations: true,
+			HiddenOnTaskbar:                   true,
 		},
 	})
 	pw.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -230,8 +231,9 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 				DevToolsEnabled:  true,
 				URL:              h.url + "?mode=quickbar",
 				Windows: application.WindowsWindow{
-					BackdropType: application.Mica,
-					Theme:        application.SystemDefault,
+					BackdropType:    application.Mica,
+					Theme:           application.SystemDefault,
+					HiddenOnTaskbar: true,
 				},
 			})
 			h.quickWin = qw
@@ -256,6 +258,9 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 			qw.Hide()
 		}
 		if win != nil {
+			if win.IsMinimised() {
+				win.UnMinimise()
+			}
 			win.Show()
 			win.Focus()
 		}
