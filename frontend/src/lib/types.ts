@@ -675,6 +675,7 @@ export type PetActionState =
   | 'thinking'
   | 'reading'
   | 'working'
+  | 'talking'
   | 'waiting_approval'
   | 'celebrating'
   | 'confused';

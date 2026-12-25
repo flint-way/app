@@ -49,6 +49,11 @@ func (s *Server) handleConfirm(w http.ResponseWriter, r *http.Request) {
 		fastApplied = s.grantFastL1()
 	}
 	entry.ch <- confirmDecision{Approved: req.Approved, Reason: req.Reason, AlwaysAllow: req.AlwaysAllow}
+	if req.Approved {
+		s.SetPetState("working", "收到确认，继续执行…", entry.toolName, "")
+	} else {
+		s.SetPetState("thinking", "好的，重新调整方案…", "", "")
+	}
 	history := s.recordApproval(entry.toolName, req.Approved, req.AlwaysAllow || req.FastAllow, req.Reason)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":               true,
@@ -210,7 +215,15 @@ func (s *Server) runChatStream(
 	if streamID == 0 {
 		streamID = s.bindActiveStream(parentCtx, sendEvent)
 	}
-	s.SetPetState("thinking", "让我想想…", "", "")
+	s.SetPetState("thinking", "正在思考你的问题…", "", "")
+	var talkingMu sync.Mutex
+	isTalking := false
+	setNotTalking := func() {
+		talkingMu.Lock()
+		isTalking = false
+		talkingMu.Unlock()
+	}
+
 	unsub := s.agent.Subscribe(func(ev agent2.Event) {
 		switch ev.Type {
 		case agent2.EventTool:
@@ -228,8 +241,12 @@ func (s *Server) runChatStream(
 			label, category := ToolMeta(toolName)
 			brief := ToolBrief(toolName, toolArgs)
 			if td.Phase == "start" {
+				setNotTalking()
 				petSt, petBubble := PetStateForTool(toolName, brief)
 				s.SetPetState(petSt, petBubble, toolName, brief)
+			} else if td.Phase == "done" {
+				setNotTalking()
+				s.SetPetState("thinking", "整理结果中…", "", "")
 			}
 			sendEvent("tool", map[string]interface{}{
 				"id":         td.Call.ID,
@@ -253,7 +270,8 @@ func (s *Server) runChatStream(
 			}
 		case agent2.EventReasoning:
 			if chunk, ok := ev.Data.(string); ok {
-				s.SetPetState("thinking", "正在深度思考…", "", "")
+				setNotTalking()
+				s.SetPetState("thinking", "深度思考中…", "", "")
 				sendEvent("reasoning", map[string]string{"text": chunk})
 			}
 		case agent2.EventSteps:
@@ -266,8 +284,12 @@ func (s *Server) runChatStream(
 				})
 			}
 		case agent2.EventFailover:
+			setNotTalking()
+			s.SetPetState("thinking", "正在切换备用模型…", "", "")
 			sendEvent("failover", ev.Data)
 		case agent2.EventRetry:
+			setNotTalking()
+			s.SetPetState("thinking", "正在重试连接…", "", "")
 			sendEvent("retry", ev.Data)
 		case agent2.EventTask:
 			sendEvent("task", ev.Data)
@@ -305,6 +327,17 @@ func (s *Server) runChatStream(
 	defer cancel()
 
 	_, err := s.agent.RunStreamWithAttachments(ctx, message, attachments, func(chunk string) {
+		if chunk != "" {
+			talkingMu.Lock()
+			needSet := !isTalking
+			if needSet {
+				isTalking = true
+			}
+			talkingMu.Unlock()
+			if needSet {
+				s.SetPetState("talking", "正在回复你…", "", "")
+			}
+		}
 		sendEvent("chunk", map[string]string{"text": chunk})
 	})
 	if err != nil {

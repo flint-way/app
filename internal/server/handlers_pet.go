@@ -111,25 +111,31 @@ func (s *Server) listPetSkins() []PetSkin {
 	return skins
 }
 
-// SetPetState 更新桌面动漫伴侣行为状态并推送给前端。
+// SetPetState 更新桌面动漫伴侣行为状态并推送给前端（带高频防抖）。
 func (s *Server) SetPetState(state, bubble, toolName, detail string) {
+	now := time.Now()
 	s.petMu.Lock()
 	s.loadPetLocked()
-	s.petState.State = state
-	if s.petState.BubbleEnabled {
-		s.petState.Bubble = bubble
-	} else {
-		s.petState.Bubble = ""
+	nextBubble := bubble
+	if !s.petState.BubbleEnabled {
+		nextBubble = ""
 	}
+	if s.petState.State == state && s.petState.Bubble == nextBubble && s.petState.ToolName == toolName &&
+		now.Sub(s.petLastActive) < 300*time.Millisecond {
+		s.petMu.Unlock()
+		return
+	}
+	s.petState.State = state
+	s.petState.Bubble = nextBubble
 	s.petState.ToolName = toolName
 	s.petState.Detail = detail
-	s.petState.UpdatedAt = time.Now().UnixMilli()
-	s.petLastActive = time.Now()
+	s.petState.UpdatedAt = now.UnixMilli()
+	s.petLastActive = now
 	snap := s.petState
 	s.petMu.Unlock()
 
 	switch state {
-	case "thinking", "reading", "working", "waiting_approval", "celebrating", "confused":
+	case "thinking", "reading", "working", "talking", "waiting_approval", "celebrating", "confused":
 		s.callHost("pet.peek", map[string]any{"peek": false})
 	}
 
