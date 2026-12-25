@@ -21,7 +21,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(sessions, func(i, j int) bool {
 		return sessions[i].UpdatedAt.After(sessions[j].UpdatedAt)
 	})
-	archived := s.sessionArchivedSet()
+	archived, pinned, projMap := s.sessionMetaSnapshot()
 	type sessionInfo struct {
 		ID        string `json:"id"`
 		Title     string `json:"title"`
@@ -29,6 +29,8 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt string `json:"updated_at"`
 		Count     int    `json:"count"`
 		Archived  bool   `json:"archived"`
+		Pinned    bool   `json:"pinned"`
+		ProjectID string `json:"project_id,omitempty"`
 	}
 	list := make([]sessionInfo, 0, len(sessions))
 	for _, se := range sessions {
@@ -50,9 +52,15 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt: se.UpdatedAt.Format("01-02 15:04"),
 			Count:     len(se.Messages),
 			Archived:  archived[se.ID],
+			Pinned:    pinned[se.ID],
+			ProjectID: projMap[se.ID],
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"sessions": list, "current": current})
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"sessions":          list,
+		"current":           current,
+		"active_project_id": s.getActiveProjectID(),
+	})
 }
 
 // sessionPlaceholderTitle 判断会话标题是否为默认占位名称。
@@ -114,7 +122,7 @@ func (s *Server) sessionMetaPath() string {
 	return filepath.Join(dir, "flintway", "sessions_meta.json")
 }
 
-// ensureSessionMetaLocked 首次访问时加载归档会话集合（调用方需持有 sessMu）。
+// ensureSessionMetaLocked 首次访问时加载归档、置顶与项目归属元数据（调用方需持有 sessMu）。
 func (s *Server) ensureSessionMetaLocked() {
 	if s.sessMetaLoaded {
 		return
@@ -123,12 +131,20 @@ func (s *Server) ensureSessionMetaLocked() {
 	if s.sessArchived == nil {
 		s.sessArchived = make(map[string]bool)
 	}
+	if s.sessPinned == nil {
+		s.sessPinned = make(map[string]bool)
+	}
+	if s.sessProjects == nil {
+		s.sessProjects = make(map[string]string)
+	}
 	raw, err := os.ReadFile(s.sessionMetaPath())
 	if err != nil {
 		return
 	}
 	var meta struct {
-		Archived []string `json:"archived"`
+		Archived        []string          `json:"archived"`
+		Pinned          []string          `json:"pinned"`
+		SessionProjects map[string]string `json:"session_projects"`
 	}
 	if json.Unmarshal(raw, &meta) != nil {
 		return
@@ -136,6 +152,16 @@ func (s *Server) ensureSessionMetaLocked() {
 	for _, id := range meta.Archived {
 		if strings.TrimSpace(id) != "" {
 			s.sessArchived[id] = true
+		}
+	}
+	for _, id := range meta.Pinned {
+		if strings.TrimSpace(id) != "" {
+			s.sessPinned[id] = true
+		}
+	}
+	for sid, pid := range meta.SessionProjects {
+		if strings.TrimSpace(sid) != "" && strings.TrimSpace(pid) != "" {
+			s.sessProjects[sid] = strings.TrimSpace(pid)
 		}
 	}
 }
@@ -148,18 +174,63 @@ func (s *Server) saveSessionMetaLocked() {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return
 	}
-	ids := make([]string, 0, len(s.sessArchived))
+	archivedIDs := make([]string, 0, len(s.sessArchived))
 	for id, on := range s.sessArchived {
 		if on {
-			ids = append(ids, id)
+			archivedIDs = append(archivedIDs, id)
 		}
 	}
-	sort.Strings(ids)
-	raw, err := json.MarshalIndent(map[string]any{"archived": ids}, "", "  ")
+	sort.Strings(archivedIDs)
+
+	pinnedIDs := make([]string, 0, len(s.sessPinned))
+	for id, on := range s.sessPinned {
+		if on {
+			pinnedIDs = append(pinnedIDs, id)
+		}
+	}
+	sort.Strings(pinnedIDs)
+
+	projMap := make(map[string]string, len(s.sessProjects))
+	for sid, pid := range s.sessProjects {
+		if strings.TrimSpace(sid) != "" && strings.TrimSpace(pid) != "" {
+			projMap[sid] = pid
+		}
+	}
+
+	raw, err := json.MarshalIndent(map[string]any{
+		"archived":         archivedIDs,
+		"pinned":           pinnedIDs,
+		"session_projects": projMap,
+	}, "", "  ")
 	if err != nil {
 		return
 	}
 	_ = os.WriteFile(path, raw, 0o644)
+}
+
+func (s *Server) sessionMetaSnapshot() (archived map[string]bool, pinned map[string]bool, projMap map[string]string) {
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
+	s.ensureSessionMetaLocked()
+	archived = make(map[string]bool, len(s.sessArchived))
+	for id, on := range s.sessArchived {
+		if on {
+			archived[id] = true
+		}
+	}
+	pinned = make(map[string]bool, len(s.sessPinned))
+	for id, on := range s.sessPinned {
+		if on {
+			pinned[id] = true
+		}
+	}
+	projMap = make(map[string]string, len(s.sessProjects))
+	for sid, pid := range s.sessProjects {
+		if pid != "" {
+			projMap[sid] = pid
+		}
+	}
+	return archived, pinned, projMap
 }
 
 // sessionArchivedSet 返回当前归档会话 ID 集合副本。
@@ -378,7 +449,8 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Title string `json:"title"`
+		Title     string `json:"title"`
+		ProjectID string `json:"project_id"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
@@ -388,12 +460,40 @@ func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 	if title == "" {
 		title = "新会话"
 	}
+	pid := strings.TrimSpace(req.ProjectID)
+	if pid != "" {
+		s.projMu.Lock()
+		s.loadProjectsLocked()
+		exists := s.findProjectLocked(pid) != nil
+		s.projMu.Unlock()
+		if !exists {
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "目标项目不存在"})
+			return
+		}
+	}
 	if err := s.agent.NewSession(title); err != nil {
 		writeInternalError(w, "创建会话失败", err)
 		return
 	}
-	s.touchSessionTab(s.agent.CurrentSessionID())
-	writeJSON(w, http.StatusOK, map[string]interface{}{"id": s.agent.CurrentSessionID(), "title": title})
+	sid := s.agent.CurrentSessionID()
+	s.sessMu.Lock()
+	s.ensureSessionMetaLocked()
+	if s.sessProjects == nil {
+		s.sessProjects = make(map[string]string)
+	}
+	if pid != "" {
+		s.sessProjects[sid] = pid
+		s.saveSessionMetaLocked()
+	}
+	s.sessMu.Unlock()
+
+	s.applyProjectContext(pid)
+	s.touchSessionTab(sid)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"id":         sid,
+		"title":      title,
+		"project_id": pid,
+	})
 }
 
 func (s *Server) handleSwitchSession(w http.ResponseWriter, r *http.Request) {
@@ -408,8 +508,18 @@ func (s *Server) handleSwitchSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
 	}
-	s.touchSessionTab(s.agent.CurrentSessionID())
-	writeJSON(w, http.StatusOK, map[string]interface{}{"id": s.agent.CurrentSessionID()})
+	sid := s.agent.CurrentSessionID()
+	s.sessMu.Lock()
+	s.ensureSessionMetaLocked()
+	pid := s.sessProjects[sid]
+	s.sessMu.Unlock()
+
+	s.applyProjectContext(pid)
+	s.touchSessionTab(sid)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"id":         sid,
+		"project_id": pid,
+	})
 }
 
 func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
@@ -426,8 +536,20 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sessMu.Lock()
 	s.ensureSessionMetaLocked()
+	changed := false
 	if s.sessArchived[req.ID] {
 		delete(s.sessArchived, req.ID)
+		changed = true
+	}
+	if s.sessPinned[req.ID] {
+		delete(s.sessPinned, req.ID)
+		changed = true
+	}
+	if _, ok := s.sessProjects[req.ID]; ok {
+		delete(s.sessProjects, req.ID)
+		changed = true
+	}
+	if changed {
 		s.saveSessionMetaLocked()
 	}
 	s.sessMu.Unlock()

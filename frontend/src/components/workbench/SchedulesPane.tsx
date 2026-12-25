@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Clock, FolderInput, Play, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import type { ArchiveOperation, ArchiveRule, ScheduleJob } from '@/lib/types';
+import type { ArchiveOperation, ArchiveRule, SceneSpecItem, ScheduleJob } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/popover';
@@ -29,17 +29,36 @@ export function SchedulesPane() {
   const [ruleName, setRuleName] = useState('自动整理下载目录');
   const [ruleDir, setRuleDir] = useState('~/Downloads');
   const [ruleAutoWatch, setRuleAutoWatch] = useState(true);
+  const [scenes, setScenes] = useState<SceneSpecItem[]>([]);
+  const [runningSceneId, setRunningSceneId] = useState<string | null>(null);
 
   const loadAutomation = useCallback(async () => {
     try {
-      const [clip, arch] = await Promise.all([api.getClipboardState(), api.listArchiveRules()]);
+      const [clip, arch, sc] = await Promise.all([
+        api.getClipboardState(),
+        api.listArchiveRules(),
+        api.listScenes().catch(() => ({ scenes: [] })),
+      ]);
       setClipEnabled(clip.enabled);
       setArchiveRules(arch.rules || []);
       setArchiveHistory(arch.history || []);
+      setScenes(sc.scenes || []);
     } catch {
       // ignore
     }
   }, []);
+
+  const handleRunScene = async (id: string) => {
+    setRunningSceneId(id);
+    try {
+      const res = await api.runScene(id);
+      toast.success(res.summary || '场景已执行');
+    } catch (e) {
+      toast.error('执行场景失败: ' + (e as Error).message);
+    } finally {
+      setRunningSceneId(null);
+    }
+  };
 
   useEffect(() => {
     void loadAutomation();
@@ -404,6 +423,58 @@ export function SchedulesPane() {
             ))}
           </div>
         )}
+      </section>
+
+      {/* 桌面场景宏可视化卡片 */}
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <div className="text-xs font-semibold text-[var(--text-primary)]">桌面场景宏 (Scene Macros)</div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              一键串联启动应用、窗口分屏、打开目录、快捷键与助理指令（QuickBar 输入 &gt; 可秒搜触发）
+            </div>
+          </div>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {scenes.map((sc) => (
+            <div
+              key={sc.id}
+              className="flex flex-col justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 space-y-2.5"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[var(--text-primary)]">{sc.name}</span>
+                  <span className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                    {sc.steps.length} 步
+                  </span>
+                </div>
+                {sc.desc && (
+                  <p className="mt-1 text-[11px] text-[var(--text-secondary)]">{sc.desc}</p>
+                )}
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {sc.steps.map((st, idx) => (
+                    <span
+                      key={idx}
+                      className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
+                    >
+                      {st.type}{st.target ? `: ${st.target}` : ''}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-1.5 pt-1">
+                <Button
+                  size="sm"
+                  onClick={() => void handleRunScene(sc.id)}
+                  disabled={runningSceneId === sc.id}
+                >
+                  <Play className="mr-1 h-3 w-3" />
+                  {runningSceneId === sc.id ? '执行中…' : '立即运行'}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
       </section>
     </div>
   );

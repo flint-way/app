@@ -48,7 +48,7 @@ func (e *EditFile) Execute(ctx context.Context, argument string) (string, error)
 		}
 	}
 
-	path, err := e.validatePath(args.Path)
+	path, err := e.validateWritePath(args.Path)
 	if err != nil {
 		return "", err
 	}
@@ -258,7 +258,7 @@ func (m *MultiEdit) Execute(ctx context.Context, argument string) (string, error
 		if len(f.Edits) == 0 {
 			return "", fmt.Errorf("文件 %s 的 edits 不能为空", f.Path)
 		}
-		absPath, err := m.validatePath(f.Path)
+		absPath, err := m.validateWritePath(f.Path)
 		if err != nil {
 			return "", fmt.Errorf("文件 %s 校验失败: %w", f.Path, err)
 		}

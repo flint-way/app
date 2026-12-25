@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/flint-way/app/internal/store"
 	"github.com/flint-way/app/internal/tools"
 	"github.com/flint-way/app/internal/ui"
 	agent2 "github.com/flint-way/core/agent"
@@ -95,11 +96,20 @@ type Server struct {
 	activeStreamCtx  context.Context
 	streamSeq        atomic.Uint64
 
-	// 会话扩展元数据（归档标记 + 占位标题自动生成）：桥接层维护，不改变核心会话文件格式。
+	// 会话扩展元数据（归档标记 + 置顶 + 项目归属 + 占位标题自动生成）：桥接层维护，不改变核心会话文件格式。
 	sessMu         sync.Mutex
 	sessArchived   map[string]bool
+	sessPinned     map[string]bool
+	sessProjects   map[string]string
 	sessMetaLoaded bool
 	sessMetaFile   string // 仅测试注入：覆盖默认的 axis/sessions_meta.json 路径
+
+	// Project + Conversation 双轨组织模型
+	projMu          sync.Mutex
+	projLoaded      bool
+	projectsFile    string // 仅测试注入：覆盖默认的 flintway/projects.json 路径
+	projects        []ProjectSpec
+	activeProjectID string
 
 	// 模型持久化是否启用：桥接层记录，Core 的 EnableModelStore 合入后由 POST /api/models/store 点亮。
 	modelStoreOn atomic.Bool
@@ -133,13 +143,14 @@ type Server struct {
 	mcpClients    map[string]*mcpRuntimeEntry
 
 	// 个人画像、长期记忆与待办中枢
-	personalMu       sync.Mutex
-	personalLoaded   bool
-	personalDir      string
-	baseSystemPrompt string
-	profile          PersonalProfile
-	memories         []PersonalMemory
-	todos            []PersonalTodo
+	personalMu                sync.Mutex
+	personalLoaded            bool
+	personalDir               string
+	baseSystemPrompt          string
+	activeProjectInstructions string
+	profile                   PersonalProfile
+	memories                  []PersonalMemory
+	todos                     []PersonalTodo
 
 	// 剪贴板智能感知与目录自动归档
 	autoMu         sync.Mutex
@@ -157,6 +168,11 @@ type Server struct {
 	petStatePath  string
 	petState      PetState
 	petLastActive time.Time
+
+	// 本地统一检索库 (assistant.db) 与增量索引器
+	assistantDB     *store.AssistantDB
+	assistantDBPath string
+	indexer         *PersonalIndexer
 }
 
 // New 创建统一服务实例，mode 通常为 "web" 或 "desktop"。
@@ -204,6 +220,7 @@ func New(ag *agent2.Agent, mode string) *Server {
 		})
 	}
 	s.initScheduler()
+	s.initAssistantStore()
 	if ag != nil {
 		s.baseSystemPrompt = ag.SystemPrompt
 		_ = ag.Register(&personalMemoryTool{srv: s})
@@ -212,7 +229,7 @@ func New(ag *agent2.Agent, mode string) *Server {
 	return s
 }
 
-// Close 释放服务持有的后台订阅与外部 MCP 进程。
+// Close 释放服务持有的后台订阅、数据库与外部 MCP 进程。
 func (s *Server) Close() {
 	s.closeAllMCPServers()
 	if s.sched != nil {
@@ -221,6 +238,10 @@ func (s *Server) Close() {
 	if s.nativeUnsub != nil {
 		s.nativeUnsub()
 		s.nativeUnsub = nil
+	}
+	if s.assistantDB != nil {
+		_ = s.assistantDB.Close()
+		s.assistantDB = nil
 	}
 }
 
@@ -502,6 +523,26 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/personal/briefing", s.handlePersonalBriefing)
 	mux.HandleFunc("GET /api/automation/clipboard", s.handleClipboardGet)
 	mux.HandleFunc("POST /api/automation/clipboard/toggle", s.handleClipboardToggle)
+	mux.HandleFunc("GET /api/clipboard/search", s.handleClipboardSearch)
+	mux.HandleFunc("POST /api/clipboard/pin", s.handleClipboardPin)
+	mux.HandleFunc("POST /api/clipboard/delete", s.handleClipboardDelete)
+	mux.HandleFunc("POST /api/clipboard/clear", s.handleClipboardClear)
+	mux.HandleFunc("GET /api/knowledge/sources", s.handleKnowledgeSourcesList)
+	mux.HandleFunc("POST /api/knowledge/sources", s.handleKnowledgeSourceUpsert)
+	mux.HandleFunc("DELETE /api/knowledge/sources", s.handleKnowledgeSourceDelete)
+	mux.HandleFunc("POST /api/knowledge/reindex", s.handleKnowledgeReindex)
+	mux.HandleFunc("GET /api/knowledge/search", s.handleKnowledgeSearch)
+	mux.HandleFunc("GET /api/proactive/briefing", s.handleProactiveBriefing)
+	mux.HandleFunc("GET /api/proactive/health", s.handleProactiveHealth)
+	mux.HandleFunc("GET /api/proactive/memory-candidates", s.handleMemoryCandidatesList)
+	mux.HandleFunc("POST /api/proactive/memory-candidates/resolve", s.handleMemoryCandidateResolve)
+	mux.HandleFunc("GET /api/scenes", s.handleScenesList)
+	mux.HandleFunc("POST /api/scenes", s.handleSceneUpsert)
+	mux.HandleFunc("DELETE /api/scenes/{id}", s.handleSceneDelete)
+	mux.HandleFunc("POST /api/scenes/{id}/run", s.handleSceneRun)
+	mux.HandleFunc("GET /api/batch", s.handleBatchList)
+	mux.HandleFunc("POST /api/batch/apply", s.handleBatchApply)
+	mux.HandleFunc("POST /api/batch/undo", s.handleBatchUndo)
 	mux.HandleFunc("GET /api/automation/archive/rules", s.handleArchiveRulesList)
 	mux.HandleFunc("POST /api/automation/archive/rules", s.handleArchiveRuleUpsert)
 	mux.HandleFunc("DELETE /api/automation/archive/rules/{id}", s.handleArchiveRuleDelete)
@@ -526,12 +567,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/models/groups/{id}/fetch", s.handleModelGroupFetch)
 	mux.HandleFunc("GET /api/permissions", s.handlePermissionsGet)
 	mux.HandleFunc("POST /api/permissions", s.handlePermissionsSet)
+	mux.HandleFunc("GET /api/projects", s.handleProjectsList)
+	mux.HandleFunc("POST /api/projects", s.handleProjectImport)
+	mux.HandleFunc("PUT /api/projects", s.handleProjectUpdate)
+	mux.HandleFunc("DELETE /api/projects", s.handleProjectDelete)
 	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	mux.HandleFunc("GET /api/sessions/{id}/messages", s.handleSessionMessages)
 	mux.HandleFunc("POST /api/sessions", s.handleNewSession)
 	mux.HandleFunc("POST /api/sessions/switch", s.handleSwitchSession)
 	mux.HandleFunc("POST /api/sessions/rename", s.handleRenameSession)
 	mux.HandleFunc("POST /api/sessions/archive", s.handleArchiveSession)
+	mux.HandleFunc("POST /api/sessions/move", s.handleMoveSession)
+	mux.HandleFunc("POST /api/sessions/pin", s.handlePinSession)
 	mux.HandleFunc("POST /api/sessions/rollback", s.handleRollback)
 	mux.HandleFunc("DELETE /api/sessions", s.handleDeleteSession)
 	mux.HandleFunc("GET /api/rag/status", s.handleRAGStatus)

@@ -10,9 +10,14 @@ import type { PermissionMode } from '@/lib/types';
 
 export function SettingsPane() {
   const { theme, setTheme, settings, updateSettings } = useUIStore();
-  const { permissionMode, setPermissionMode, hostAvailable } = useWorkbenchStore();
+  const { permissionMode, setPermissionMode, hostAvailable, callNative } = useWorkbenchStore();
   const [petVisible, setPetVisible] = useState(false);
   const [petBubble, setPetBubble] = useState(true);
+  const [autostart, setAutostart] = useState(false);
+  const [focusDnd, setFocusDnd] = useState(false);
+  const [quietEnabled, setQuietEnabled] = useState(false);
+  const [quietStart, setQuietStart] = useState('22:30');
+  const [quietEnd, setQuietEnd] = useState('08:00');
 
   useEffect(() => {
     void api
@@ -24,7 +29,21 @@ export function SettingsPane() {
         }
       })
       .catch(() => {});
-  }, []);
+    void api
+      .getAppState()
+      .then((st) => {
+        setFocusDnd(Boolean(st.focus_dnd));
+        setQuietEnabled(Boolean(st.quiet_hours_enabled));
+        if (st.quiet_start) setQuietStart(st.quiet_start);
+        if (st.quiet_end) setQuietEnd(st.quiet_end);
+      })
+      .catch(() => {});
+    if (hostAvailable) {
+      void callNative('autostart.get').then((res) => {
+        if (res?.ok) setAutostart(Boolean(res.enabled));
+      });
+    }
+  }, [hostAvailable, callNative]);
 
   const scale = Number(settings.scale || 1);
 
@@ -131,6 +150,79 @@ export function SettingsPane() {
               }}
             />
           </div>
+        </div>
+      </div>
+
+      <div className="space-y-2.5">
+        <div className="text-xs font-semibold text-[var(--text-primary)]">主动管家与免打扰</div>
+        {hostAvailable && (
+          <div className="flex items-center justify-between text-xs">
+            <div>
+              <div className="text-[var(--text-secondary)]">Windows 开机静默自启</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                登录后自动启动并最小化驻留系统托盘（--silent）
+              </div>
+            </div>
+            <Switch
+              checked={autostart}
+              onCheckedChange={(checked) => {
+                void callNative('autostart.set', { enabled: checked }).then((res) => {
+                  if (res?.ok) {
+                    setAutostart(Boolean(res.enabled));
+                    toast.success(res.enabled ? '已开启开机自启' : '已关闭开机自启');
+                  } else {
+                    toast.error('设置开机自启失败');
+                  }
+                });
+              }}
+            />
+          </div>
+        )}
+        <div className="flex items-center justify-between text-xs">
+          <div>
+            <div className="text-[var(--text-secondary)]">专注免打扰</div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              开启后静默所有晨报与健康预警原生弹窗
+            </div>
+          </div>
+          <Switch
+            checked={focusDnd}
+            onCheckedChange={(checked) => {
+              setFocusDnd(checked);
+              void api.patchAppState({ focus_dnd: checked });
+            }}
+          />
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2">
+            <span className="text-[var(--text-secondary)]">夜间免打扰时段</span>
+            <input
+              type="time"
+              value={quietStart}
+              onChange={(e) => {
+                setQuietStart(e.target.value);
+                void api.patchAppState({ quiet_start: e.target.value });
+              }}
+              className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
+            />
+            <span className="text-[var(--text-muted)]">-</span>
+            <input
+              type="time"
+              value={quietEnd}
+              onChange={(e) => {
+                setQuietEnd(e.target.value);
+                void api.patchAppState({ quiet_end: e.target.value });
+              }}
+              className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
+            />
+          </div>
+          <Switch
+            checked={quietEnabled}
+            onCheckedChange={(checked) => {
+              setQuietEnabled(checked);
+              void api.patchAppState({ quiet_hours_enabled: checked });
+            }}
+          />
         </div>
       </div>
 

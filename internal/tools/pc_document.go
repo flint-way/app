@@ -69,6 +69,23 @@ func (t *PCReadDocumentTool) Execute(ctx context.Context, argument string) (stri
 		args.MaxChars = 16000
 	}
 
+	text, totalRunes, err := extractDocumentTextWithTotal(ctx, p, args.MaxChars)
+	if err != nil {
+		return "", err
+	}
+	if totalRunes > args.MaxChars {
+		return text + fmt.Sprintf("\n\n…（已截断，共 %d 字符）", totalRunes), nil
+	}
+	return text, nil
+}
+
+// ExtractDocumentText 抽取本地文档（docx/xlsx/pptx/pdf/纯文本）的纯文本内容并按字符数上限安全截断。
+func ExtractDocumentText(ctx context.Context, path string, maxChars int) (string, error) {
+	text, _, err := extractDocumentTextWithTotal(ctx, path, maxChars)
+	return text, err
+}
+
+func extractDocumentTextWithTotal(ctx context.Context, p string, maxChars int) (string, int, error) {
 	var text string
 	var err error
 	switch strings.ToLower(filepath.Ext(p)) {
@@ -83,19 +100,20 @@ func (t *PCReadDocumentTool) Execute(ctx context.Context, argument string) (stri
 	default:
 		raw, rErr := os.ReadFile(p)
 		if rErr != nil {
-			return "", rErr
+			return "", 0, rErr
 		}
 		text = string(raw)
 	}
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 
 	runes := []rune(strings.TrimSpace(text))
-	if len(runes) > args.MaxChars {
-		return string(runes[:args.MaxChars]) + fmt.Sprintf("\n\n…（已截断，共 %d 字符）", len(runes)), nil
+	total := len(runes)
+	if maxChars > 0 && total > maxChars {
+		return string(runes[:maxChars]), total, nil
 	}
-	return string(runes), nil
+	return string(runes), total, nil
 }
 
 func extractDOCXText(path string) (string, error) {

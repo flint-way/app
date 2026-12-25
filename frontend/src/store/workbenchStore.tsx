@@ -13,6 +13,7 @@ import type {
   PlatformCaps,
   PlatformMode,
   PreviewState,
+  ProjectItem,
   RAGStatus,
   SessionItem,
   ToolDef,
@@ -44,7 +45,12 @@ export interface WorkbenchContextValue {
 
   workdir: string;
   projects: WorkspaceProject[];
+  projectItems: ProjectItem[];
+  activeProjectId: string;
   loadProjects: () => Promise<void>;
+  importProject: (payload: { path: string; name?: string; icon?: string; instructions?: string }) => Promise<ProjectItem | null>;
+  updateProject: (payload: { id: string; name?: string; icon?: string; instructions?: string }) => Promise<boolean>;
+  deleteProject: (id: string) => Promise<void>;
   changeWorkspace: (path: string) => Promise<boolean>;
   removeProject: (path: string) => Promise<void>;
   workspaceFiles: string[];
@@ -63,9 +69,11 @@ export interface WorkbenchContextValue {
   sessionTabs: string[];
   loadSessions: () => Promise<string>;
   switchSession: (id: string) => Promise<void>;
-  createSession: (title: string) => Promise<void>;
+  createSession: (title: string, projectId?: string) => Promise<void>;
   renameSession: (id: string, title: string) => Promise<void>;
   archiveSession: (id: string, archived: boolean) => Promise<void>;
+  moveSession: (sessionId: string, projectId: string) => Promise<void>;
+  pinSession: (sessionId: string, pinned: boolean) => Promise<void>;
   deleteSession: (id: string) => Promise<void>;
 
   currentModel: string;
@@ -110,6 +118,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const [workdir, setWorkdir] = useState('');
   const [projects, setProjects] = useState<WorkspaceProject[]>([]);
+  const [projectItems, setProjectItems] = useState<ProjectItem[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState('');
   const [workspaceFiles, setWorkspaceFiles] = useState<string[]>([]);
   const [fileTree, setFileTree] = useState<FSNode[]>([]);
   const [changes, setChanges] = useState<DiffFile[]>([]);
@@ -310,13 +320,69 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const loadProjects = useCallback(async () => {
     try {
-      const d = await api.getProjects();
-      setProjects(d.projects || []);
-      if (d.current) setWorkdir(d.current);
+      const d = await api.listProjects();
+      const items = d.projects || [];
+      setProjectItems(items);
+      setProjects(items.map((p) => ({ name: p.name, path: p.path })));
+      setActiveProjectId(d.active_project_id || '');
+      if (d.workdir) setWorkdir(d.workdir);
     } catch {
-      // ignore
+      try {
+        const d = await api.getProjects();
+        setProjects(d.projects || []);
+        if (d.current) setWorkdir(d.current);
+      } catch {
+        // ignore
+      }
     }
   }, []);
+
+  const importProject = useCallback(
+    async (payload: { path: string; name?: string; icon?: string; instructions?: string }) => {
+      try {
+        const res = await api.importProject(payload);
+        await loadProjects();
+        toast.success('已导入项目：' + res.project.name);
+        return res.project;
+      } catch (e) {
+        toast.error('导入项目失败: ' + (e as Error).message);
+        return null;
+      }
+    },
+    [loadProjects]
+  );
+
+  const updateProject = useCallback(
+    async (payload: { id: string; name?: string; icon?: string; instructions?: string }) => {
+      try {
+        await api.updateProject(payload);
+        await loadProjects();
+        toast.success('项目设置已更新');
+        return true;
+      } catch (e) {
+        toast.error('更新项目失败: ' + (e as Error).message);
+        return false;
+      }
+    },
+    [loadProjects]
+  );
+
+  const deleteProject = useCallback(
+    async (id: string) => {
+      try {
+        await api.deleteProject(id);
+        await Promise.all([loadProjects(), loadSessions()]);
+        if (activeProjectId === id) {
+          setActiveProjectId('');
+          setLeftView('sessions');
+        }
+        toast.success('已移除项目（历史对话已保留为独立对话）');
+      } catch (e) {
+        toast.error('移除项目失败: ' + (e as Error).message);
+      }
+    },
+    [activeProjectId, loadProjects, setLeftView]
+  );
 
   const previewFile = useCallback(
     async (relPath: string, opts?: { startLine?: number | null; endLine?: number | null }) => {
@@ -354,6 +420,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const data = await api.listSessions();
       const list = data.sessions || [];
       setSessions(list);
+      if (typeof data.active_project_id === 'string') {
+        setActiveProjectId(data.active_project_id);
+      }
       const cur = data.current || (list[0]?.id ?? '');
       setCurrentSessionId(cur);
       if (cur) {
@@ -365,34 +434,87 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const switchSession = useCallback(async (id: string) => {
-    if (!id || chatBridgeRef.current?.isBusy()) return;
-    try {
-      await api.switchSession(id);
-      setCurrentSessionId(id);
-      setSessionTabs((prev) => {
-        const next = [id, ...prev.filter((x) => x !== id)].slice(0, 5);
-        void api.patchAppState({ session_tabs: next }).catch(() => {});
-        return next;
-      });
-      chatBridgeRef.current?.clearLiveSteps();
-      await chatBridgeRef.current?.loadMessages(id);
-    } catch (e) {
-      toast.error('切换会话失败: ' + (e as Error).message);
-    }
-  }, []);
+  const switchSession = useCallback(
+    async (id: string) => {
+      if (!id || chatBridgeRef.current?.isBusy()) return;
+      try {
+        const res = await api.switchSession(id);
+        const nextPid = res.project_id || '';
+        setCurrentSessionId(id);
+        setActiveProjectId(nextPid);
+        if (!nextPid) {
+          setLeftView('sessions');
+        }
+        setSessionTabs((prev) => {
+          const next = [id, ...prev.filter((x) => x !== id)].slice(0, 5);
+          void api.patchAppState({ session_tabs: next }).catch(() => {});
+          return next;
+        });
+        chatBridgeRef.current?.clearLiveSteps();
+        await chatBridgeRef.current?.loadMessages(id);
+        await loadProjects();
+        if (nextPid) {
+          void Promise.all([loadFileTree(), loadChanges(), loadWorkspaceFiles()]);
+        }
+      } catch (e) {
+        toast.error('切换会话失败: ' + (e as Error).message);
+      }
+    },
+    [loadProjects, setLeftView]
+  );
 
   const createSession = useCallback(
-    async (title: string) => {
+    async (title: string, projectId?: string) => {
       try {
-        const res = await api.createSession(title || '新会话');
-        await loadSessions();
+        const res = await api.createSession(title || '新会话', projectId);
+        const nextPid = res.project_id || projectId || '';
+        setActiveProjectId(nextPid);
+        if (!nextPid) {
+          setLeftView('sessions');
+        }
+        await Promise.all([loadSessions(), loadProjects()]);
         setCurrentSessionId(res.id);
         chatBridgeRef.current?.setEntries([]);
         chatBridgeRef.current?.clearLiveSteps();
-        toast.success('已创建新会话');
+        if (nextPid) {
+          void Promise.all([loadFileTree(), loadChanges(), loadWorkspaceFiles()]);
+        }
+        toast.success(nextPid ? '已创建项目对话' : '已创建独立对话');
       } catch (e) {
         toast.error('创建会话失败: ' + (e as Error).message);
+      }
+    },
+    [loadSessions, loadProjects, setLeftView]
+  );
+
+  const moveSession = useCallback(
+    async (sessionId: string, projectId: string) => {
+      try {
+        await api.moveSession(sessionId, projectId);
+        await Promise.all([loadSessions(), loadProjects()]);
+        if (sessionId === currentSessionId) {
+          setActiveProjectId(projectId);
+          if (!projectId) {
+            setLeftView('sessions');
+          } else {
+            void Promise.all([loadFileTree(), loadChanges(), loadWorkspaceFiles()]);
+          }
+        }
+        toast.success(projectId ? '已移入项目' : '已移出为独立对话');
+      } catch (e) {
+        toast.error('移动会话失败: ' + (e as Error).message);
+      }
+    },
+    [currentSessionId, loadSessions, loadProjects, setLeftView]
+  );
+
+  const pinSession = useCallback(
+    async (sessionId: string, pinned: boolean) => {
+      try {
+        await api.pinSession(sessionId, pinned);
+        await loadSessions();
+      } catch (e) {
+        toast.error('置顶操作失败: ' + (e as Error).message);
       }
     },
     [loadSessions]
@@ -602,7 +724,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       notifyDesktop,
       workdir,
       projects,
+      projectItems,
+      activeProjectId,
       loadProjects,
+      importProject,
+      updateProject,
+      deleteProject,
       changeWorkspace,
       removeProject,
       workspaceFiles,
@@ -623,6 +750,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       createSession,
       renameSession,
       archiveSession,
+      moveSession,
+      pinSession,
       deleteSession,
       currentModel,
       models,
@@ -667,7 +796,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       notifyDesktop,
       workdir,
       projects,
+      projectItems,
+      activeProjectId,
       loadProjects,
+      importProject,
+      updateProject,
+      deleteProject,
       changeWorkspace,
       removeProject,
       workspaceFiles,
@@ -688,6 +822,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       createSession,
       renameSession,
       archiveSession,
+      moveSession,
+      pinSession,
       deleteSession,
       currentModel,
       models,

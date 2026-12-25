@@ -75,7 +75,7 @@ func TestMCPManagerConfigAndPresets(t *testing.T) {
 		Presets []MCPPresetSpec   `json:"presets"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
-	if len(listResp.Servers) != 2 || len(listResp.Presets) != 5 {
+	if len(listResp.Servers) != 2 || len(listResp.Presets) != len(builtinMCPPresets) {
 		t.Fatalf("unexpected servers/presets count: %d / %d", len(listResp.Servers), len(listResp.Presets))
 	}
 

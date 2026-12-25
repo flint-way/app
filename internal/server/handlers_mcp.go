@@ -126,14 +126,25 @@ var builtinMCPPresets = []MCPPresetSpec{
 	},
 	{
 		ID:        "mail-calendar",
-		Name:      "邮件与日程 (Email & Calendar MCP)",
-		Desc:      "通过标准 IMAP/SMTP MCP 草拟、摘要邮件并同步个人日程",
+		Name:      "邮件与日程 (IMAP / SMTP MCP)",
+		Desc:      "支持 Gmail (imap.gmail.com)、Outlook (outlook.office365.com)、QQ (imap.qq.com)、163 (imap.163.com) 授权码接入，凭据在 Windows 上通过 DPAPI 加密落盘",
 		Icon:      "mail",
 		Transport: "stdio",
 		Command:   "uvx",
 		Args:      []string{"mcp-server-email"},
 		EnvKeys:   []string{"IMAP_HOST", "IMAP_USER", "IMAP_PASS"},
 		Guide:     "请帮我查看最近未读的重要邮件并整理成今日待办。",
+	},
+	{
+		ID:        "calendar-caldav",
+		Name:      "个人日历同步 (CalDAV / ICS MCP)",
+		Desc:      "连接本地 .ics 日历或 CalDAV（iCloud / 飞书 / Nextcloud），用于晨报自动汇总当日日程",
+		Icon:      "calendar",
+		Transport: "stdio",
+		Command:   "uvx",
+		Args:      []string{"mcp-server-caldav"},
+		EnvKeys:   []string{"CALDAV_URL", "CALDAV_USER", "CALDAV_PASS"},
+		Guide:     "请帮我汇总今天的日历安排并提醒重要会议。",
 	},
 }
 
@@ -180,6 +191,14 @@ func (s *Server) loadMCPLocked() {
 			if sp.Transport == "" {
 				sp.Transport = "stdio"
 			}
+			sp.Token = unprotectSecret(sp.Token)
+			if len(sp.Env) > 0 {
+				envCopy := make(map[string]string, len(sp.Env))
+				for k, v := range sp.Env {
+					envCopy[k] = unprotectSecret(v)
+				}
+				sp.Env = envCopy
+			}
 			s.mcpSpecs[sp.ID] = sp
 		}
 	}
@@ -195,7 +214,20 @@ func (s *Server) saveMCPLocked() {
 	}
 	list := make([]MCPServerSpec, 0, len(s.mcpSpecs))
 	for _, sp := range s.mcpSpecs {
-		list = append(list, sp)
+		cp := sp
+		cp.Token = protectSecret(sp.Token)
+		if len(sp.Env) > 0 {
+			envCopy := make(map[string]string, len(sp.Env))
+			for k, v := range sp.Env {
+				if isSensitiveEnvKey(k) {
+					envCopy[k] = protectSecret(v)
+				} else {
+					envCopy[k] = v
+				}
+			}
+			cp.Env = envCopy
+		}
+		list = append(list, cp)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	raw, err := json.MarshalIndent(map[string]any{"servers": list}, "", "  ")

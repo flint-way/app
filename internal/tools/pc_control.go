@@ -35,8 +35,8 @@ func (t *PCAppControlTool) Definition() tool.ToolDefinition {
 			"properties": map[string]any{
 				"action": map[string]any{
 					"type":        "string",
-					"enum":        []string{"list_installed", "list_windows", "launch", "focus", "close"},
-					"description": "操作类型：list_installed 已安装软件，list_windows 打开的窗口，launch 启动，focus 切到前台，close 关闭",
+					"enum":        []string{"list_installed", "list_windows", "launch", "focus", "close", "arrange"},
+					"description": "操作类型：list_installed 已安装软件，list_windows 打开的窗口，launch 启动，focus 切到前台，close 关闭，arrange 分屏排版",
 				},
 				"name": map[string]any{
 					"type":        "string",
@@ -44,11 +44,20 @@ func (t *PCAppControlTool) Definition() tool.ToolDefinition {
 				},
 				"pid": map[string]any{
 					"type":        "integer",
-					"description": "可选进程 PID（用于 close 或 focus）",
+					"description": "可选进程 PID（用于 close / focus / arrange）",
 				},
 				"query": map[string]any{
 					"type":        "string",
 					"description": "list_installed 时的筛选关键字",
+				},
+				"layout": map[string]any{
+					"type":        "string",
+					"enum":        []string{"left", "right", "center", "maximize"},
+					"description": "arrange 分屏布局：left 左半屏、right 右半屏、center 居中、maximize 最大化",
+				},
+				"monitor": map[string]any{
+					"type":        "integer",
+					"description": "可选显示器编号（0 开始，默认主屏 0）",
 				},
 			},
 			"required": []string{"action"},
@@ -58,10 +67,12 @@ func (t *PCAppControlTool) Definition() tool.ToolDefinition {
 
 func (t *PCAppControlTool) Execute(ctx context.Context, argument string) (string, error) {
 	var args struct {
-		Action string `json:"action"`
-		Name   string `json:"name"`
-		PID    int    `json:"pid"`
-		Query  string `json:"query"`
+		Action  string `json:"action"`
+		Name    string `json:"name"`
+		PID     int    `json:"pid"`
+		Query   string `json:"query"`
+		Layout  string `json:"layout"`
+		Monitor int    `json:"monitor"`
 	}
 	if err := json.Unmarshal([]byte(argument), &args); err != nil {
 		return "", err
@@ -90,9 +101,66 @@ func (t *PCAppControlTool) Execute(ctx context.Context, argument string) (string
 		return focusWindow(ctx, args.Name, args.PID)
 	case "close":
 		return closeApp(ctx, args.Name, args.PID)
+	case "arrange":
+		return arrangeWindow(ctx, args.Name, args.PID, args.Layout, args.Monitor)
 	default:
 		return "", fmt.Errorf("未知 action: %s", args.Action)
 	}
+}
+
+func arrangeWindow(ctx context.Context, name string, pid int, layout string, monitor int) (string, error) {
+	if runtime.GOOS != "windows" {
+		return "", fmt.Errorf("窗口分屏排版仅支持 Windows")
+	}
+	layout = strings.ToLower(strings.TrimSpace(layout))
+	if layout == "" {
+		layout = "left"
+	}
+	if monitor < 0 {
+		monitor = 0
+	}
+	ps := fmt.Sprintf(`
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class WinArrange {
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+}
+"@
+Add-Type -AssemblyName System.Windows.Forms
+$pidVal = %d
+$nameVal = '%s'
+$p = $null
+if ($pidVal -gt 0) {
+  $p = Get-Process -Id $pidVal -ErrorAction SilentlyContinue
+} elseif ($nameVal -ne '') {
+  $p = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and ($_.Name -like "*$nameVal*" -or $_.MainWindowTitle -like "*$nameVal*") } | Select-Object -First 1
+}
+if ($null -eq $p -or $p.MainWindowHandle -eq 0) { throw "未找到可排版的窗口" }
+$screens = [System.Windows.Forms.Screen]::AllScreens
+$idx = %d
+if ($idx -ge $screens.Length) { $idx = 0 }
+$area = $screens[$idx].WorkingArea
+$hwnd = $p.MainWindowHandle
+$layout = '%s'
+if ($layout -eq 'maximize') {
+  [WinArrange]::ShowWindow($hwnd, 3) | Out-Null
+} else {
+  [WinArrange]::ShowWindow($hwnd, 9) | Out-Null
+  $x = $area.X; $y = $area.Y; $w = $area.Width; $h = $area.Height
+  switch ($layout) {
+    'left'   { $w = [int]($area.Width / 2) }
+    'right'  { $w = [int]($area.Width / 2); $x = $area.X + $w }
+    'center' { $w = [int]($area.Width * 0.72); $h = [int]($area.Height * 0.82); $x = $area.X + [int](($area.Width - $w) / 2); $y = $area.Y + [int](($area.Height - $h) / 2) }
+  }
+  [WinArrange]::MoveWindow($hwnd, $x, $y, $w, $h, $true) | Out-Null
+}
+[WinArrange]::SetForegroundWindow($hwnd) | Out-Null
+"已将 $($p.Name) 窗口排版为 $layout (显示器 #$idx)"
+`, pid, strings.ReplaceAll(name, "'", "''"), monitor, layout)
+	return runPS(ctx, ps)
 }
 
 type shortcutItem struct {
@@ -139,6 +207,9 @@ func launchAppByName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", fmt.Errorf("应用名称不能为空")
+	}
+	if strings.ContainsAny(name, "&|;`$><\r\n") {
+		return "", fmt.Errorf("应用名称包含非法字符")
 	}
 	if runtime.GOOS == "windows" {
 		matches := scanInstalledShortcuts(name)
@@ -192,21 +263,28 @@ if ($null -eq $p) { throw "未找到匹配的窗口" }
 }
 
 func closeApp(ctx context.Context, name string, pid int) (string, error) {
-	if runtime.GOOS != "windows" {
-		if pid > 0 {
+	if pid > 0 {
+		if pid <= 4 || pid == os.Getpid() {
+			return "", fmt.Errorf("安全拦截：禁止终止系统关键进程或当前应用自身 (PID %d)", pid)
+		}
+		if runtime.GOOS != "windows" {
 			return "已发送终止信号", exec.CommandContext(ctx, "kill", strconv.Itoa(pid)).Run()
 		}
-		return "已关闭 " + name, exec.CommandContext(ctx, "pkill", "-f", name).Run()
-	}
-	if pid > 0 {
-		ps := fmt.Sprintf(`Stop-Process -Id %d -ErrorAction Stop; "已关闭 PID %d"`, pid, pid)
+		ps := fmt.Sprintf(`$p = Get-Process -Id %d -ErrorAction Stop; Stop-Process -Id %d -ErrorAction Stop; "已关闭 $($p.Name) (PID %d)"`, pid, pid, pid)
 		return runPS(ctx, ps)
 	}
-	safe := strings.ReplaceAll(strings.TrimSpace(name), "'", "''")
-	if safe == "" {
-		return "", fmt.Errorf("请提供进程名或 pid")
+	trimmed := strings.TrimSpace(name)
+	if len([]rune(trimmed)) < 2 {
+		return "", fmt.Errorf("进程名至少需要 2 个字符，禁止模糊误杀")
 	}
-	ps := fmt.Sprintf(`$ps = Get-Process | Where-Object { $_.Name -like '*%s*' }; if (-not $ps) { throw "未找到运行中的进程: %s" }; $ps | Stop-Process -ErrorAction Stop; "已关闭 $($ps.Count) 个 %s 进程"`, safe, safe, safe)
+	if IsProtectedProcessName(trimmed) {
+		return "", fmt.Errorf("安全拦截：禁止终止受保护的系统或自身进程 (%s)", trimmed)
+	}
+	if runtime.GOOS != "windows" {
+		return "已关闭 " + trimmed, exec.CommandContext(ctx, "pkill", "-x", trimmed).Run()
+	}
+	safe := strings.ReplaceAll(strings.TrimSuffix(trimmed, ".exe"), "'", "''")
+	ps := fmt.Sprintf(`$ps = Get-Process | Where-Object { $_.Name -ieq '%s' }; if (-not $ps) { throw "未找到运行中的进程: %s" }; $ps | Stop-Process -ErrorAction Stop; "已关闭 $($ps.Count) 个 %s 进程"`, safe, safe, safe)
 	return runPS(ctx, ps)
 }
 
@@ -217,7 +295,7 @@ func (t *PCSystemControlTool) Metadata() tool.ToolMetadata {
 	return tool.ToolMetadata{
 		Category:    tool.CategorySystem,
 		SideEffect:  true,
-		DefaultTier: "L1_ELEVATED",
+		DefaultTier: "L2_CRITICAL",
 	}
 }
 

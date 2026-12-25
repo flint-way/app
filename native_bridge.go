@@ -214,15 +214,26 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 		if h.url == "" {
 			return nil, fmt.Errorf("服务地址尚未就绪")
 		}
+		mode := strings.TrimSpace(argString(args, "mode"))
+		emitActiveCtx := func() {
+			title, proc := getForegroundWindowInfo()
+			if title != "" {
+				app.Event.Emit("desktop:active_context", map[string]any{
+					"title":   title,
+					"process": proc,
+				})
+			}
+		}
 		h.mu.Lock()
 		qw := h.quickWin
 		if qw == nil {
+			emitActiveCtx()
 			qw = app.Window.NewWithOptions(application.WebviewWindowOptions{
 				Title:            "Flintway Quick Ask",
 				Width:            680,
-				Height:           180,
-				MinWidth:         520,
-				MinHeight:        120,
+				Height:           360,
+				MinWidth:         560,
+				MinHeight:        200,
 				Frameless:        true,
 				AlwaysOnTop:      true,
 				InitialPosition:  application.WindowCentered,
@@ -240,15 +251,24 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 			h.mu.Unlock()
 			qw.Show()
 			qw.Focus()
+			if mode != "" {
+				app.Event.Emit("desktop:quickbar_mode", map[string]any{"mode": mode})
+			}
 			return map[string]any{"ok": true, "visible": true}, nil
 		}
 		h.mu.Unlock()
-		if qw.IsVisible() && qw.IsFocused() {
+		if qw.IsVisible() && qw.IsFocused() && mode == "" {
 			qw.Hide()
 			return map[string]any{"ok": true, "visible": false}, nil
 		}
+		if !qw.IsVisible() {
+			emitActiveCtx()
+		}
 		qw.Show()
 		qw.Focus()
+		if mode != "" {
+			app.Event.Emit("desktop:quickbar_mode", map[string]any{"mode": mode})
+		}
 		return map[string]any{"ok": true, "visible": true}, nil
 	case "window.showMain":
 		h.mu.RLock()
@@ -442,6 +462,12 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 			txt = ""
 		}
 		return map[string]any{"ok": true, "text": txt}, nil
+	case "clipboard.write":
+		if app.Clipboard == nil {
+			return nil, fmt.Errorf("剪贴板服务不可用")
+		}
+		app.Clipboard.SetText(argString(args, "text"))
+		return map[string]any{"ok": true}, nil
 	case "editor.open":
 		path := strings.TrimSpace(argString(args, "path"))
 		if path == "" {
@@ -492,6 +518,14 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 			return nil, err
 		}
 		return map[string]any{"ok": true, "path": path}, nil
+	case "autostart.get":
+		return map[string]any{"ok": true, "enabled": isAutostartEnabled()}, nil
+	case "autostart.set":
+		enabled, _ := args["enabled"].(bool)
+		if err := setAutostartEnabled(enabled); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "enabled": isAutostartEnabled()}, nil
 	default:
 		return nil, fmt.Errorf("未知动作: %s", action)
 	}

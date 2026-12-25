@@ -10,9 +10,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/flint-way/app/internal/store"
+	"github.com/flint-way/app/internal/tools"
 )
 
 // SuggestAction 描述剪贴板智能建议的一键动作。
@@ -187,10 +191,39 @@ func (s *Server) saveArchiveHistoryLocked() {
 	})
 }
 
+var (
+	reSensitiveToken = regexp.MustCompile(`(?i)(sk-[a-z0-9]{16,}|gh[po]_[a-z0-9]{20,}|github_pat_[a-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----|bearer\s+[a-z0-9._\-]{20,})`)
+	reCardNumber     = regexp.MustCompile(`\b(?:\d[ -]*?){16,19}\b`)
+)
+
+func isSensitiveClipboardText(text, sourceApp string) bool {
+	appLow := strings.ToLower(strings.TrimSpace(sourceApp))
+	for _, pm := range []string{"1password", "keepass", "bitwarden", "lastpass", "enpass", "dashlane", "roboform"} {
+		if strings.Contains(appLow, pm) {
+			return true
+		}
+	}
+	if reSensitiveToken.MatchString(text) {
+		return true
+	}
+	if len(text) <= 64 && reCardNumber.MatchString(text) {
+		return true
+	}
+	return false
+}
+
 // ProcessClipboardText 对剪贴板文本进行去重、入库，并在命中智能规则时推送建议浮窗事件。
 func (s *Server) ProcessClipboardText(text string) (ClipboardEntry, bool) {
+	return s.ProcessClipboardTextWithSource(text, "")
+}
+
+// ProcessClipboardTextWithSource 对剪贴板文本进行隐私过滤、去重、入库，并在命中智能规则时推送建议浮窗事件。
+func (s *Server) ProcessClipboardTextWithSource(text, sourceApp string) (ClipboardEntry, bool) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" || len(trimmed) > 64*1024 {
+		return ClipboardEntry{}, false
+	}
+	if isSensitiveClipboardText(trimmed, sourceApp) {
 		return ClipboardEntry{}, false
 	}
 	sum := sha256.Sum256([]byte(trimmed))
@@ -231,6 +264,20 @@ func (s *Server) ProcessClipboardText(text string) (ClipboardEntry, bool) {
 	enabled := s.clipEnabled
 	s.autoMu.Unlock()
 
+	if s.assistantDB != nil {
+		now := time.Now().Unix()
+		_ = s.assistantDB.UpsertClipboardItem(store.ClipboardItem{
+			ID:        entry.ID,
+			Hash:      hash,
+			Kind:      kind,
+			Content:   trimmed,
+			Preview:   preview,
+			SourceApp: sourceApp,
+			CreatedAt: now,
+			UsedAt:    now,
+		})
+	}
+
 	if enabled && kind != "text" && len(actions) > 0 {
 		s.emitWailsEvent("desktop:clipboard_suggest", entry)
 		s.SetPetStateIfIdle("listening", "发现"+actions[0].Label+"内容，点我可以处理~")
@@ -240,6 +287,16 @@ func (s *Server) ProcessClipboardText(text string) (ClipboardEntry, bool) {
 
 // StartClipboardWatcher 启动轻量剪贴板监听循环。
 func (s *Server) StartClipboardWatcher(ctx context.Context, readFn func() string) {
+	if readFn == nil {
+		return
+	}
+	s.StartClipboardWatcherWithSource(ctx, func() (string, string) {
+		return readFn(), ""
+	})
+}
+
+// StartClipboardWatcherWithSource 启动轻量剪贴板监听循环，并附带前台进程来源。
+func (s *Server) StartClipboardWatcherWithSource(ctx context.Context, readFn func() (string, string)) {
 	if readFn == nil {
 		return
 	}
@@ -258,8 +315,8 @@ func (s *Server) StartClipboardWatcher(ctx context.Context, readFn func() string
 				if !on {
 					continue
 				}
-				if txt := readFn(); txt != "" {
-					s.ProcessClipboardText(txt)
+				if txt, sourceApp := readFn(); txt != "" {
+					s.ProcessClipboardTextWithSource(txt, sourceApp)
 				}
 			}
 		}
@@ -342,6 +399,11 @@ func (s *Server) runArchiveRuleInternal(id string, dryRun bool, minAge time.Dura
 	if rule == nil {
 		return ArchiveOperation{}, fmt.Errorf("未找到归档规则: %s", id)
 	}
+	safeDir, err := tools.ValidateSafeDirectoryOp(rule.SourceDir)
+	if err != nil {
+		return ArchiveOperation{}, err
+	}
+	rule.SourceDir = safeDir
 	if _, err := os.Stat(rule.SourceDir); err != nil {
 		return ArchiveOperation{}, fmt.Errorf("目录不存在: %s", rule.SourceDir)
 	}
@@ -517,6 +579,12 @@ func (s *Server) handleArchiveRuleUpsert(w http.ResponseWriter, r *http.Request)
 			rule.SourceDir = filepath.Join(home, strings.TrimPrefix(rule.SourceDir, "~"))
 		}
 	}
+	safeDir, err := tools.ValidateSafeDirectoryOp(rule.SourceDir)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	rule.SourceDir = safeDir
 	if rule.ID == "" {
 		rule.ID = newPersonalID("arch")
 	}

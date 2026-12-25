@@ -13,24 +13,31 @@ import type {
   ArchiveRule,
   Attachment,
   BackgroundTask,
+  BatchOpRecord,
   CacheStats,
   ChatEntry,
   CheckpointItem,
+  ClipboardDBItem,
   ClipboardEntry,
   DiffFile,
+  DocSearchHitItem,
+  DocSourceItem,
   DryRunState,
   CommitOutcome,
   VerifyState,
   ExperienceItem,
   ExtensionsResponse,
+  IndexStatsItem,
   FSNode,
   MCPPresetSpec,
   MCPServerStatus,
   MCPServersResponse,
+  MemoryCandidateItem,
   MetaResponse,
   MetricsData,
   ModelHealthItem,
   ModelsResponse,
+  MorningBriefingData,
   PermissionMode,
   PersonalBriefing,
   PersonalMemory,
@@ -48,8 +55,10 @@ import type {
   TaskHistoryItem,
   ToolDef,
   ViewMessage,
+  ProjectItem,
   WorkspaceBrowseData,
   WorkspaceProject,
+  SceneSpecItem,
 } from './types';
 
 export async function apiJSON<T = Record<string, unknown>>(
@@ -237,6 +246,108 @@ export const api = {
       { method: 'POST' }
     ),
 
+  // Clipboard History DB (SQLite FTS5)
+  searchClipboard: (q = '', kind = '', pinned = false, limit = 50) => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (kind && kind !== 'all') params.set('kind', kind);
+    if (pinned) params.set('pinned', 'true');
+    params.set('limit', String(limit));
+    return apiJSON<{ items: ClipboardDBItem[] }>(`/api/clipboard/search?${params.toString()}`);
+  },
+  pinClipboard: (id: string, pinned: boolean) =>
+    apiJSON<{ ok: boolean }>('/api/clipboard/pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, pinned }),
+    }),
+  deleteClipboard: (id: string) =>
+    apiJSON<{ ok: boolean }>('/api/clipboard/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    }),
+  clearClipboard: (keepPinned = true) =>
+    apiJSON<{ ok: boolean }>('/api/clipboard/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keep_pinned: keepPinned }),
+    }),
+
+  // Local Knowledge Indexer (SQLite FTS5)
+  listKnowledgeSources: () => apiJSON<{ sources: DocSourceItem[] }>('/api/knowledge/sources'),
+  upsertKnowledgeSource: (payload: {
+    id?: string;
+    name?: string;
+    root_path: string;
+    source_type: 'notes' | 'personal_dir';
+    enabled?: boolean;
+  }) =>
+    apiJSON<{ ok: boolean; source: DocSourceItem }>('/api/knowledge/sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteKnowledgeSource: (id: string) =>
+    apiJSON<{ ok: boolean }>(`/api/knowledge/sources?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  reindexKnowledge: (id = '') =>
+    apiJSON<{ ok: boolean; stats: IndexStatsItem[] }>('/api/knowledge/reindex', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    }),
+  searchKnowledge: (q: string, sourceType = '', limit = 20) => {
+    const params = new URLSearchParams();
+    params.set('q', q);
+    if (sourceType && sourceType !== 'all') params.set('source_type', sourceType);
+    params.set('limit', String(limit));
+    return apiJSON<{ hits: DocSearchHitItem[] }>(`/api/knowledge/search?${params.toString()}`);
+  },
+
+  // Proactive Butler, Morning Briefing & Memory Candidates
+  getProactiveBriefing: () => apiJSON<MorningBriefingData>('/api/proactive/briefing'),
+  listMemoryCandidates: () =>
+    apiJSON<{ candidates: MemoryCandidateItem[] }>('/api/proactive/memory-candidates'),
+  resolveMemoryCandidate: (id: string, action: 'accept' | 'dismiss') =>
+    apiJSON<{ ok: boolean }>('/api/proactive/memory-candidates/resolve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, action }),
+    }),
+
+  // Scene Macros & Two-Phase File Batch
+  listScenes: () => apiJSON<{ scenes: SceneSpecItem[] }>('/api/scenes'),
+  saveScene: (spec: SceneSpecItem) =>
+    apiJSON<{ ok: boolean; scene: SceneSpecItem }>('/api/scenes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(spec),
+    }),
+  deleteScene: (id: string) =>
+    apiJSON<{ ok: boolean; id: string }>(`/api/scenes/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  runScene: (id: string) =>
+    apiJSON<{ ok: boolean; summary: string; agent_prompts?: string[] }>(
+      `/api/scenes/${encodeURIComponent(id)}/run`,
+      { method: 'POST' }
+    ),
+  listBatchOps: () => apiJSON<{ ops: BatchOpRecord[] }>('/api/batch'),
+  applyBatchOp: (opId: string) =>
+    apiJSON<{ ok: boolean; op: BatchOpRecord }>('/api/batch/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op_id: opId }),
+    }),
+  undoBatchOp: (opId: string) =>
+    apiJSON<{ ok: boolean; op: BatchOpRecord }>('/api/batch/undo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ op_id: opId }),
+    }),
+
   // Desktop Anime Companion (Pet)
   getPetState: () => apiJSON<{ state: PetState; skins: PetSkin[] }>('/api/pet/state'),
   updatePetConfig: (patch: { skin_id?: string; bubble_enabled?: boolean; x?: number; y?: number }) =>
@@ -345,23 +456,36 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  // Sessions
-  listSessions: () => apiJSON<{ sessions: SessionItem[]; current: string }>('/api/sessions'),
+  // Sessions & Dual-Track Projects
+  listSessions: () =>
+    apiJSON<{ sessions: SessionItem[]; current: string; active_project_id?: string }>('/api/sessions'),
   getSessionMessages: (id: string) =>
     apiJSON<{ messages: ViewMessage[]; entries?: ChatEntry[] }>(
       `/api/sessions/${encodeURIComponent(id)}/messages`
     ),
-  createSession: (title: string) =>
-    apiJSON<{ id: string; title: string }>('/api/sessions', {
+  createSession: (title: string, projectId?: string) =>
+    apiJSON<{ id: string; title: string; project_id?: string }>('/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title }),
+      body: JSON.stringify({ title, project_id: projectId || '' }),
     }),
   switchSession: (id: string) =>
-    apiJSON<{ ok: boolean }>('/api/sessions/switch', {
+    apiJSON<{ ok?: boolean; id?: string; project_id?: string }>('/api/sessions/switch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id }),
+    }),
+  moveSession: (sessionId: string, projectId: string) =>
+    apiJSON<{ ok: boolean; session_id: string; project_id: string }>('/api/sessions/move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, project_id: projectId }),
+    }),
+  pinSession: (sessionId: string, pinned: boolean) =>
+    apiJSON<{ ok: boolean; session_id: string; pinned: boolean }>('/api/sessions/pin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: sessionId, pinned }),
     }),
   renameSession: (id: string, title: string) =>
     apiJSON<{ ok: boolean }>('/api/sessions/rename', {
@@ -453,6 +577,24 @@ export const api = {
   readFSFile: (path: string) =>
     apiJSON<{ path: string; content: string }>(`/api/fs/read?path=${encodeURIComponent(path)}`),
   getFSDiff: () => apiJSON<{ files: DiffFile[]; diff?: string }>('/api/fs/diff'),
+  listProjects: () =>
+    apiJSON<{ projects: ProjectItem[]; active_project_id: string; workdir: string }>('/api/projects'),
+  importProject: (payload: { path: string; name?: string; icon?: string; instructions?: string }) =>
+    apiJSON<{ ok: boolean; project: ProjectItem }>('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  updateProject: (payload: { id: string; name?: string; icon?: string; instructions?: string }) =>
+    apiJSON<{ ok: boolean; project: ProjectItem }>('/api/projects', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteProject: (id: string) =>
+    apiJSON<{ ok: boolean }>(`/api/projects?id=${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   getProjects: () => apiJSON<{ projects: WorkspaceProject[]; current?: string }>('/api/workspace/projects'),
   browseWorkspace: (path?: string) =>
     apiJSON<WorkspaceBrowseData>('/api/workspace/browse' + (path ? `?path=${encodeURIComponent(path)}` : '')),

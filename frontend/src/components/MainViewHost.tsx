@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Blocks,
   BookOpen,
+  ClipboardList,
   Clock,
   Cpu,
   Database,
@@ -38,6 +39,8 @@ import { TasksPane } from '@/components/workbench/TasksPane';
 import { SchedulesPane } from '@/components/workbench/SchedulesPane';
 import { SettingsPane } from '@/components/workbench/SettingsPane';
 import { PersonalPane } from '@/components/workbench/PersonalPane';
+import { ClipboardPane } from '@/components/workbench/ClipboardPane';
+import { LocalKnowledgeSection } from '@/components/workbench/LocalKnowledgeSection';
 import { cn } from '@/lib/utils';
 
 const VIEW_META: Record<
@@ -53,6 +56,11 @@ const VIEW_META: Record<
     title: '今日待办与个人记忆中枢',
     desc: '管理日常待办、定时提醒、个人画像与长期记忆（100% 本地隐私存储）。',
     icon: <Sparkles className="h-4 w-4 text-[var(--accent)]" />,
+  },
+  clipboard: {
+    title: '本地剪贴板历史库',
+    desc: '全文检索历史复制内容（支持中文、代码、链接与报错），一键回填或发给助理。',
+    icon: <ClipboardList className="h-4 w-4 text-[var(--accent)]" />,
   },
   schedules: {
     title: '本地定时任务与自动化',
@@ -494,10 +502,13 @@ export function MainViewHost() {
 
           {activeView === 'personal' && <PersonalPane />}
 
+          {activeView === 'clipboard' && <ClipboardPane />}
+
           {activeView === 'schedules' && <SchedulesPane />}
 
           {activeView === 'knowledge' && (
             <>
+              <LocalKnowledgeSection />
               <ExperiencesSection />
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
                 <ConfigPane />

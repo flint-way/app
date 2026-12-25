@@ -171,10 +171,17 @@ func (s *Server) syncPersonalPromptLocked() {
 			parts = append(parts, fmt.Sprintf("- [%s] %s", m.Category, m.Content))
 		}
 	}
-	if len(parts) == 0 {
+	prompt := s.baseSystemPrompt
+	if len(parts) > 0 {
+		prompt += "\n\n【个人画像与长期记忆（100% 本地隐私）】\n" + strings.Join(parts, "\n")
+	}
+	if s.activeProjectInstructions != "" {
+		prompt += "\n\n【当前项目专属指令】\n" + s.activeProjectInstructions
+	}
+	if len(parts) == 0 && s.activeProjectInstructions == "" {
+		_ = s.agent.SetSystemPrompt(s.baseSystemPrompt)
 		return
 	}
-	prompt := s.baseSystemPrompt + "\n\n【个人画像与长期记忆（100% 本地隐私）】\n" + strings.Join(parts, "\n")
 	_ = s.agent.SetSystemPrompt(prompt)
 }
 
@@ -499,6 +506,15 @@ type personalMemoryTool struct {
 	srv *Server
 }
 
+func (t *personalMemoryTool) Metadata() tool.ToolMetadata {
+	return tool.ToolMetadata{
+		Category:    tool.CategoryWrite,
+		ReadOnly:    false,
+		SideEffect:  true,
+		DefaultTier: "L1_ELEVATED",
+	}
+}
+
 func (t *personalMemoryTool) Definition() tool.ToolDefinition {
 	return tool.ToolDefinition{
 		Name:        "manage_personal_memory",
@@ -575,6 +591,15 @@ func (t *personalMemoryTool) Execute(ctx context.Context, argument string) (stri
 
 type personalTodoTool struct {
 	srv *Server
+}
+
+func (t *personalTodoTool) Metadata() tool.ToolMetadata {
+	return tool.ToolMetadata{
+		Category:    tool.CategoryWrite,
+		ReadOnly:    false,
+		SideEffect:  true,
+		DefaultTier: "L1_ELEVATED",
+	}
 }
 
 func (t *personalTodoTool) Definition() tool.ToolDefinition {

@@ -25,11 +25,9 @@ func main() {
 	snap := cfg.Snapshot()
 
 	opts := runtime.DefaultOptions()
-	// 恢复上次使用的工作区（由 bridge 的 WorkspaceChangeListener 持久化）
-	if snap.LastWorkspace != "" {
-		if info, err := os.Stat(snap.LastWorkspace); err == nil && info.IsDir() {
-			opts.WorkDir = snap.LastWorkspace
-		}
+	// 零绑定默认启动：默认进入独立个人助理对话，以用户主目录作为工具基准目录，不擅自绑定上次工作区
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		opts.WorkDir = home
 	}
 
 	ag, err := runtime.NewAgent(context.Background(), opts)
@@ -73,12 +71,21 @@ func main() {
 		app.Event.Emit(name, data)
 	})
 
+	silentStart := false
+	for _, a := range os.Args[1:] {
+		if a == "--silent" {
+			silentStart = true
+			break
+		}
+	}
+
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:    "Flintway",
 		Width:    width,
 		Height:   height,
 		MinWidth: 960,
 		MinHeight: 600,
+		Hidden:   silentStart,
 		// 无边框：使用页面内的 .titlebar 作为标题栏（含品牌、会话路径与窗控按钮），
 		// 由 ui/assets 里的 --wails-draggable 拖拽区负责移动窗口。
 		Frameless:        true,
@@ -121,24 +128,30 @@ func main() {
 		})
 	})
 
-	// 全局快捷键 Alt+Space：呼出或隐藏 Quick-Ask 快速问答浮窗
-	stopHotkey := startGlobalHotkey(func() {
-		_, _ = host.Call("window.quickbar", nil)
-	})
+	// 全局快捷键 Alt+Space（快速问答）与 Alt+Shift+V（剪贴板历史）
+	stopHotkey := startGlobalHotkeys(
+		func() { _, _ = host.Call("window.quickbar", nil) },
+		func() { _, _ = host.Call("window.quickbar", map[string]any{"mode": "clipboard"}) },
+	)
 	defer stopHotkey()
 
 	// 后台智能伴侣监听：剪贴板感知 + 自动归档目录巡检 + 桌宠空闲打盹
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	defer bgCancel()
-	srv.StartClipboardWatcher(bgCtx, func() string {
+	srv.StartClipboardWatcherWithSource(bgCtx, func() (string, string) {
 		if app.Clipboard == nil {
-			return ""
+			return "", ""
 		}
 		txt, _ := app.Clipboard.Text()
-		return txt
+		if txt == "" {
+			return "", ""
+		}
+		_, proc := getForegroundWindowInfo()
+		return txt, proc
 	})
 	srv.StartFolderWatcher(bgCtx)
 	srv.StartPetIdleWatcher(bgCtx)
+	srv.StartProactiveEngine(bgCtx)
 
 	// 关闭窗口不退出：隐藏到系统托盘，托盘菜单「退出 Flintway」才真正结束进程
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -163,6 +176,9 @@ func main() {
 	menu := app.NewMenu()
 	menu.Add("快速问答浮窗 (Alt+Space)").OnClick(func(ctx *application.Context) {
 		_, _ = host.Call("window.quickbar", nil)
+	})
+	menu.Add("剪贴板历史 (Alt+Shift+V)").OnClick(func(ctx *application.Context) {
+		_, _ = host.Call("window.quickbar", map[string]any{"mode": "clipboard"})
 	})
 	menu.Add("显示 / 隐藏桌面动漫伴侣").OnClick(func(ctx *application.Context) {
 		_, _ = host.Call("window.pet", nil)

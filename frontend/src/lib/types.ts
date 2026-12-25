@@ -5,6 +5,7 @@ export type LeftView = 'sessions' | 'explorer' | 'changes';
 export type ActiveView =
   | 'chat'
   | 'personal'
+  | 'clipboard'
   | 'schedules'
   | 'tasks'
   | 'knowledge'
@@ -41,6 +42,8 @@ export interface SessionItem {
   id: string;
   title: string;
   archived?: boolean;
+  pinned?: boolean;
+  project_id?: string;
   updated_at?: string;
   message_count?: number;
 }
@@ -270,6 +273,16 @@ export interface DiffFile {
 export interface WorkspaceProject {
   name: string;
   path: string;
+}
+
+export interface ProjectItem {
+  id: string;
+  name: string;
+  path: string;
+  icon?: string;
+  instructions?: string;
+  created_at?: number;
+  updated_at?: number;
 }
 
 export interface WorkspaceBrowseData {
@@ -504,6 +517,74 @@ export interface AppStateResponse {
   session_tabs: string[];
   approval_history: ApprovalRecord[];
   task_history: TaskHistoryItem[];
+  quiet_hours_enabled?: boolean;
+  quiet_start?: string;
+  quiet_end?: string;
+  focus_dnd?: boolean;
+  start_on_briefing?: boolean;
+}
+
+export interface SystemHealthSnapshot {
+  mem_used_pct: number;
+  disk_free_pct: number;
+  disk_free_gb: number;
+  status: 'ok' | 'warn';
+  summary: string;
+  checked_at: number;
+}
+
+export interface MemoryCandidateItem {
+  id: string;
+  category: string;
+  content: string;
+  session_id: string;
+  status: string;
+  created_at: number;
+}
+
+export interface MorningBriefingData {
+  date: string;
+  nickname: string;
+  pending_todos: number;
+  done_todos: number;
+  memories_count: number;
+  pending_candidates: number;
+  schedules: number;
+  top_todos?: PersonalTodo[];
+  recent_archive?: string;
+  mail_mcp_connected: boolean;
+  health: SystemHealthSnapshot;
+}
+
+export interface SceneStepItem {
+  type: string;
+  target: string;
+  layout?: string;
+  timeout_sec?: number;
+}
+
+export interface SceneSpecItem {
+  id: string;
+  name: string;
+  desc: string;
+  steps: SceneStepItem[];
+}
+
+export interface BatchOpItem {
+  action: string;
+  src: string;
+  dst?: string;
+  backup_path?: string;
+  size_bytes?: number;
+  reason?: string;
+}
+
+export interface BatchOpRecord {
+  op_id: string;
+  title: string;
+  items: BatchOpItem[];
+  status: 'pending' | 'applied' | 'undone';
+  created_at: number;
 }
 
 export interface ExtensionPreset {
@@ -641,6 +722,45 @@ export interface ClipboardEntry {
   text: string;
   actions?: SuggestAction[];
   created_at: string;
+}
+
+export interface ClipboardDBItem {
+  id: string;
+  hash: string;
+  kind: string;
+  content: string;
+  preview: string;
+  source_app?: string;
+  pinned: boolean;
+  created_at: number;
+  used_at: number;
+}
+
+export interface DocSourceItem {
+  id: string;
+  name: string;
+  root_path: string;
+  source_type: 'notes' | 'personal_dir';
+  enabled: boolean;
+  last_scan: number;
+}
+
+export interface DocSearchHitItem {
+  path: string;
+  file_name: string;
+  ext: string;
+  source_id: string;
+  source_type: string;
+  snippet: string;
+  mtime: number;
+}
+
+export interface IndexStatsItem {
+  source_id: string;
+  scanned: number;
+  indexed: number;
+  skipped: number;
+  removed: number;
 }
 
 export interface ArchiveRule {

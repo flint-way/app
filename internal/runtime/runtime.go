@@ -34,7 +34,7 @@ func DefaultOptions() Options {
 		EnableMultiAgent: true,
 		EnableMCP:        true,
 		AllowShell:       true,
-		UnrestrictedFS:   true,
+		UnrestrictedFS:   false,
 	}
 }
 
@@ -199,6 +199,7 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 		&tools.PCScreenInspectTool{},
 		&tools.PCFileSearchTool{},
 		&tools.PCReadDocumentTool{},
+		&tools.PCDocumentWriteTool{},
 		&tools.PCSceneMacroTool{},
 	}
 	if runCmd.AllowShell {

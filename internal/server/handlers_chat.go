@@ -355,6 +355,7 @@ func (s *Server) runChatStream(
 		})
 		s.SetPetState("celebrating", "搞定啦！", "", "")
 		s.SchedulePetIdleReset(3 * time.Second)
+		s.CaptureMemoryCandidatesAsync(s.agent.CurrentSessionID(), message)
 	}
 	sendEvent("metrics", s.agent.GetMetrics())
 	sendEvent("context", map[string]int{

@@ -3,6 +3,8 @@ import {
   ArrowUp,
   Camera,
   Check,
+  ChevronDown,
+  ChevronRight,
   ChevronUp,
   ClipboardPaste,
   Eye,
@@ -10,7 +12,6 @@ import {
   Flame,
   Paperclip,
   Shield,
-  ShieldAlert,
   Square,
   X,
   Zap,
@@ -20,9 +21,18 @@ import { extractClipboardFiles, isImageAttachment } from '@flint-way/utils';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { api } from '@/lib/api';
+import { onWailsEvent } from '@/lib/wails';
+import { formatToolIntent } from '@/lib/toolIntent';
 import { cn, formatMaybeJSON } from '@/lib/utils';
-import type { PermissionMode } from '@/lib/types';
+import type { BatchOpRecord, PermissionMode } from '@/lib/types';
 
 const PERM_OPTIONS: Array<{
   mode: PermissionMode;
@@ -56,90 +66,181 @@ const PERM_OPTIONS: Array<{
   },
 ];
 
+function isEditableFocus(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+}
+
 function ConfirmCard() {
-  const { pendingConfirm, submitConfirm, permissionMode, fastL1Granted } = useFlintway();
+  const { pendingConfirm, submitConfirm, fastL1Granted } = useFlintway();
+  const [denyOpen, setDenyOpen] = useState(false);
   const [denyReason, setDenyReason] = useState('');
+  const [detailsOpen, setDetailsOpen] = useState(false);
+
+  useEffect(() => {
+    setDenyOpen(false);
+    setDenyReason('');
+    setDetailsOpen(false);
+  }, [pendingConfirm?.confirm_id]);
+
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || isEditableFocus(e.target)) return;
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        void submitConfirm(true, false, false, '');
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        void submitConfirm(false, false, false, '');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingConfirm, submitConfirm]);
 
   if (!pendingConfirm) return null;
   const isL2 = pendingConfirm.tier === 'L2_CRITICAL';
-  const isFast = permissionMode === 'fast';
+  const intent = formatToolIntent(pendingConfirm.name, pendingConfirm.arguments || '{}');
+  const riskPill = isL2 ? '极高危' : pendingConfirm.tier_label || '可控风险';
 
   return (
     <div
       className={cn(
-        'mb-2 rounded-xl border bg-[var(--bg-surface)] p-3 shadow-lg',
-        isL2 ? 'border-red-500/45' : 'border-amber-500/40'
+        'mb-2 rounded-xl border border-[var(--border-subtle)] border-l-[3px] bg-[var(--bg-surface)] px-3.5 py-3 shadow-lg transition-all',
+        isL2 ? 'border-l-rose-500' : 'border-l-amber-500'
       )}
     >
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-400">
-          <ShieldAlert className="h-3 w-3" /> 需要审批
-        </span>
-        <code className="rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-xs font-semibold text-[var(--text-primary)]">
-          {pendingConfirm.name}
-        </code>
-        {pendingConfirm.tier_label && (
-          <span
-            className={cn(
-              'rounded px-1.5 py-0.5 text-[10px] font-semibold',
-              isL2 ? 'bg-red-500/20 text-red-400' : 'bg-amber-500/15 text-amber-300'
-            )}
-          >
-            {pendingConfirm.tier_label}
-          </span>
-        )}
-        <span className="text-[11px] text-[var(--text-muted)]">
-          {isL2
-            ? '极高危操作 · 必须逐次确认'
-            : isFast
-            ? '快速模式：确认后本会话非高危自动放行'
-            : '确认后执行'}
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-medium text-[var(--text-primary)] leading-snug">
+            {intent.summary}
+          </div>
+          {intent.target && (
+            <div className="mt-1.5 inline-flex max-w-full items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+              <span className="truncate">{intent.target}</span>
+            </div>
+          )}
+        </div>
+        <span
+          className={cn(
+            'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium',
+            isL2
+              ? 'bg-rose-500/15 text-rose-400'
+              : 'bg-amber-500/15 text-amber-400'
+          )}
+        >
+          {riskPill}
         </span>
       </div>
-      {pendingConfirm.reason && (
-        <div className="mt-1.5 text-[11px] text-[var(--text-secondary)]">
-          风控判定：{pendingConfirm.reason}
-        </div>
-      )}
-      <pre className="mt-2 max-h-36 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 font-mono text-[11px] text-[var(--text-secondary)]">
-        {formatMaybeJSON(pendingConfirm.arguments || '{}')}
-      </pre>
-      <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        <Input
-          value={denyReason}
-          onChange={(e) => setDenyReason(e.target.value)}
-          placeholder="拒绝原因（可选）"
-          className="h-7 flex-1 min-w-[160px]"
-        />
-        <div className="flex flex-wrap items-center gap-1.5">
+
+      <div className="mt-2">
+        <button
+          type="button"
+          onClick={() => setDetailsOpen((v) => !v)}
+          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
+        >
+          {detailsOpen ? (
+            <ChevronDown className="h-3 w-3" />
+          ) : (
+            <ChevronRight className="h-3 w-3" />
+          )}
+          <span>查看详情 ({pendingConfirm.name})</span>
+        </button>
+        {detailsOpen && (
+          <div className="mt-1.5 space-y-1.5">
+            {pendingConfirm.reason && (
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                风控说明：{pendingConfirm.reason}
+              </div>
+            )}
+            <pre className="max-h-36 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 font-mono text-[11px] text-[var(--text-secondary)]">
+              {formatMaybeJSON(pendingConfirm.arguments || '{}')}
+            </pre>
+          </div>
+        )}
+      </div>
+
+      {denyOpen && (
+        <div className="mt-2.5 flex items-center gap-1.5">
+          <Input
+            autoFocus
+            value={denyReason}
+            onChange={(e) => setDenyReason(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void submitConfirm(false, false, false, denyReason.trim());
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setDenyOpen(false);
+              }
+            }}
+            placeholder="输入拒绝原因（按 Enter 提交）"
+            className="h-7 flex-1 text-xs"
+          />
           <Button
             variant="destructive"
             size="sm"
             onClick={() => void submitConfirm(false, false, false, denyReason.trim())}
           >
+            确认拒绝
+          </Button>
+        </div>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void submitConfirm(false, false, false, '')}
+            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
             拒绝
           </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => void submitConfirm(true, false, false)}
-          >
-            允许本次
-          </Button>
-          {isFast && !isL2 && !fastL1Granted && (
-            <Button
-              variant="secondary"
-              size="sm"
-              className="border-amber-500/40 text-amber-300"
-              onClick={() => void submitConfirm(true, false, true)}
+          {!denyOpen && (
+            <button
+              type="button"
+              onClick={() => setDenyOpen(true)}
+              className="px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
             >
-              一键放行全部非高危
-            </Button>
+              拒绝并说明
+            </button>
           )}
+        </div>
+
+        <div className="flex items-center">
+          <Button
+            size="sm"
+            onClick={() => void submitConfirm(true, false, false, '')}
+            className={!isL2 ? 'rounded-r-none pr-2.5' : undefined}
+          >
+            允许
+          </Button>
           {!isL2 && (
-            <Button size="sm" onClick={() => void submitConfirm(true, true, false)}>
-              本会话始终允许
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="sm"
+                  className="rounded-l-none border-l border-white/15 px-1.5"
+                  title="更多放行选项"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => void submitConfirm(true, true, false, '')}>
+                  本会话记住同类操作
+                </DropdownMenuItem>
+                {!fastL1Granted && (
+                  <DropdownMenuItem onClick={() => void submitConfirm(true, false, true, '')}>
+                    放行全部非高危操作
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
       </div>
@@ -195,14 +296,14 @@ function AskUserCard() {
   };
 
   return (
-    <div className="mb-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-surface)] p-3 shadow-lg">
-      <div className="mb-2 flex items-center gap-2 text-xs">
-        <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--accent-hover)]">
-          需要你的确认
+    <div className="mb-2 rounded-xl border border-[var(--border-subtle)] border-l-[3px] border-l-[var(--accent)] bg-[var(--bg-surface)] px-3.5 py-3 shadow-lg">
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <span className="text-[13px] font-medium text-[var(--text-primary)]">需要你的补充确认</span>
+        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent-hover)]">
+          交互提问
         </span>
-        <span className="text-[11px] text-[var(--text-muted)]">请选择或输入回答</span>
       </div>
-      <div className="space-y-3 max-h-56 overflow-y-auto pr-1">
+      <div className="max-h-56 space-y-3 overflow-y-auto pr-1">
         {pendingAsk.questions.map((q, qIdx) => (
           <div key={qIdx} className="space-y-1.5">
             <div className="flex items-center justify-between text-xs font-medium text-[var(--text-primary)]">
@@ -221,7 +322,7 @@ function AskUserCard() {
                       type="button"
                       onClick={() => toggleOpt(qIdx, opt, q.multi_select)}
                       className={cn(
-                        'rounded-md border px-2 py-1 text-[11px] transition-colors cursor-pointer',
+                        'rounded-md border px-2.5 py-1 text-[11px] transition-colors cursor-pointer',
                         isSel
                           ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-hover)] font-medium'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -261,38 +362,182 @@ function AskUserCard() {
 
 function PlanApprovalCard() {
   const { pendingPlan, submitPlan } = useFlintway();
+  const [rejectOpen, setRejectOpen] = useState(false);
   const [feedback, setFeedback] = useState('');
+
+  useEffect(() => {
+    setRejectOpen(false);
+    setFeedback('');
+  }, [pendingPlan?.plan_id]);
+
+  useEffect(() => {
+    if (!pendingPlan) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || isEditableFocus(e.target)) return;
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        void submitPlan(true, '');
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        void submitPlan(false, '');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingPlan, submitPlan]);
 
   if (!pendingPlan) return null;
 
   return (
-    <div className="mb-2 rounded-xl border border-[var(--accent)]/40 bg-[var(--bg-surface)] p-3 shadow-lg">
-      <div className="flex items-center gap-2 text-xs">
-        <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--accent-hover)]">
+    <div className="mb-2 rounded-xl border border-[var(--border-subtle)] border-l-[3px] border-l-[var(--accent)] bg-[var(--bg-surface)] px-3.5 py-3 shadow-lg">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[13px] font-medium text-[var(--text-primary)]">请确认实施计划</span>
+        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent-hover)]">
           规划审批
         </span>
-        <span className="text-[11px] text-[var(--text-muted)]">请确认实施计划后再开始执行</span>
       </div>
       <pre className="mt-2 max-h-44 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap">
         {pendingPlan.plan}
       </pre>
-      <div className="mt-2.5 flex items-center gap-2">
-        <Input
-          value={feedback}
-          onChange={(e) => setFeedback(e.target.value)}
-          placeholder="打回时的修改意见（可选）"
-          className="flex-1"
-        />
-        <Button
-          variant="destructive"
-          size="sm"
-          onClick={() => void submitPlan(false, feedback.trim())}
-        >
-          打回修改
-        </Button>
-        <Button size="sm" onClick={() => void submitPlan(true, feedback.trim())}>
+      {rejectOpen && (
+        <div className="mt-2.5 flex items-center gap-1.5">
+          <Input
+            autoFocus
+            value={feedback}
+            onChange={(e) => setFeedback(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void submitPlan(false, feedback.trim());
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setRejectOpen(false);
+              }
+            }}
+            placeholder="输入修改意见（按 Enter 打回）"
+            className="h-7 flex-1 text-xs"
+          />
+          <Button
+            variant="destructive"
+            size="sm"
+            onClick={() => void submitPlan(false, feedback.trim())}
+          >
+            确认打回
+          </Button>
+        </div>
+      )}
+      <div className="mt-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => void submitPlan(false, '')}
+            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            打回
+          </Button>
+          {!rejectOpen && (
+            <button
+              type="button"
+              onClick={() => setRejectOpen(true)}
+              className="px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
+            >
+              提出修改意见
+            </button>
+          )}
+        </div>
+        <Button size="sm" onClick={() => void submitPlan(true, '')}>
           批准并执行
         </Button>
+      </div>
+    </div>
+  );
+}
+
+function BatchPreviewCard() {
+  const [batchOp, setBatchOp] = useState<BatchOpRecord | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    return onWailsEvent<BatchOpRecord>('chat:batch_preview', (data) => {
+      if (data && data.op_id) {
+        setBatchOp(data);
+      }
+    });
+  }, []);
+
+  if (!batchOp || batchOp.items.length === 0) return null;
+
+  const handleApply = async () => {
+    setBusy(true);
+    try {
+      const res = await api.applyBatchOp(batchOp.op_id);
+      setBatchOp(res.op);
+      toast.success('批处理已执行（可随时一键撤回）');
+    } catch (e) {
+      toast.error('执行失败: ' + (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUndo = async () => {
+    setBusy(true);
+    try {
+      const res = await api.undoBatchOp(batchOp.op_id);
+      setBatchOp(res.op);
+      toast.success('已撤回批处理操作');
+    } catch (e) {
+      toast.error('撤回失败: ' + (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mb-2 rounded-xl border border-[var(--border-subtle)] border-l-[3px] border-l-amber-500 bg-[var(--bg-surface)] px-3.5 py-3 shadow-lg">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[13px] font-medium text-[var(--text-primary)]">
+          {batchOp.title}（{batchOp.items.length} 项变更）
+        </span>
+        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-400">
+          {batchOp.status === 'applied' ? '已执行' : batchOp.status === 'undone' ? '已撤回' : '待确认'}
+        </span>
+      </div>
+      <div className="mt-2 max-h-36 space-y-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 font-mono text-[11px]">
+        {batchOp.items.slice(0, 30).map((it, i) => (
+          <div key={i} className="truncate text-[var(--text-secondary)]">
+            <span className="text-amber-400">[{it.action}]</span> {it.src}
+            {it.dst ? ` → ${it.dst}` : it.reason ? ` (${it.reason})` : ''}
+          </div>
+        ))}
+      </div>
+      <div className="mt-3 flex items-center justify-end gap-2">
+        {batchOp.status === 'pending' && (
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setBatchOp(null)} disabled={busy}>
+              取消
+            </Button>
+            <Button size="sm" onClick={() => void handleApply()} disabled={busy}>
+              确认执行
+            </Button>
+          </>
+        )}
+        {batchOp.status === 'applied' && (
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setBatchOp(null)} disabled={busy}>
+              关闭
+            </Button>
+            <Button variant="secondary" size="sm" onClick={() => void handleUndo()} disabled={busy}>
+              一键撤回
+            </Button>
+          </>
+        )}
+        {batchOp.status === 'undone' && (
+          <Button variant="ghost" size="sm" onClick={() => setBatchOp(null)}>
+            关闭
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -457,6 +702,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
         <ConfirmCard />
         <AskUserCard />
         <PlanApprovalCard />
+        <BatchPreviewCard />
 
         {/* Steer Queue Strip */}
         {queuedCount > 0 && (

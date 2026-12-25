@@ -315,95 +315,66 @@ func workspaceProjectsFile() string {
 }
 
 func (s *Server) initWorkspaceProjects() {
-	s.wsMu.Lock()
-	defer s.wsMu.Unlock()
-	if s.wsLoaded {
-		return
-	}
-	s.wsLoaded = true
-	var stored []string
-	if file := workspaceProjectsFile(); file != "" {
-		if raw, err := os.ReadFile(file); err == nil {
-			var f struct {
-				Projects []string `json:"projects"`
-			}
-			if json.Unmarshal(raw, &f) == nil {
-				stored = f.Projects
-			}
-		}
-	}
-	clean := make([]string, 0, len(stored)+1)
-	seen := make(map[string]bool, len(stored)+1)
-	add := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return
-		}
-		if abs, err := filepath.Abs(p); err == nil {
-			p = abs
-		}
-		p = filepath.Clean(p)
-		key := strings.ToLower(p)
-		if seen[key] {
-			return
-		}
-		if info, err := os.Stat(p); err != nil || !info.IsDir() {
-			return
-		}
-		seen[key] = true
-		clean = append(clean, p)
-	}
-	add(s.workDir)
-	for _, p := range stored {
-		add(p)
-	}
-	s.wsProjects = clean
-	if len(clean) != len(stored) {
-		s.saveWorkspaceProjectsLocked()
-	}
+	s.projMu.Lock()
+	s.loadProjectsLocked()
+	s.projMu.Unlock()
 }
 
 func (s *Server) saveWorkspaceProjectsLocked() {
-	file := workspaceProjectsFile()
+	file := s.resolveProjectsFile()
 	if file == "" {
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return
 	}
-	raw, err := json.MarshalIndent(map[string]any{"projects": s.wsProjects}, "", "  ")
+	s.projMu.Lock()
+	defer s.projMu.Unlock()
+	raw, err := json.MarshalIndent(map[string]any{"projects": s.projects}, "", "  ")
 	if err != nil {
 		return
 	}
 	_ = os.WriteFile(file, raw, 0o644)
 }
 
-// rememberWorkspace 把刚切换到的目录置顶到最近项目列表（最多保留 15 个）。
+// rememberWorkspace 把刚切换到的目录置顶到最近项目列表（兼容旧版 /api/workspace/change）。
 func (s *Server) rememberWorkspace(abs string) {
 	abs = filepath.Clean(strings.TrimSpace(abs))
 	if abs == "" {
 		return
 	}
-	s.wsMu.Lock()
-	defer s.wsMu.Unlock()
-	if !s.wsLoaded {
-		s.wsLoaded = true
-	}
-	next := []string{abs}
-	seen := map[string]bool{strings.ToLower(abs): true}
-	for _, p := range s.wsProjects {
-		key := strings.ToLower(p)
-		if seen[key] {
-			continue
+	now := time.Now().Unix()
+	s.projMu.Lock()
+	s.loadProjectsLocked()
+	if existing := s.findProjectByPathLocked(abs); existing != nil {
+		existing.UpdatedAt = now
+		s.activeProjectID = existing.ID
+	} else {
+		name := filepath.Base(abs)
+		if name == "." || name == string(filepath.Separator) || name == "" {
+			name = abs
 		}
-		seen[key] = true
-		next = append(next, p)
+		spec := ProjectSpec{
+			ID:        newPersonalID("proj"),
+			Name:      name,
+			Path:      abs,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		s.projects = append([]ProjectSpec{spec}, s.projects...)
+		s.activeProjectID = spec.ID
 	}
-	if len(next) > 15 {
-		next = next[:15]
+	s.saveProjectsLocked()
+	paths := make([]string, 0, len(s.projects))
+	for _, p := range s.projects {
+		paths = append(paths, p.Path)
 	}
-	s.wsProjects = next
-	s.saveWorkspaceProjectsLocked()
+	s.projMu.Unlock()
+
+	s.wsMu.Lock()
+	s.wsLoaded = true
+	s.wsProjects = paths
+	s.wsMu.Unlock()
 }
 
 func (s *Server) workspaceProjectList() []wsProject {

@@ -16,8 +16,20 @@ import (
 	"github.com/flint-way/core/tool"
 )
 
-// PCFileSearchTool 实现混合极速全盘检索：优先调用 Everything (es.exe)，否则并发扫描常用个人目录。
-type PCFileSearchTool struct{}
+// ContentSearchHit 表示本地文档正文全文检索命中结果。
+type ContentSearchHit struct {
+	Path     string `json:"path"`
+	FileName string `json:"file_name"`
+	Ext      string `json:"ext"`
+	Snippet  string `json:"snippet"`
+	MTime    int64  `json:"mtime"`
+}
+
+// PCFileSearchTool 实现混合极速全盘检索：优先调用 Everything (es.exe)，否则并发扫描常用个人目录；
+// 当配置了 ContentSearchFn 时还支持按文档正文（mode=content/hybrid）检索。
+type PCFileSearchTool struct {
+	ContentSearchFn func(query string, extSet map[string]bool, limit int) ([]ContentSearchHit, error)
+}
 
 func (t *PCFileSearchTool) Metadata() tool.ToolMetadata {
 	return tool.ToolMetadata{
@@ -59,6 +71,11 @@ func (t *PCFileSearchTool) Definition() tool.ToolDefinition {
 					"type":        "integer",
 					"description": "返回数量上限（默认 20）",
 				},
+				"mode": map[string]any{
+					"type":        "string",
+					"enum":        []string{"filename", "content", "hybrid"},
+					"description": "检索模式：filename（默认，按文件名）、content（按已索引文档正文）、hybrid（同时检索文件名与正文）",
+				},
 			},
 			"required": []string{"query"},
 		},
@@ -80,6 +97,7 @@ func (t *PCFileSearchTool) Execute(ctx context.Context, argument string) (string
 		ModifiedWithinDays int     `json:"modified_within_days"`
 		MinSizeMB          float64 `json:"min_size_mb"`
 		Limit              int     `json:"limit"`
+		Mode               string  `json:"mode"`
 	}
 	if err := json.Unmarshal([]byte(argument), &args); err != nil {
 		return "", err
@@ -89,31 +107,72 @@ func (t *PCFileSearchTool) Execute(ctx context.Context, argument string) (string
 	}
 
 	extSet := parseExtSet(args.Extensions)
+	mode := strings.ToLower(strings.TrimSpace(args.Mode))
+	if mode == "" {
+		mode = "filename"
+	}
+
+	if mode == "content" {
+		if t.ContentSearchFn == nil {
+			b, _ := json.MarshalIndent(map[string]any{
+				"engine": "fts5_content",
+				"count":  0,
+				"files":  []ContentSearchHit{},
+				"note":   "本地文档正文索引未配置",
+			}, "", "  ")
+			return string(b), nil
+		}
+		hits, err := t.ContentSearchFn(args.Query, extSet, args.Limit)
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.MarshalIndent(map[string]any{
+			"engine": "fts5_content",
+			"count":  len(hits),
+			"files":  hits,
+		}, "", "  ")
+		return string(b), nil
+	}
+
 	minBytes := int64(args.MinSizeMB * 1024 * 1024)
 	var cutoff time.Time
 	if args.ModifiedWithinDays > 0 {
 		cutoff = time.Now().AddDate(0, 0, -args.ModifiedWithinDays)
 	}
 
-	// 1. 优先尝试 Everything (es.exe)
-	if args.Dir == "" {
-		if esBin, err := exec.LookPath("es.exe"); err == nil {
-			if results, esErr := searchWithEverything(ctx, esBin, args.Query, extSet, cutoff, minBytes, args.Limit); esErr == nil {
-				b, _ := json.MarshalIndent(map[string]any{"engine": "everything", "count": len(results), "files": results}, "", "  ")
-				return string(b), nil
+	runFilename := func() (string, []pcSearchResult) {
+		if args.Dir == "" {
+			if esBin, err := exec.LookPath("es.exe"); err == nil {
+				if results, esErr := searchWithEverything(ctx, esBin, args.Query, extSet, cutoff, minBytes, args.Limit); esErr == nil {
+					return "everything", results
+				}
 			}
 		}
+		var roots []string
+		if strings.TrimSpace(args.Dir) != "" {
+			roots = []string{expandHomePath(args.Dir)}
+		} else {
+			roots = defaultSearchRoots()
+		}
+		return "go_concurrent_scan", searchDirsConcurrent(ctx, roots, args.Query, extSet, cutoff, minBytes, args.Limit)
 	}
 
-	// 2. 回退 Go 多目录并发扫描
-	var roots []string
-	if strings.TrimSpace(args.Dir) != "" {
-		roots = []string{expandHomePath(args.Dir)}
-	} else {
-		roots = defaultSearchRoots()
+	engine, fileResults := runFilename()
+	if mode == "hybrid" && t.ContentSearchFn != nil {
+		contentHits, err := t.ContentSearchFn(args.Query, extSet, args.Limit)
+		if err != nil {
+			contentHits = nil
+		}
+		b, _ := json.MarshalIndent(map[string]any{
+			"engine":           "hybrid",
+			"filename_engine":  engine,
+			"filename_matches": fileResults,
+			"content_matches":  contentHits,
+		}, "", "  ")
+		return string(b), nil
 	}
-	results := searchDirsConcurrent(ctx, roots, args.Query, extSet, cutoff, minBytes, args.Limit)
-	b, _ := json.MarshalIndent(map[string]any{"engine": "go_concurrent_scan", "count": len(results), "files": results}, "", "  ")
+
+	b, _ := json.MarshalIndent(map[string]any{"engine": engine, "count": len(fileResults), "files": fileResults}, "", "  ")
 	return string(b), nil
 }
 

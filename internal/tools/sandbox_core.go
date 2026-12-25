@@ -90,7 +90,7 @@ func (fs *FileSandbox) validatePath(p string) (string, error) {
 	}
 
 	if fs.Unrestricted {
-		return targetAbs, nil
+		return ValidateSafeReadPath(targetAbs)
 	}
 
 	roots, err := fs.roots()
@@ -101,10 +101,19 @@ func (fs *FileSandbox) validatePath(p string) (string, error) {
 	// 安全检查：目标及其解析后的真实路径必须在任一允许根目录内
 	for _, root := range roots {
 		if platform.IsSubPath(root, targetAbs) {
-			return targetAbs, nil
+			return ValidateSafeReadPath(targetAbs)
 		}
 	}
 	return "", fmt.Errorf("访问被拒绝：路径超出工作区范围")
+}
+
+// validateWritePath 校验写入/修改路径安全性，除工作区边界外额外拦截系统目录与磁盘根目录。
+func (fs *FileSandbox) validateWritePath(p string) (string, error) {
+	abs, err := fs.validatePath(p)
+	if err != nil {
+		return "", err
+	}
+	return ValidateSafeWritePath(abs)
 }
 
 // NewFileSandbox 创建带工作目录与快照历史的沙箱（保留向后兼容）

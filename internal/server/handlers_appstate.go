@@ -31,11 +31,16 @@ type AppState struct {
 	ReduceMotion     bool              `json:"reduce_motion"`
 	ProMode          bool              `json:"pro_mode"`
 	DefaultPerm      string            `json:"default_perm"`
-	HiddenExtensions []string          `json:"hidden_extensions"`
-	EnabledPresets   []string          `json:"enabled_presets"`
-	SessionTabs      []string          `json:"session_tabs"`
-	ApprovalHistory  []ApprovalRecord  `json:"approval_history"`
-	TaskHistory      []TaskHistoryItem `json:"task_history"`
+	HiddenExtensions  []string          `json:"hidden_extensions"`
+	EnabledPresets    []string          `json:"enabled_presets"`
+	SessionTabs       []string          `json:"session_tabs"`
+	ApprovalHistory   []ApprovalRecord  `json:"approval_history"`
+	TaskHistory       []TaskHistoryItem `json:"task_history"`
+	QuietHoursEnabled bool              `json:"quiet_hours_enabled"`
+	QuietStart        string            `json:"quiet_start"`
+	QuietEnd          string            `json:"quiet_end"`
+	FocusDND          bool              `json:"focus_dnd"`
+	StartOnBriefing   bool              `json:"start_on_briefing"`
 }
 
 func defaultAppState() AppState {
@@ -48,6 +53,8 @@ func defaultAppState() AppState {
 		SessionTabs:      []string{},
 		ApprovalHistory:  []ApprovalRecord{},
 		TaskHistory:      []TaskHistoryItem{},
+		QuietStart:       "22:30",
+		QuietEnd:         "08:00",
 	}
 }
 
@@ -86,6 +93,12 @@ func (s *Server) normalizeAppStateLocked() {
 	}
 	if s.appState.TaskHistory == nil {
 		s.appState.TaskHistory = []TaskHistoryItem{}
+	}
+	if strings.TrimSpace(s.appState.QuietStart) == "" {
+		s.appState.QuietStart = "22:30"
+	}
+	if strings.TrimSpace(s.appState.QuietEnd) == "" {
+		s.appState.QuietEnd = "08:00"
 	}
 }
 
@@ -219,14 +232,19 @@ func (s *Server) handleAppStateGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAppStatePatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Theme            *string  `json:"theme"`
-		Scale            *float64 `json:"scale"`
-		ReduceMotion     *bool    `json:"reduce_motion"`
-		ProMode          *bool    `json:"pro_mode"`
-		DefaultPerm      *string  `json:"default_perm"`
-		HiddenExtensions []string `json:"hidden_extensions"`
-		EnabledPresets   []string `json:"enabled_presets"`
-		SessionTabs      []string `json:"session_tabs"`
+		Theme             *string  `json:"theme"`
+		Scale             *float64 `json:"scale"`
+		ReduceMotion      *bool    `json:"reduce_motion"`
+		ProMode           *bool    `json:"pro_mode"`
+		DefaultPerm       *string  `json:"default_perm"`
+		HiddenExtensions  []string `json:"hidden_extensions"`
+		EnabledPresets    []string `json:"enabled_presets"`
+		SessionTabs       []string `json:"session_tabs"`
+		QuietHoursEnabled *bool    `json:"quiet_hours_enabled"`
+		QuietStart        *string  `json:"quiet_start"`
+		QuietEnd          *string  `json:"quiet_end"`
+		FocusDND          *bool    `json:"focus_dnd"`
+		StartOnBriefing   *bool    `json:"start_on_briefing"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -279,6 +297,21 @@ func (s *Server) handleAppStatePatch(w http.ResponseWriter, r *http.Request) {
 		}
 		s.appState.SessionTabs = tabs
 	}
+	if req.QuietHoursEnabled != nil {
+		s.appState.QuietHoursEnabled = *req.QuietHoursEnabled
+	}
+	if req.QuietStart != nil && strings.TrimSpace(*req.QuietStart) != "" {
+		s.appState.QuietStart = strings.TrimSpace(*req.QuietStart)
+	}
+	if req.QuietEnd != nil && strings.TrimSpace(*req.QuietEnd) != "" {
+		s.appState.QuietEnd = strings.TrimSpace(*req.QuietEnd)
+	}
+	if req.FocusDND != nil {
+		s.appState.FocusDND = *req.FocusDND
+	}
+	if req.StartOnBriefing != nil {
+		s.appState.StartOnBriefing = *req.StartOnBriefing
+	}
 	s.normalizeAppStateLocked()
 	s.saveAppStateLocked()
 	s.appStateMu.Unlock()
@@ -300,4 +333,34 @@ func (s *Server) handleTaskHistoryAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	history := s.recordTaskHistory(req.Name)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task_history": history})
+}
+
+// IsQuietNow 判断当前是否处于专注免打扰或夜间免打扰时段。
+func (s *Server) IsQuietNow() bool {
+	st := s.snapshotAppState()
+	if st.FocusDND {
+		return true
+	}
+	if !st.QuietHoursEnabled {
+		return false
+	}
+	return isTimeInQuietWindow(time.Now(), st.QuietStart, st.QuietEnd)
+}
+
+func isTimeInQuietWindow(now time.Time, startHHMM, endHHMM string) bool {
+	startT, err1 := time.Parse("15:04", strings.TrimSpace(startHHMM))
+	endT, err2 := time.Parse("15:04", strings.TrimSpace(endHHMM))
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	cur := now.Hour()*60 + now.Minute()
+	startMin := startT.Hour()*60 + startT.Minute()
+	endMin := endT.Hour()*60 + endT.Minute()
+	if startMin == endMin {
+		return false
+	}
+	if startMin < endMin {
+		return cur >= startMin && cur < endMin
+	}
+	return cur >= startMin || cur < endMin
 }

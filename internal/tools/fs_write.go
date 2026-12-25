@@ -31,7 +31,7 @@ func (w *WriteFile) Execute(ctx context.Context, argument string) (string, error
 		return "", fmt.Errorf("path 不能为空")
 	}
 
-	path, err := w.validatePath(args.Path)
+	path, err := w.validateWritePath(args.Path)
 	if err != nil {
 		return "", err
 	}
@@ -112,7 +112,7 @@ func (d *DeleteFile) Execute(ctx context.Context, argument string) (string, erro
 		return "", fmt.Errorf("path 不能为空")
 	}
 
-	path, err := d.validatePath(args.Path)
+	path, err := d.validateWritePath(args.Path)
 	if err != nil {
 		return "", err
 	}
@@ -173,7 +173,7 @@ func (m *Mkdir) Execute(ctx context.Context, argument string) (string, error) {
 		return "", fmt.Errorf("path 不能为空")
 	}
 
-	path, err := m.validatePath(args.Path)
+	path, err := m.validateWritePath(args.Path)
 	if err != nil {
 		return "", err
 	}
@@ -236,11 +236,11 @@ func (m *MoveFile) Execute(ctx context.Context, argument string) (string, error)
 		return "", fmt.Errorf("source 和 destination 不能为空")
 	}
 
-	src, err := m.validatePath(args.Source)
+	src, err := m.validateWritePath(args.Source)
 	if err != nil {
 		return "", err
 	}
-	dst, err := m.validatePath(args.Destination)
+	dst, err := m.validateWritePath(args.Destination)
 	if err != nil {
 		return "", err
 	}
@@ -354,7 +354,7 @@ func (c *CopyFile) Execute(ctx context.Context, argument string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	dst, err := c.validatePath(args.Destination)
+	dst, err := c.validateWritePath(args.Destination)
 	if err != nil {
 		return "", err
 	}

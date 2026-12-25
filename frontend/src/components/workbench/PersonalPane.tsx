@@ -1,8 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Clock, Plus, Search, Trash2, User } from 'lucide-react';
+import {
+  Activity,
+  Check,
+  Clock,
+  Mail,
+  Plus,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import type { PersonalBriefing, PersonalMemory, PersonalProfile, PersonalTodo } from '@/lib/types';
+import type {
+  MemoryCandidateItem,
+  MorningBriefingData,
+  PersonalBriefing,
+  PersonalMemory,
+  PersonalProfile,
+  PersonalTodo,
+} from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -10,6 +29,8 @@ import { cn } from '@/lib/utils';
 
 export function PersonalPane() {
   const [briefing, setBriefing] = useState<PersonalBriefing | null>(null);
+  const [morningBriefing, setMorningBriefing] = useState<MorningBriefingData | null>(null);
+  const [candidates, setCandidates] = useState<MemoryCandidateItem[]>([]);
   const [profile, setProfile] = useState<PersonalProfile>({
     nickname: '',
     language: 'zh-CN',
@@ -34,16 +55,20 @@ export function PersonalPane() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [b, p, td, mem] = await Promise.all([
+      const [b, p, td, mem, mb, mc] = await Promise.all([
         api.getPersonalBriefing(),
         api.getPersonalProfile(),
         api.listPersonalTodos(),
         api.listPersonalMemories(memQuery),
+        api.getProactiveBriefing().catch(() => null),
+        api.listMemoryCandidates().catch(() => ({ candidates: [] })),
       ]);
       setBriefing(b);
       setProfile(p);
       setTodos(td.todos || []);
       setMemories(mem.memories || []);
+      if (mb) setMorningBriefing(mb);
+      setCandidates(mc?.candidates || []);
     } catch {
       // ignore
     }
@@ -121,8 +146,100 @@ export function PersonalPane() {
     }
   };
 
+  const handleResolveCandidate = async (id: string, action: 'accept' | 'dismiss') => {
+    try {
+      await api.resolveMemoryCandidate(id, action);
+      toast.success(action === 'accept' ? '已采纳为正式长期记忆' : '已忽略该建议');
+      await loadAll();
+    } catch (e) {
+      toast.error('处理失败: ' + (e as Error).message);
+    }
+  };
+
   return (
     <div className="space-y-5">
+      {/* 今日总览 / 晨报看板 */}
+      {morningBriefing && (
+        <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+              <div>
+                <div className="text-sm font-semibold text-[var(--text-primary)]">
+                  {morningBriefing.nickname ? `${morningBriefing.nickname}，` : ''}今日总览 · {morningBriefing.date}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {morningBriefing.recent_archive
+                    ? `最近自动归档：${morningBriefing.recent_archive}`
+                    : '主动管家与本地状态实时聚合'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px]',
+                  morningBriefing.health.status === 'warn'
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)]'
+                )}
+              >
+                <Activity className="h-3 w-3" />
+                {morningBriefing.health.summary}
+              </span>
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px]',
+                  morningBriefing.mail_mcp_connected
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)]'
+                )}
+              >
+                <Mail className="h-3 w-3" />
+                {morningBriefing.mail_mcp_connected ? '邮件/日程 MCP 已连接' : '邮件 MCP 未连接'}
+              </span>
+              <Button variant="ghost" size="sm" onClick={() => void loadAll()}>
+                <RefreshCw className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+
+          {candidates.length > 0 && (
+            <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2.5">
+              <div className="text-[11px] font-medium text-[var(--accent-hover)]">
+                待审核记忆（从近期对话中自动提取，采纳后将持续生效）
+              </div>
+              {candidates.map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[var(--accent)]/30 bg-[var(--bg-base)] px-3 py-2 text-xs"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Badge>{c.category}</Badge>
+                    <span className="truncate text-[var(--text-primary)]">{c.content}</span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      size="sm"
+                      onClick={() => void handleResolveCandidate(c.id, 'accept')}
+                    >
+                      <Check className="mr-1 h-3 w-3" /> 采纳
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void handleResolveCandidate(c.id, 'dismiss')}
+                    >
+                      <X className="mr-1 h-3 w-3" /> 忽略
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
       {briefing && (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
