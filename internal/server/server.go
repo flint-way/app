@@ -482,6 +482,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/extensions/presets/{id}/toggle", s.handleExtensionPresetToggle)
 	mux.HandleFunc("POST /api/extensions/tools/{name}/toggle", s.handleExtensionToolToggle)
 	mux.HandleFunc("GET /api/mcp/runtimes", s.handleMCPRuntimes)
+	mux.HandleFunc("POST /api/mcp/runtimes/install", s.handleMCPRuntimeInstall)
 	mux.HandleFunc("GET /api/mcp/servers", s.handleMCPServersList)
 	mux.HandleFunc("POST /api/mcp/servers", s.handleMCPServerUpsert)
 	mux.HandleFunc("DELETE /api/mcp/servers/{id}", s.handleMCPServerDelete)

@@ -272,6 +272,33 @@ func missingCommandHint(cmd string) error {
 	}
 }
 
+func installUVRuntime(ctx context.Context) (string, error) {
+	installCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(
+			installCtx,
+			"powershell.exe",
+			"-NoProfile",
+			"-NonInteractive",
+			"-ExecutionPolicy", "ByPass",
+			"-Command", "irm https://astral.sh/uv/install.ps1 | iex",
+		)
+	} else {
+		cmd = exec.CommandContext(installCtx, "sh", "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh")
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("自动安装 uv 失败: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if p, ok := resolveCommandPath("uvx"); ok {
+		return p, nil
+	}
+	return "", fmt.Errorf("uv 安装命令已执行，但未找到 uvx 可执行文件（输出：%s）", strings.TrimSpace(string(out)))
+}
+
 func checkRuntimeBin(names ...string) RuntimeInfo {
 	for _, n := range names {
 		if p, ok := resolveCommandPath(n); ok {
@@ -359,9 +386,17 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 		})
 	} else {
 		resolvedCmd, ok := resolveCommandPath(sp.Command)
-		if !ok {
+		if !ok && (strings.EqualFold(sp.Command, "uvx") || strings.EqualFold(sp.Command, "uv")) {
+			s.emitMCPStatus(sp.ID, sp.Name, "starting", "未检测到 uvx，正在自动安装 uv 运行时…", 0)
+			if _, instErr := installUVRuntime(ctx); instErr == nil {
+				resolvedCmd, ok = resolveCommandPath(sp.Command)
+			} else {
+				err = instErr
+			}
+		}
+		if err == nil && !ok {
 			err = missingCommandHint(sp.Command)
-		} else {
+		} else if err == nil {
 			envList := make([]string, 0, len(sp.Env))
 			for k, v := range sp.Env {
 				if strings.TrimSpace(k) != "" {
@@ -466,6 +501,28 @@ func (s *Server) closeAllMCPServers() {
 
 func (s *Server) handleMCPRuntimes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, checkMCPRuntimes())
+}
+
+func (s *Server) handleMCPRuntimeInstall(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Runtime string `json:"runtime"`
+	}
+	_ = readJSONBody(r, &req)
+	rt := strings.ToLower(strings.TrimSpace(req.Runtime))
+	if rt == "" || rt == "uvx" || rt == "uv" {
+		p, err := installUVRuntime(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":       true,
+			"path":     p,
+			"runtimes": checkMCPRuntimes(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "暂不支持自动安装运行时: " + req.Runtime})
 }
 
 func (s *Server) handleMCPServersList(w http.ResponseWriter, r *http.Request) {
