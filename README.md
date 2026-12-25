@@ -20,6 +20,7 @@
   </p>
 
   <p align="center">
+    <a href="#visual-showcase">Showcase</a> ·
     <a href="#desktop-vs-web">Desktop vs. Web</a> ·
     <a href="#architecture">Architecture</a> ·
     <a href="#quick-start">Quick Start</a> ·
@@ -27,6 +28,27 @@
     <a href="#roadmap">Roadmap</a>
   </p>
 </div>
+
+---
+
+## Visual Showcase
+
+<p align="center">
+  <img src="docs/preview-workspace.svg" alt="Flintway App — Minimalist Workspace &amp; Master Mode" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/preview-quickbar.svg" alt="Alt+Space Quick-Ask Floating Bar" width="100%" />
+      <sub><strong>Global Quick-Ask Bar (<code>Alt+Space</code>)</strong> — Instant prompt, screenshot capture, and clipboard Q&amp;A</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/preview-automation.svg" alt="Local Cron Scheduler &amp; No-Code MCP Hub" width="100%" />
+      <sub><strong>Local Cron &amp; No-Code MCP Hub</strong> — Scheduled briefings with OS notifications &amp; 1-click presets</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

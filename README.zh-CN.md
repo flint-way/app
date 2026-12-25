@@ -20,6 +20,7 @@
   </p>
 
   <p align="center">
+    <a href="#界面与核心场景预览">场景预览</a> ·
     <a href="#桌面端与-web-端差异">桌面端 vs Web</a> ·
     <a href="#系统架构">系统架构</a> ·
     <a href="#快速开始">快速开始</a> ·
@@ -27,6 +28,27 @@
     <a href="#路线图">路线图</a>
   </p>
 </div>
+
+---
+
+## 界面与核心场景预览
+
+<p align="center">
+  <img src="docs/preview-workspace.svg" alt="Flintway App — 极简个人助手与主人模式" width="100%" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/preview-quickbar.svg" alt="Alt+Space Quick-Ask 悬浮速问条" width="100%" />
+      <sub><strong>全局悬浮速问条（<code>Alt+Space</code>）</strong> — 随时呼出提问、一键截屏与剪贴板直读</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/preview-automation.svg" alt="本地 Cron 定时任务与无代码 MCP 中心" width="100%" />
+      <sub><strong>本地 Cron 调度 &amp; 无代码 MCP 中心</strong> — 定时任务完成桌面通知与一键能力开关</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#09090b"/>
+      <stop offset="100%" stop-color="#111114"/>
+    </linearGradient>
+    <radialGradient id="amberGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="winShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="24" stdDeviation="28" flood-color="#000000" flood-opacity="0.65"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas Backdrop -->
+  <rect width="1280" height="720" fill="url(#bgGrad)"/>
+  <circle cx="960" cy="180" r="360" fill="url(#amberGlow)"/>
+
+  <!-- Desktop Frameless Window -->
+  <g filter="url(#winShadow)">
+    <rect x="64" y="48" width="1152" height="624" rx="16" fill="#0d0d10" stroke="#27272a" stroke-width="1.5"/>
+  </g>
+
+  <!-- Titlebar -->
+  <path d="M 64 64 Q 64 48 80 48 L 1200 48 Q 1216 48 1216 64 L 1216 92 L 64 92 Z" fill="#131317"/>
+  <line x1="64" y1="92" x2="1216" y2="92" stroke="#27272a" stroke-width="1"/>
+  <!-- Brand Mark -->
+  <polygon points="94,61 102,70 94,79 86,70" fill="#27272a" stroke="#52525b" stroke-width="1"/>
+  <circle cx="94" cy="70" r="2.5" fill="#f59e0b"/>
+  <text x="112" y="75" fill="#f4f4f5" font-family="Inter, Segoe UI, sans-serif" font-size="13" font-weight="600">Flintway</text>
+  <rect x="174" y="61" width="58" height="18" rx="4" fill="#18181b" stroke="#27272a"/>
+  <text x="203" y="73" text-anchor="middle" fill="#a1a1aa" font-family="ui-monospace, monospace" font-size="10" font-weight="600">DESKTOP</text>
+  <text x="248" y="75" fill="#71717a" font-family="Inter, Segoe UI, sans-serif" font-size="12">/ Weekly Project Brief &amp; Knowledge Sync</text>
+
+  <!-- Titlebar Right Controls -->
+  <rect x="1008" y="58" width="66" height="24" rx="6" fill="#18181b" stroke="#27272a"/>
+  <text x="1041" y="74" text-anchor="middle" fill="#a1a1aa" font-family="Inter, Segoe UI, sans-serif" font-size="11" font-weight="500">Assistant</text>
+  <rect x="1082" y="58" width="48" height="24" rx="6" fill="#18181b" stroke="#27272a"/>
+  <text x="1106" y="74" text-anchor="middle" fill="#a1a1aa" font-family="Inter, Segoe UI, sans-serif" font-size="11">Theme</text>
+  <circle cx="1152" cy="70" r="4" fill="#3f3f46"/>
+  <circle cx="1172" cy="70" r="4" fill="#3f3f46"/>
+  <circle cx="1192" cy="70" r="4" fill="#ef4444" fill-opacity="0.7"/>
+
+  <!-- Left Activity Rail -->
+  <rect x="64" y="92" width="52" height="580" fill="#111115"/>
+  <line x1="116" y1="92" x2="116" y2="672" stroke="#27272a" stroke-width="1"/>
+  <!-- Active Chat Icon -->
+  <rect x="74" y="108" width="32" height="32" rx="8" fill="#27272a"/>
+  <rect x="64" y="114" width="3" height="20" rx="1.5" fill="#f4f4f5"/>
+  <rect x="83" y="118" width="14" height="11" rx="2" fill="none" stroke="#f4f4f5" stroke-width="1.5"/>
+  <!-- Other Minimalist Icons (Schedules, Knowledge, Extensions, Models, Settings) -->
+  <circle cx="90" cy="166" r="7" fill="none" stroke="#71717a" stroke-width="1.5"/>
+  <rect x="83" y="198" width="14" height="14" rx="2" fill="none" stroke="#71717a" stroke-width="1.5"/>
+  <rect x="83" y="238" width="14" height="14" rx="3" fill="none" stroke="#71717a" stroke-width="1.5"/>
+  <circle cx="90" cy="285" r="7" fill="none" stroke="#71717a" stroke-width="1.5"/>
+  <rect x="75" y="636" width="30" height="18" rx="4" fill="#18181b" stroke="#27272a"/>
+  <text x="90" y="648" text-anchor="middle" fill="#a1a1aa" font-family="ui-monospace, monospace" font-size="9" font-weight="700">APP</text>
+
+  <!-- Sessions Sidebar -->
+  <rect x="116" y="92" width="212" height="580" fill="#0f0f13"/>
+  <line x1="328" y1="92" x2="328" y2="672" stroke="#27272a" stroke-width="1"/>
+  <rect x="132" y="108" width="180" height="32" rx="8" fill="#f4f4f5"/>
+  <text x="222" y="128" text-anchor="middle" fill="#09090b" font-family="Inter, Segoe UI, sans-serif" font-size="12" font-weight="600">+ New Conversation</text>
+  <rect x="132" y="156" width="180" height="36" rx="8" fill="#18181b" stroke="#27272a"/>
+  <text x="144" y="178" fill="#f4f4f5" font-family="Inter, Segoe UI, sans-serif" font-size="12" font-weight="500">Weekly Project Brief</text>
+  <text x="144" y="216" fill="#71717a" font-family="Inter, Segoe UI, sans-serif" font-size="12">Q4 Notes Summary</text>
+  <text x="144" y="246" fill="#71717a" font-family="Inter, Segoe UI, sans-serif" font-size="12">Downloads Cleanup</text>
+  <text x="144" y="276" fill="#71717a" font-family="Inter, Segoe UI, sans-serif" font-size="12">Travel Itinerary Draft</text>
+
+  <!-- Main Chat Area -->
+  <!-- User Message 1 -->
+  <rect x="752" y="118" width="420" height="40" rx="10" fill="#18181b" stroke="#27272a"/>
+  <text x="770" y="143" fill="#e4e4e7" font-family="Inter, Segoe UI, sans-serif" font-size="12.5">Summarize the 20-page product spec PDF I dropped in.</text>
+
+  <!-- Interrupted Assistant Bubble (Dimmed) -->
+  <g opacity="0.52">
+    <rect x="372" y="176" width="28" height="28" rx="8" fill="#18181b" stroke="#27272a"/>
+    <circle cx="386" cy="190" r="5" fill="#71717a"/>
+    <rect x="412" y="176" width="660" height="72" rx="10" fill="#131317" stroke="#27272a"/>
+    <text x="430" y="200" fill="#a1a1aa" font-family="Inter, Segoe UI, sans-serif" font-size="12.5">Here is the full section-by-section breakdown of the architecture and...</text>
+    <rect x="430" y="214" width="198" height="22" rx="6" fill="#f59e0b" fill-opacity="0.12" stroke="#f59e0b" stroke-opacity="0.35"/>
+    <text x="529" y="229" text-anchor="middle" fill="#fbbf24" font-family="Inter, Segoe UI, sans-serif" font-size="10.5" font-weight="600">Interrupted by Master Mode</text>
+  </g>
+
+  <!-- User Preempt Message 2 -->
+  <rect x="720" y="268" width="452" height="40" rx="10" fill="#18181b" stroke="#f59e0b" stroke-opacity="0.45"/>
+  <text x="738" y="293" fill="#f4f4f5" font-family="Inter, Segoe UI, sans-serif" font-size="12.5">Wait — skip the background, just give me the 3 action items.</text>
+
+  <!-- Fresh Streaming Assistant Response -->
+  <rect x="372" y="328" width="28" height="28" rx="8" fill="#18181b" stroke="#27272a"/>
+  <circle cx="386" cy="342" r="5" fill="#f59e0b"/>
+  <rect x="412" y="328" width="700" height="148" rx="12" fill="#141418" stroke="#27272a"/>
+  <text x="432" y="356" fill="#f4f4f5" font-family="Inter, Segoe UI, sans-serif" font-size="13" font-weight="600">Got it — jumping straight to the 3 action items:</text>
+  <circle cx="438" cy="384" r="3" fill="#f59e0b"/>
+  <text x="450" y="388" fill="#d4d4d8" font-family="Inter, Segoe UI, sans-serif" font-size="12.5">1. Finalize the local RAG folder path in Settings &gt; Knowledge Base.</text>
+  <circle cx="438" cy="414" r="3" fill="#f59e0b"/>
+  <text x="450" y="418" fill="#d4d4d8" font-family="Inter, Segoe UI, sans-serif" font-size="12.5">2. Schedule the 09:00 AM daily digest via Local Cron.</text>
+  <circle cx="438" cy="444" r="3" fill="#f59e0b"/>
+  <text x="450" y="448" fill="#d4d4d8" font-family="Inter, Segoe UI, sans-serif" font-size="12.5">3. Enable Web Search &amp; Notes presets in the No-Code MCP Hub.</text>
+
+  <!-- Composer Dock -->
+  <rect x="372" y="518" width="800" height="118" rx="14" fill="#131317" stroke="#27272a" stroke-width="1.5"/>
+  <text x="394" y="550" fill="#71717a" font-family="Inter, Segoe UI, sans-serif" font-size="12.5">Master Mode active: type anytime and press Enter to interrupt &amp; redirect...</text>
+
+  <!-- Composer Toolbar -->
+  <rect x="392" y="592" width="28" height="28" rx="6" fill="#18181b" stroke="#27272a"/>
+  <circle cx="406" cy="606" r="4" fill="none" stroke="#a1a1aa" stroke-width="1.5"/>
+  <rect x="428" y="592" width="28" height="28" rx="6" fill="#18181b" stroke="#27272a"/>
+  <rect x="436" y="601" width="12" height="10" rx="2" fill="none" stroke="#a1a1aa" stroke-width="1.4"/>
+  <!-- Master Mode Pill (Active Amber) -->
+  <rect x="464" y="592" width="112" height="28" rx="6" fill="#f59e0b" fill-opacity="0.16" stroke="#f59e0b" stroke-opacity="0.45"/>
+  <circle cx="480" cy="606" r="3.5" fill="#f59e0b"/>
+  <text x="492" y="610" fill="#fbbf24" font-family="Inter, Segoe UI, sans-serif" font-size="11.5" font-weight="600">Master Mode</text>
+  <!-- Model Pill -->
+  <rect x="584" y="592" width="124" height="28" rx="6" fill="#18181b" stroke="#27272a"/>
+  <circle cx="598" cy="606" r="3" fill="#10b981"/>
+  <text x="610" y="610" fill="#d4d4d8" font-family="Inter, Segoe UI, sans-serif" font-size="11">claude-sonnet-4</text>
+
+  <!-- Submit / Preempt Button -->
+  <rect x="1062" y="592" width="92" height="28" rx="7" fill="#f59e0b"/>
+  <text x="1108" y="610" text-anchor="middle" fill="#09090b" font-family="Inter, Segoe UI, sans-serif" font-size="11.5" font-weight="700">Preempt</text>
+</svg>
