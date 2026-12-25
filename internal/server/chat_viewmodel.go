@@ -1,0 +1,350 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	agent2 "github.com/flint-way/core/agent"
+)
+
+// ChatEntryVM 是前端可直接渲染的对话条目视图模型（user | assistant）。
+type ChatEntryVM struct {
+	Kind string `json:"kind"`
+	Data any    `json:"data"`
+}
+
+// UserMessageVM 对应前端 UserMessageData。
+type UserMessageVM struct {
+	ID          string              `json:"id"`
+	Content     string              `json:"content"`
+	Attachments []agent2.Attachment `json:"attachments"`
+	TurnIndex   int                 `json:"turnIndex"`
+}
+
+// ToolCallVM 对应前端 ToolCallItem。
+type ToolCallVM struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+	Phase     string `json:"phase"`
+	Detail    string `json:"detail,omitempty"`
+	Brief     string `json:"brief,omitempty"`
+	StartLine *int   `json:"startLine,omitempty"`
+	EndLine   *int   `json:"endLine,omitempty"`
+	StartedAt int64  `json:"startedAt"`
+}
+
+// ToolGroupVM 对应前端 ToolGroup。
+type ToolGroupVM struct {
+	Key       string       `json:"key"`
+	Name      string       `json:"name"`
+	FilePath  string       `json:"filePath,omitempty"`
+	StartLine *int         `json:"startLine,omitempty"`
+	EndLine   *int         `json:"endLine,omitempty"`
+	Calls     []ToolCallVM `json:"calls"`
+}
+
+// AssistantTurnVM 对应前端 AssistantTurnData。
+type AssistantTurnVM struct {
+	ID         string        `json:"id"`
+	Reasoning  string        `json:"reasoning"`
+	Content    string        `json:"content"`
+	ToolGroups []ToolGroupVM `json:"toolGroups"`
+	Retries    []any         `json:"retries"`
+	Status     string        `json:"status"`
+	StartedAt  int64         `json:"startedAt"`
+}
+
+// ToolMeta 返回工具的中文标签与分类，供前端与扩展中心共用。
+func ToolMeta(name string) (label, category string) {
+	switch name {
+	case "read_file":
+		return "读取文件", "fs"
+	case "file_info":
+		return "文件信息", "fs"
+	case "write_file":
+		return "写入文件", "fs"
+	case "edit_file":
+		return "编辑文件", "fs"
+	case "delete_file":
+		return "删除文件", "fs"
+	case "mkdir":
+		return "创建目录", "fs"
+	case "list_dir":
+		return "列出目录", "fs"
+	case "find_files":
+		return "查找文件", "search"
+	case "grep_search":
+		return "代码检索", "search"
+	case "run_command":
+		return "执行命令", "exec"
+	case "search_knowledge":
+		return "检索知识库", "rag"
+	case "update_steps":
+		return "更新任务进度", "plan"
+	case "ask_user":
+		return "向用户提问", "hitl"
+	default:
+		return name, "tool"
+	}
+}
+
+func parseJSONObject(args string) map[string]any {
+	if strings.TrimSpace(args) == "" {
+		return nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(args), &obj); err != nil {
+		return nil
+	}
+	return obj
+}
+
+func toPositiveInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		if n > 0 {
+			return int(n)
+		}
+	case int:
+		if n > 0 {
+			return n
+		}
+	case string:
+		if parsed, err := strconv.Atoi(strings.TrimSpace(n)); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return 0
+}
+
+// ExtractToolFileTarget 从 read_file / file_info 参数中提取文件路径与行号范围。
+func ExtractToolFileTarget(name, args string) (path string, startLine, endLine int) {
+	if name != "read_file" && name != "file_info" {
+		return "", 0, 0
+	}
+	obj := parseJSONObject(args)
+	if obj == nil {
+		return "", 0, 0
+	}
+	rawPath, _ := obj["path"].(string)
+	if rawPath == "" {
+		rawPath, _ = obj["file_path"].(string)
+	}
+	p := strings.ReplaceAll(strings.TrimSpace(rawPath), "\\", "/")
+	if p == "" {
+		return "", 0, 0
+	}
+	return p, toPositiveInt(obj["start_line"]), toPositiveInt(obj["end_line"])
+}
+
+// ToolBrief 生成单行工具调用摘要，统一在 Go 端计算。
+func ToolBrief(name, args string) string {
+	if strings.TrimSpace(args) == "" {
+		return ""
+	}
+	obj := parseJSONObject(args)
+	if obj == nil {
+		runes := []rune(args)
+		if len(runes) > 48 {
+			return string(runes[:48])
+		}
+		return args
+	}
+	if cmd, ok := obj["command"].(string); ok && cmd != "" {
+		runes := []rune(cmd)
+		if len(runes) > 64 {
+			return string(runes[:64])
+		}
+		return cmd
+	}
+	if p, ok := obj["path"].(string); ok && p != "" {
+		p = strings.ReplaceAll(p, "\\", "/")
+		sl := toPositiveInt(obj["start_line"])
+		el := toPositiveInt(obj["end_line"])
+		if name == "read_file" && (sl > 0 || el > 0) {
+			if sl == 0 {
+				sl = 1
+			}
+			elStr := ""
+			if el > 0 {
+				elStr = strconv.Itoa(el)
+			}
+			return fmt.Sprintf("%s:%d-%s", p, sl, elStr)
+		}
+		runes := []rune(p)
+		if len(runes) > 52 {
+			return "…" + string(runes[len(runes)-50:])
+		}
+		return p
+	}
+	if fp, ok := obj["file_path"].(string); ok && fp != "" {
+		return strings.ReplaceAll(fp, "\\", "/")
+	}
+	if pat, ok := obj["pattern"].(string); ok && pat != "" {
+		return pat
+	}
+	if q, ok := obj["query"].(string); ok && q != "" {
+		return q
+	}
+	for _, v := range obj {
+		s := fmt.Sprint(v)
+		runes := []rune(s)
+		if len(runes) > 48 {
+			return string(runes[:48]) + "…"
+		}
+		return s
+	}
+	return ""
+}
+
+func intPtrIfPos(v int) *int {
+	if v <= 0 {
+		return nil
+	}
+	x := v
+	return &x
+}
+
+// BuildChatEntries 将会话历史消息归组为前端可直接渲染的 ChatEntryVM 列表。
+func BuildChatEntries(msgs []agent2.Message) []ChatEntryVM {
+	out := make([]ChatEntryVM, 0, len(msgs))
+	userTurnCount := 0
+	var pending *AssistantTurnVM
+	now := time.Now().UnixMilli()
+
+	flush := func() {
+		if pending != nil {
+			out = append(out, ChatEntryVM{Kind: "assistant", Data: pending})
+			pending = nil
+		}
+	}
+
+	for i, m := range msgs {
+		switch m.Role {
+		case "user":
+			flush()
+			userTurnCount++
+			atts := m.Attachments
+			if atts == nil {
+				atts = []agent2.Attachment{}
+			}
+			out = append(out, ChatEntryVM{
+				Kind: "user",
+				Data: UserMessageVM{
+					ID:          fmt.Sprintf("hist_u_%d", i),
+					Content:     m.Message,
+					Attachments: atts,
+					TurnIndex:   userTurnCount,
+				},
+			})
+		case "assistant":
+			hasText := strings.TrimSpace(m.Message) != "" || strings.TrimSpace(m.Reasoning) != ""
+			if !hasText && len(m.ToolCalls) == 0 {
+				continue
+			}
+			if pending == nil {
+				pending = &AssistantTurnVM{
+					ID:         fmt.Sprintf("hist_a_%d", i),
+					ToolGroups: []ToolGroupVM{},
+					Retries:    []any{},
+					Status:     "done",
+					StartedAt:  now,
+				}
+			}
+			if m.Reasoning != "" {
+				if pending.Reasoning != "" {
+					pending.Reasoning += "\n\n"
+				}
+				pending.Reasoning += m.Reasoning
+			}
+			for j, tc := range m.ToolCalls {
+				name := tc.Function.Name
+				if name == "" {
+					name = "tool"
+				}
+				args := tc.Function.Arguments
+				if args == "" {
+					args = "{}"
+				}
+				targetPath, sl, el := ExtractToolFileTarget(name, args)
+				tcID := tc.ID
+				if tcID == "" {
+					tcID = fmt.Sprintf("tc_%d_%d", i, j)
+				}
+				key := "single:" + tcID
+				if targetPath != "" {
+					key = name + ":" + targetPath
+				}
+				grpIdx := -1
+				if targetPath != "" {
+					for k := range pending.ToolGroups {
+						if pending.ToolGroups[k].Key == key {
+							grpIdx = k
+							break
+						}
+					}
+				}
+				if grpIdx < 0 {
+					pending.ToolGroups = append(pending.ToolGroups, ToolGroupVM{
+						Key:       key,
+						Name:      name,
+						FilePath:  targetPath,
+						StartLine: intPtrIfPos(sl),
+						EndLine:   intPtrIfPos(el),
+						Calls:     []ToolCallVM{},
+					})
+					grpIdx = len(pending.ToolGroups) - 1
+				} else {
+					if sl > 0 {
+						pending.ToolGroups[grpIdx].StartLine = intPtrIfPos(sl)
+					}
+					if el > 0 {
+						pending.ToolGroups[grpIdx].EndLine = intPtrIfPos(el)
+					}
+				}
+				pending.ToolGroups[grpIdx].Calls = append(pending.ToolGroups[grpIdx].Calls, ToolCallVM{
+					ID:        tcID,
+					Name:      name,
+					Arguments: args,
+					Phase:     "done",
+					Brief:     ToolBrief(name, args),
+					StartLine: intPtrIfPos(sl),
+					EndLine:   intPtrIfPos(el),
+					StartedAt: now,
+				})
+			}
+			if m.Message != "" {
+				if pending.Content != "" {
+					pending.Content += "\n\n"
+				}
+				pending.Content += m.Message
+			}
+		}
+	}
+	flush()
+	return out
+}
+
+// FormatDroppedPathRefs 将拖拽进窗口的本地路径归一化为输入框 @引用 字符串。
+func FormatDroppedPathRefs(workDir string, paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	wdNorm := strings.TrimRight(filepath.ToSlash(filepath.Clean(workDir)), "/")
+	wdLower := strings.ToLower(wdNorm)
+	refs := make([]string, 0, len(paths))
+	for _, p := range paths {
+		norm := filepath.ToSlash(filepath.Clean(p))
+		if wdLower != "" && strings.HasPrefix(strings.ToLower(norm), wdLower+"/") {
+			refs = append(refs, "@"+norm[len(wdNorm)+1:])
+		} else {
+			refs = append(refs, "@"+norm)
+		}
+	}
+	return strings.Join(refs, " ") + " "
+}

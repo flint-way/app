@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import { computeCaps, readStoredJSON } from './helpers';
+import { computeCaps } from './helpers';
 import { useUIStore } from './uiStore';
 import type {
   ChatEntry,
@@ -117,7 +117,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState('');
-  const [sessionTabs, setSessionTabs] = useState<string[]>(() => readStoredJSON('flintway_tabs', []));
+  const [sessionTabs, setSessionTabs] = useState<string[]>([]);
 
   const [currentModel, setCurrentModel] = useState('');
   const [models, setModels] = useState<string[]>([]);
@@ -357,11 +357,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const cur = data.current || (list[0]?.id ?? '');
       setCurrentSessionId(cur);
       if (cur) {
-        setSessionTabs((prev) => {
-          const next = [cur, ...prev.filter((x) => x !== cur)].slice(0, 5);
-          localStorage.setItem('flintway_tabs', JSON.stringify(next));
-          return next;
-        });
+        setSessionTabs((prev) => [cur, ...prev.filter((x) => x !== cur)].slice(0, 5));
       }
       return cur;
     } catch {
@@ -376,7 +372,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setCurrentSessionId(id);
       setSessionTabs((prev) => {
         const next = [id, ...prev.filter((x) => x !== id)].slice(0, 5);
-        localStorage.setItem('flintway_tabs', JSON.stringify(next));
+        void api.patchAppState({ session_tabs: next }).catch(() => {});
         return next;
       });
       chatBridgeRef.current?.clearLiveSteps();
@@ -532,7 +528,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [, , curSid] = await Promise.all([
+      const [appState, , , curSid] = await Promise.all([
+        api.getAppState().catch(() => null),
         refreshMeta(),
         loadTools(),
         loadSessions(),
@@ -543,6 +540,9 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         loadFileTree(),
       ]);
       if (!alive) return;
+      if (appState?.session_tabs?.length) {
+        setSessionTabs(appState.session_tabs);
+      }
       let ok = await api.nativePing();
       if (!ok) {
         await new Promise((r) => setTimeout(r, 250));

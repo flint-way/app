@@ -25,6 +25,7 @@ type desktopHost struct {
 	app      *application.App
 	win      application.Window
 	quickWin application.Window
+	petWin   application.Window
 	tray     *application.SystemTray
 	srv      *server.Server
 	url      string
@@ -193,6 +194,40 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 			win.Focus()
 		}
 		return map[string]any{"ok": true}, nil
+	case "window.pet":
+		if h.url == "" {
+			return nil, fmt.Errorf("服务地址尚未就绪")
+		}
+		h.mu.Lock()
+		pw := h.petWin
+		if pw == nil {
+			pw = app.Window.NewWithOptions(application.WebviewWindowOptions{
+				Title:            "Flintway Companion",
+				Width:            220,
+				Height:           260,
+				MinWidth:         180,
+				MinHeight:        220,
+				Frameless:        true,
+				AlwaysOnTop:      true,
+				DisableResize:    true,
+				InitialPosition:  application.WindowCentered,
+				BackgroundType:   application.BackgroundTypeTransparent,
+				BackgroundColour: application.NewRGBA(0, 0, 0, 0),
+				DevToolsEnabled:  true,
+				URL:              h.url + "?mode=pet",
+			})
+			h.petWin = pw
+			h.mu.Unlock()
+			pw.Show()
+			return map[string]any{"ok": true, "visible": true}, nil
+		}
+		h.mu.Unlock()
+		if pw.IsVisible() {
+			pw.Hide()
+			return map[string]any{"ok": true, "visible": false}, nil
+		}
+		pw.Show()
+		return map[string]any{"ok": true, "visible": true}, nil
 	case "screen.capture":
 		dataURL, err := captureScreenPNG()
 		if err != nil {
@@ -206,6 +241,11 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 			"mime": "image/png",
 		}, nil
 	case "notify.send":
+		if onlyUnfocused, ok := args["only_if_unfocused"].(bool); ok && onlyUnfocused {
+			if win != nil && win.IsVisible() && win.IsFocused() {
+				return map[string]any{"ok": true, "skipped": true}, nil
+			}
+		}
 		title := argString(args, "title")
 		body := argString(args, "body")
 		if err := sendNativeNotification(title, body); err != nil {

@@ -1,0 +1,303 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// ApprovalRecord 记录一次工具审批决策。
+type ApprovalRecord struct {
+	Tool     string `json:"tool"`
+	Approved bool   `json:"approved"`
+	Always   bool   `json:"always"`
+	Reason   string `json:"reason,omitempty"`
+	At       string `json:"at"`
+}
+
+// TaskHistoryItem 记录快捷任务或指令使用历史。
+type TaskHistoryItem struct {
+	Name string `json:"name"`
+	At   string `json:"at"`
+}
+
+// AppState 是由 Go 后端统一持久化到用户配置目录的应用状态。
+type AppState struct {
+	Theme            string            `json:"theme"`
+	Scale            float64           `json:"scale"`
+	ReduceMotion     bool              `json:"reduce_motion"`
+	ProMode          bool              `json:"pro_mode"`
+	DefaultPerm      string            `json:"default_perm"`
+	HiddenExtensions []string          `json:"hidden_extensions"`
+	EnabledPresets   []string          `json:"enabled_presets"`
+	SessionTabs      []string          `json:"session_tabs"`
+	ApprovalHistory  []ApprovalRecord  `json:"approval_history"`
+	TaskHistory      []TaskHistoryItem `json:"task_history"`
+}
+
+func defaultAppState() AppState {
+	return AppState{
+		Theme:            "dark",
+		Scale:            1,
+		DefaultPerm:      "ask",
+		HiddenExtensions: []string{},
+		EnabledPresets:   []string{"web-search"},
+		SessionTabs:      []string{},
+		ApprovalHistory:  []ApprovalRecord{},
+		TaskHistory:      []TaskHistoryItem{},
+	}
+}
+
+func (s *Server) resolveAppStatePath() string {
+	if s.appStatePath != "" {
+		return s.appStatePath
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "flintway", "app_state.json")
+}
+
+func (s *Server) normalizeAppStateLocked() {
+	if s.appState.Theme != "light" {
+		s.appState.Theme = "dark"
+	}
+	if s.appState.Scale <= 0 {
+		s.appState.Scale = 1
+	}
+	if s.appState.DefaultPerm == "" {
+		s.appState.DefaultPerm = "ask"
+	}
+	if s.appState.HiddenExtensions == nil {
+		s.appState.HiddenExtensions = []string{}
+	}
+	if s.appState.EnabledPresets == nil {
+		s.appState.EnabledPresets = []string{"web-search"}
+	}
+	if s.appState.SessionTabs == nil {
+		s.appState.SessionTabs = []string{}
+	}
+	if s.appState.ApprovalHistory == nil {
+		s.appState.ApprovalHistory = []ApprovalRecord{}
+	}
+	if s.appState.TaskHistory == nil {
+		s.appState.TaskHistory = []TaskHistoryItem{}
+	}
+}
+
+func (s *Server) loadAppStateLocked() {
+	if s.appStateLoaded {
+		return
+	}
+	s.appStateLoaded = true
+	s.appState = defaultAppState()
+	raw, err := os.ReadFile(s.resolveAppStatePath())
+	if err != nil {
+		return
+	}
+	if err := json.Unmarshal(raw, &s.appState); err != nil {
+		s.appState = defaultAppState()
+		return
+	}
+	s.normalizeAppStateLocked()
+}
+
+func (s *Server) saveAppStateLocked() {
+	path := s.resolveAppStatePath()
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	raw, err := json.MarshalIndent(s.appState, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		_ = os.WriteFile(path, raw, 0o644)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		_ = os.WriteFile(path, raw, 0o644)
+	}
+}
+
+func (s *Server) snapshotAppState() AppState {
+	s.appStateMu.Lock()
+	defer s.appStateMu.Unlock()
+	s.loadAppStateLocked()
+	cp := s.appState
+	cp.HiddenExtensions = append([]string(nil), s.appState.HiddenExtensions...)
+	cp.EnabledPresets = append([]string(nil), s.appState.EnabledPresets...)
+	cp.SessionTabs = append([]string(nil), s.appState.SessionTabs...)
+	cp.ApprovalHistory = append([]ApprovalRecord(nil), s.appState.ApprovalHistory...)
+	cp.TaskHistory = append([]TaskHistoryItem(nil), s.appState.TaskHistory...)
+	return cp
+}
+
+func (s *Server) recordApproval(tool string, approved, always bool, reason string) []ApprovalRecord {
+	tool = strings.TrimSpace(tool)
+	if tool == "" {
+		tool = "未命名工具"
+	}
+	s.appStateMu.Lock()
+	defer s.appStateMu.Unlock()
+	s.loadAppStateLocked()
+	rec := ApprovalRecord{
+		Tool:     tool,
+		Approved: approved,
+		Always:   always,
+		Reason:   strings.TrimSpace(reason),
+		At:       time.Now().Format("15:04:05"),
+	}
+	next := make([]ApprovalRecord, 0, len(s.appState.ApprovalHistory)+1)
+	next = append(next, rec)
+	next = append(next, s.appState.ApprovalHistory...)
+	if len(next) > 20 {
+		next = next[:20]
+	}
+	s.appState.ApprovalHistory = next
+	s.saveAppStateLocked()
+	return append([]ApprovalRecord(nil), s.appState.ApprovalHistory...)
+}
+
+func (s *Server) recordTaskHistory(name string) []TaskHistoryItem {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return s.snapshotAppState().TaskHistory
+	}
+	s.appStateMu.Lock()
+	defer s.appStateMu.Unlock()
+	s.loadAppStateLocked()
+	rec := TaskHistoryItem{
+		Name: name,
+		At:   time.Now().Format("15:04:05"),
+	}
+	next := make([]TaskHistoryItem, 0, len(s.appState.TaskHistory)+1)
+	next = append(next, rec)
+	next = append(next, s.appState.TaskHistory...)
+	if len(next) > 20 {
+		next = next[:20]
+	}
+	s.appState.TaskHistory = next
+	s.saveAppStateLocked()
+	return append([]TaskHistoryItem(nil), s.appState.TaskHistory...)
+}
+
+func (s *Server) touchSessionTab(id string) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return
+	}
+	s.appStateMu.Lock()
+	defer s.appStateMu.Unlock()
+	s.loadAppStateLocked()
+	next := make([]string, 0, 5)
+	next = append(next, id)
+	for _, x := range s.appState.SessionTabs {
+		if x != "" && x != id {
+			next = append(next, x)
+			if len(next) >= 5 {
+				break
+			}
+		}
+	}
+	s.appState.SessionTabs = next
+	s.saveAppStateLocked()
+}
+
+func (s *Server) handleAppStateGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.snapshotAppState())
+}
+
+func (s *Server) handleAppStatePatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Theme            *string  `json:"theme"`
+		Scale            *float64 `json:"scale"`
+		ReduceMotion     *bool    `json:"reduce_motion"`
+		ProMode          *bool    `json:"pro_mode"`
+		DefaultPerm      *string  `json:"default_perm"`
+		HiddenExtensions []string `json:"hidden_extensions"`
+		EnabledPresets   []string `json:"enabled_presets"`
+		SessionTabs      []string `json:"session_tabs"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	if req.DefaultPerm != nil && strings.TrimSpace(*req.DefaultPerm) != "" && s.agent != nil {
+		_ = s.agent.SetPermissionMode(strings.TrimSpace(*req.DefaultPerm))
+	}
+
+	s.appStateMu.Lock()
+	s.loadAppStateLocked()
+	if req.Theme != nil {
+		if *req.Theme == "light" {
+			s.appState.Theme = "light"
+		} else {
+			s.appState.Theme = "dark"
+		}
+	}
+	if req.Scale != nil && *req.Scale > 0 {
+		s.appState.Scale = *req.Scale
+	}
+	if req.ReduceMotion != nil {
+		s.appState.ReduceMotion = *req.ReduceMotion
+	}
+	if req.ProMode != nil {
+		s.appState.ProMode = *req.ProMode
+	}
+	if req.DefaultPerm != nil && strings.TrimSpace(*req.DefaultPerm) != "" {
+		s.appState.DefaultPerm = strings.TrimSpace(*req.DefaultPerm)
+	}
+	if req.HiddenExtensions != nil {
+		s.appState.HiddenExtensions = append([]string(nil), req.HiddenExtensions...)
+	}
+	if req.EnabledPresets != nil {
+		s.appState.EnabledPresets = append([]string(nil), req.EnabledPresets...)
+	}
+	if req.SessionTabs != nil {
+		tabs := make([]string, 0, 5)
+		seen := map[string]bool{}
+		for _, id := range req.SessionTabs {
+			id = strings.TrimSpace(id)
+			if id != "" && !seen[id] {
+				seen[id] = true
+				tabs = append(tabs, id)
+				if len(tabs) >= 5 {
+					break
+				}
+			}
+		}
+		s.appState.SessionTabs = tabs
+	}
+	s.normalizeAppStateLocked()
+	s.saveAppStateLocked()
+	s.appStateMu.Unlock()
+
+	writeJSON(w, http.StatusOK, s.snapshotAppState())
+}
+
+func (s *Server) handleTaskHistoryAdd(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "任务名称不能为空"})
+		return
+	}
+	history := s.recordTaskHistory(req.Name)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "task_history": history})
+}

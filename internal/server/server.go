@@ -114,6 +114,49 @@ type Server struct {
 	sched     *scheduler.Scheduler
 	schedPath string
 	host      atomic.Value
+
+	// 统一应用状态持久化（主题、字号、扩展开关、审批与任务历史、会话标签）
+	appStateMu     sync.Mutex
+	appStateLoaded bool
+	appState       AppState
+	appStatePath   string
+
+	// Wails v3 事件推送槽位（Zero Local HTTP/SSE 模式）
+	eventSinkMu sync.RWMutex
+	eventSink   func(name string, data any)
+
+	// 标准 MCP 进程与服务管理器
+	mcpMu         sync.Mutex
+	mcpLoaded     bool
+	mcpConfigPath string
+	mcpSpecs      map[string]MCPServerSpec
+	mcpClients    map[string]*mcpRuntimeEntry
+
+	// 个人画像、长期记忆与待办中枢
+	personalMu       sync.Mutex
+	personalLoaded   bool
+	personalDir      string
+	baseSystemPrompt string
+	profile          PersonalProfile
+	memories         []PersonalMemory
+	todos            []PersonalTodo
+
+	// 剪贴板智能感知与目录自动归档
+	autoMu         sync.Mutex
+	autoLoaded     bool
+	automationDir  string
+	clipEnabled    bool
+	lastClipHash   string
+	clipHistory    []ClipboardEntry
+	archiveRules   []ArchiveRule
+	archiveHistory []ArchiveOperation
+
+	// 桌面动漫伴侣行为状态机
+	petMu         sync.Mutex
+	petLoaded     bool
+	petStatePath  string
+	petState      PetState
+	petLastActive time.Time
 }
 
 // New 创建统一服务实例，mode 通常为 "web" 或 "desktop"。
@@ -161,11 +204,17 @@ func New(ag *agent2.Agent, mode string) *Server {
 		})
 	}
 	s.initScheduler()
+	if ag != nil {
+		s.baseSystemPrompt = ag.SystemPrompt
+		_ = ag.Register(&personalMemoryTool{srv: s})
+		_ = ag.Register(&personalTodoTool{srv: s})
+	}
 	return s
 }
 
-// Close 释放服务持有的后台订阅（常驻事件转发到 /api/native/events）。
+// Close 释放服务持有的后台订阅与外部 MCP 进程。
 func (s *Server) Close() {
+	s.closeAllMCPServers()
 	if s.sched != nil {
 		s.sched.Stop()
 	}
@@ -179,6 +228,33 @@ func (s *Server) currentWorkDir() string {
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
 	return s.workDir
+}
+
+// CurrentWorkDir 返回当前工作区目录（供桌面宿主层使用）。
+func (s *Server) CurrentWorkDir() string {
+	return s.currentWorkDir()
+}
+
+func (s *Server) callHost(action string, args map[string]any) {
+	if h := s.currentHost(); h != nil && h.Available() {
+		_, _ = h.Call(action, args)
+	}
+}
+
+// SetEventSink 注册 Wails v3 事件推送回调（如 app.Event.Emit）。
+func (s *Server) SetEventSink(fn func(name string, data any)) {
+	s.eventSinkMu.Lock()
+	s.eventSink = fn
+	s.eventSinkMu.Unlock()
+}
+
+func (s *Server) emitWailsEvent(name string, data any) {
+	s.eventSinkMu.RLock()
+	fn := s.eventSink
+	s.eventSinkMu.RUnlock()
+	if fn != nil {
+		fn(name, data)
+	}
 }
 
 func (s *Server) currentSandbox() *tools.FileSandbox {
@@ -250,6 +326,16 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 				"permission_mode": s.agent.GetPermissionMode(),
 				"fast_l1_granted": s.fastL1Granted(),
 			})
+			s.callHost("tray.status", map[string]any{
+				"tooltip": "Flintway · 等待审批 (" + call.Function.Name + ")",
+			})
+			s.callHost("notify.send", map[string]any{
+				"title":             "Flintway 需要你的审批",
+				"body":              "工具 " + call.Function.Name + " 等待确认执行",
+				"only_if_unfocused": true,
+			})
+			s.SetPetState("waiting_approval", "需要你确认："+call.Function.Name, call.Function.Name, "")
+			defer s.callHost("tray.status", map[string]any{"tooltip": "Flintway"})
 
 			cleanup := func() {
 				s.confirmMu.Lock()
@@ -289,6 +375,12 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 				"phase":   "approval_required",
 				"plan":    plan,
 			})
+			s.callHost("notify.send", map[string]any{
+				"title":             "Flintway 规划待审批",
+				"body":              "请确认实施计划后继续执行",
+				"only_if_unfocused": true,
+			})
+			s.SetPetState("waiting_approval", "计划已就绪，请审批~", "", "")
 			cleanup := func() {
 				s.confirmMu.Lock()
 				delete(s.planApprovals, pid)
@@ -326,6 +418,12 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 				"ask_id":    aid,
 				"questions": askReq.Questions,
 			})
+			s.callHost("notify.send", map[string]any{
+				"title":             "Flintway 向你提问",
+				"body":              "请回到窗口选择或输入回答",
+				"only_if_unfocused": true,
+			})
+			s.SetPetState("waiting_approval", "有个问题想问你~", "ask_user", "")
 			cleanup := func() {
 				s.confirmMu.Lock()
 				delete(s.askUsers, aid)
@@ -376,6 +474,41 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/confirm", s.handleConfirm)
 	mux.HandleFunc("POST /api/upload", s.handleUpload)
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
+	mux.HandleFunc("GET /api/app/state", s.handleAppStateGet)
+	mux.HandleFunc("PATCH /api/app/state", s.handleAppStatePatch)
+	mux.HandleFunc("POST /api/app/state", s.handleAppStatePatch)
+	mux.HandleFunc("POST /api/app/task-history", s.handleTaskHistoryAdd)
+	mux.HandleFunc("GET /api/extensions", s.handleExtensionsGet)
+	mux.HandleFunc("POST /api/extensions/presets/{id}/toggle", s.handleExtensionPresetToggle)
+	mux.HandleFunc("POST /api/extensions/tools/{name}/toggle", s.handleExtensionToolToggle)
+	mux.HandleFunc("GET /api/mcp/runtimes", s.handleMCPRuntimes)
+	mux.HandleFunc("GET /api/mcp/servers", s.handleMCPServersList)
+	mux.HandleFunc("POST /api/mcp/servers", s.handleMCPServerUpsert)
+	mux.HandleFunc("DELETE /api/mcp/servers/{id}", s.handleMCPServerDelete)
+	mux.HandleFunc("POST /api/mcp/servers/{id}/start", s.handleMCPServerStart)
+	mux.HandleFunc("POST /api/mcp/servers/{id}/stop", s.handleMCPServerStop)
+	mux.HandleFunc("POST /api/mcp/presets/{id}/install", s.handleMCPPresetInstall)
+	mux.HandleFunc("GET /api/personal/profile", s.handlePersonalProfileGet)
+	mux.HandleFunc("PUT /api/personal/profile", s.handlePersonalProfilePut)
+	mux.HandleFunc("GET /api/personal/memories", s.handlePersonalMemoriesList)
+	mux.HandleFunc("POST /api/personal/memories", s.handlePersonalMemoriesAdd)
+	mux.HandleFunc("DELETE /api/personal/memories/{id}", s.handlePersonalMemoriesDelete)
+	mux.HandleFunc("GET /api/personal/todos", s.handlePersonalTodosList)
+	mux.HandleFunc("POST /api/personal/todos", s.handlePersonalTodosCreate)
+	mux.HandleFunc("PUT /api/personal/todos/{id}", s.handlePersonalTodosUpdate)
+	mux.HandleFunc("POST /api/personal/todos/{id}/toggle", s.handlePersonalTodosToggle)
+	mux.HandleFunc("DELETE /api/personal/todos/{id}", s.handlePersonalTodosDelete)
+	mux.HandleFunc("GET /api/personal/briefing", s.handlePersonalBriefing)
+	mux.HandleFunc("GET /api/automation/clipboard", s.handleClipboardGet)
+	mux.HandleFunc("POST /api/automation/clipboard/toggle", s.handleClipboardToggle)
+	mux.HandleFunc("GET /api/automation/archive/rules", s.handleArchiveRulesList)
+	mux.HandleFunc("POST /api/automation/archive/rules", s.handleArchiveRuleUpsert)
+	mux.HandleFunc("DELETE /api/automation/archive/rules/{id}", s.handleArchiveRuleDelete)
+	mux.HandleFunc("POST /api/automation/archive/rules/{id}/run", s.handleArchiveRuleRun)
+	mux.HandleFunc("POST /api/automation/archive/undo/{id}", s.handleArchiveUndo)
+	mux.HandleFunc("GET /api/pet/state", s.handlePetStateGet)
+	mux.HandleFunc("POST /api/pet/config", s.handlePetConfigPost)
+	mux.HandleFunc("POST /api/pet/toggle", s.handlePetToggle)
 	mux.HandleFunc("GET /api/metrics", s.handleMetrics)
 	mux.HandleFunc("GET /api/cost", s.handleCost)
 	mux.HandleFunc("GET /api/tools", s.handleTools)

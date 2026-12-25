@@ -1,4 +1,7 @@
-import { Toaster } from 'sonner';
+import { useEffect } from 'react';
+import { Toaster, toast } from 'sonner';
+import { onWailsEvent } from '@/lib/wails';
+import type { ClipboardEntry } from '@/lib/types';
 import { FlintwayProvider, useFlintway } from '@/store/useFlintwayStore';
 import { Titlebar } from '@/components/Titlebar';
 import { ActivityRail } from '@/components/ActivityRail';
@@ -9,6 +12,7 @@ import { MainViewHost } from '@/components/MainViewHost';
 import { RightWorkbench } from '@/components/RightWorkbench';
 import { Statusbar } from '@/components/Statusbar';
 import { QuickBar } from '@/components/QuickBar';
+import { DesktopPet } from '@/components/DesktopPet';
 import {
   CommandPalette,
   DeleteSessionModal,
@@ -18,7 +22,24 @@ import {
 } from '@/components/Modals';
 
 function WorkspaceShell() {
-  const { theme, caps, activeView } = useFlintway();
+  const { theme, caps, activeView, sendMessage, setActiveView } = useFlintway();
+
+  useEffect(() => {
+    return onWailsEvent<ClipboardEntry>('desktop:clipboard_suggest', (entry) => {
+      const firstAction = entry.actions?.[0];
+      if (!firstAction) return;
+      toast.info(`剪贴板检测到${entry.kind === 'url' ? '链接' : entry.kind === 'error' ? '报错' : entry.kind === 'json' ? 'JSON' : '英文内容'}`, {
+        description: entry.preview,
+        action: {
+          label: firstAction.label,
+          onClick: () => {
+            setActiveView('chat');
+            void sendMessage(firstAction.prompt);
+          },
+        },
+      });
+    });
+  }, [sendMessage, setActiveView]);
 
   return (
     <div
@@ -52,13 +73,18 @@ function WorkspaceShell() {
 }
 
 export default function App() {
-  const isQuickBar =
-    typeof window !== 'undefined' &&
-    new URLSearchParams(window.location.search).get('mode') === 'quickbar';
+  const mode =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('mode')
+      : null;
+
+  if (mode === 'pet') {
+    return <DesktopPet />;
+  }
 
   return (
     <FlintwayProvider>
-      {isQuickBar ? <QuickBar /> : <WorkspaceShell />}
+      {mode === 'quickbar' ? <QuickBar /> : <WorkspaceShell />}
     </FlintwayProvider>
   );
 }

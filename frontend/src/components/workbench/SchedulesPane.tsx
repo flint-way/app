@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Clock, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { Clock, FolderInput, Play, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import type { ScheduleJob } from '@/lib/types';
+import type { ArchiveOperation, ArchiveRule, ScheduleJob } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/popover';
@@ -22,6 +22,75 @@ export function SchedulesPane() {
   const [schedule, setSchedule] = useState('0 9 * * *');
   const [prompt, setPrompt] = useState('');
   const [saving, setSaving] = useState(false);
+
+  const [clipEnabled, setClipEnabled] = useState(true);
+  const [archiveRules, setArchiveRules] = useState<ArchiveRule[]>([]);
+  const [archiveHistory, setArchiveHistory] = useState<ArchiveOperation[]>([]);
+  const [ruleName, setRuleName] = useState('自动整理下载目录');
+  const [ruleDir, setRuleDir] = useState('~/Downloads');
+  const [ruleAutoWatch, setRuleAutoWatch] = useState(true);
+
+  const loadAutomation = useCallback(async () => {
+    try {
+      const [clip, arch] = await Promise.all([api.getClipboardState(), api.listArchiveRules()]);
+      setClipEnabled(clip.enabled);
+      setArchiveRules(arch.rules || []);
+      setArchiveHistory(arch.history || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAutomation();
+  }, [loadAutomation]);
+
+  const handleToggleClipboard = async (enabled: boolean) => {
+    try {
+      const res = await api.toggleClipboardWatcher(enabled);
+      setClipEnabled(res.enabled);
+      toast.success(res.enabled ? '已开启剪贴板智能感知' : '已关闭剪贴板智能感知');
+    } catch (e) {
+      toast.error('操作失败: ' + (e as Error).message);
+    }
+  };
+
+  const handleCreateRule = async () => {
+    if (!ruleName.trim() || !ruleDir.trim()) return;
+    try {
+      await api.upsertArchiveRule({
+        name: ruleName.trim(),
+        source_dir: ruleDir.trim(),
+        auto_watch: ruleAutoWatch,
+        enabled: true,
+      });
+      toast.success('已保存自动归档规则');
+      await loadAutomation();
+    } catch (e) {
+      toast.error('保存失败: ' + (e as Error).message);
+    }
+  };
+
+  const handleRunRule = async (id: string, dryRun: boolean) => {
+    try {
+      const res = await api.runArchiveRule(id, dryRun);
+      const count = res.operation?.moves?.length || 0;
+      toast.success(dryRun ? `预演完成：将归档 ${count} 个文件` : `已归档 ${count} 个文件（支持一键撤回）`);
+      await loadAutomation();
+    } catch (e) {
+      toast.error('执行失败: ' + (e as Error).message);
+    }
+  };
+
+  const handleUndoArchive = async (opId: string) => {
+    try {
+      const res = await api.undoArchiveOperation(opId);
+      toast.success(`已撤回归档，恢复 ${res.restored} 个文件`);
+      await loadAutomation();
+    } catch (e) {
+      toast.error('撤回失败: ' + (e as Error).message);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -229,6 +298,107 @@ export function SchedulesPane() {
                     {job.next_run_at && <span>下次执行: {new Date(job.next_run_at).toLocaleString()}</span>}
                     {job.last_error && <span className="text-red-400">错误: {job.last_error}</span>}
                   </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 自动管家：剪贴板智能感知 & 目录自动归档 */}
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <FolderInput className="h-4 w-4 text-[var(--accent)]" />
+            <div>
+              <div className="text-xs font-semibold text-[var(--text-primary)]">自动管家（剪贴板感知 + 目录自动归档）</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                复制英文/链接/报错自动提示处理；指定目录全自动分类归档（支持一键撤回，绝不删文件）
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-[var(--text-secondary)]">剪贴板智能感知</span>
+            <Switch checked={clipEnabled} onCheckedChange={(v) => void handleToggleClipboard(v)} />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5">
+          <Input
+            value={ruleName}
+            onChange={(e) => setRuleName(e.target.value)}
+            placeholder="规则名称"
+            className="w-40 text-xs"
+          />
+          <Input
+            value={ruleDir}
+            onChange={(e) => setRuleDir(e.target.value)}
+            placeholder="监听目录（如 ~/Downloads）"
+            className="flex-1 min-w-[180px] font-mono text-xs"
+          />
+          <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+            <input
+              type="checkbox"
+              checked={ruleAutoWatch}
+              onChange={(e) => setRuleAutoWatch(e.target.checked)}
+            />
+            后台自动监听
+          </label>
+          <Button size="sm" onClick={() => void handleCreateRule()}>
+            <Plus className="h-3.5 w-3.5 mr-1" /> 添加规则
+          </Button>
+        </div>
+
+        {archiveRules.length > 0 && (
+          <div className="space-y-1.5">
+            {archiveRules.map((r) => (
+              <div
+                key={r.id}
+                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-medium text-[var(--text-primary)]">{r.name}</div>
+                  <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                    {r.source_dir} {r.auto_watch ? '· 自动监听中' : '· 手动触发'}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button variant="ghost" size="sm" onClick={() => void handleRunRule(r.id, true)}>
+                    预演
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => void handleRunRule(r.id, false)}>
+                    立即整理
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void api.deleteArchiveRule(r.id).then(loadAutomation)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {archiveHistory.length > 0 && (
+          <div className="space-y-1">
+            <div className="text-[11px] font-medium text-[var(--text-secondary)]">最近归档记录</div>
+            {archiveHistory.slice(0, 5).map((op) => (
+              <div
+                key={op.id}
+                className="flex items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1.5 text-[11px]"
+              >
+                <span className="text-[var(--text-secondary)]">
+                  {op.rule_name} · 移动 {op.moves.length} 个文件 ({op.at})
+                </span>
+                {op.undone ? (
+                  <span className="text-[10px] text-[var(--text-muted)]">已撤回</span>
+                ) : (
+                  <Button variant="ghost" size="sm" onClick={() => void handleUndoArchive(op.id)}>
+                    <RotateCcw className="h-3 w-3 mr-1" /> 撤回
+                  </Button>
                 )}
               </div>
             ))}

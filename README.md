@@ -4,7 +4,7 @@
   </a>
 
   <p align="center">
-    <strong>Native Wails v3 desktop workspace for Flintway — frameless Mica translucent window, global <code>Alt+Space</code> hotkey, system tray, zero-copy file drop, and full local host capabilities.</strong>
+    <strong>Go-First Wails v3 Personal AI Assistant — Pure Wails IPC bridge, Standard MCP Process Manager, Personal Memory &amp; Todos Hub, Clipboard &amp; Folder Auto-Archiver, and Desktop Anime Companion.</strong>
   </p>
 
   <p align="center">
@@ -69,12 +69,13 @@ While `flint-way/web` is strictly sandboxed for browser exposure, **`flint-way/a
 
 | Capability | Flintway App (Desktop) | Flintway Web |
 | :--- | :--- | :--- |
+| **IPC & State Architecture** | **Pure Wails v3 Service + Events bridge** (zero local HTTP port, zero `fetch`/SSE, zero `localStorage` business state) | HTTP + SSE + browser storage |
 | **Filesystem & Shell** | Unrestricted host paths + system shell + background tasks + `hooks.json` | Confined to `WorkDir`, no shell |
-| **Window & Backdrop** | Frameless translucent Wails v3 window with Windows Mica backdrop, pin-on-top & multi-window | Standard browser tab |
-| **System Tray & Hotkey** | Minimize-to-tray on close, live tray tooltip, `Alt+Space` **Quick-Ask Floating Bar** (`?mode=quickbar`) & native screenshot capture | None |
+| **Window & Backdrop** | Frameless translucent Wails v3 Mica window, pin-on-top, multi-window, `Alt+Space` **Quick-Ask Bar**, &amp; **Desktop Anime Companion** (`?mode=pet`) | Standard browser tab |
+| **Standard MCP Manager** | Go-managed `stdio` &amp; Streamable HTTP MCP lifecycle (`node`/`npx`/`python`/`uvx` detection, 1-click presets &amp; live tool mounting) | Manual session-only |
+| **Personal Hub & Automation** | Local-first Profile, Long-Term Memories, Todos + Cron reminders, **Clipboard Watcher**, &amp; **Undoable Auto Folder Archiver** | None |
 | **File Drag & Drop** | Zero-copy native OS file/folder drop passing real filesystem paths (`WindowFilesDropped`) + incremental local RAG | Browser upload (20MB cap) |
-| **Automation & UI** | Local Cron scheduler (`schedules.json`) with OS toast alerts, No-Code MCP Hub presets, Minimalist Assistant + **Pro Workbench** toggle | Manual session-only |
-| **OS Notifications** | Native desktop toast alerts (`Flintway.Desktop`) when approvals or tasks finish in background | Browser toast only |
+| **OS Notifications** | Native desktop toast alerts (`Flintway.Desktop`) when approvals, archives, or scheduled jobs finish | Browser toast only |
 
 ---
 
@@ -82,11 +83,10 @@ While `flint-way/web` is strictly sandboxed for browser exposure, **`flint-way/a
 
 ```mermaid
 flowchart LR
-    SHELL["Wails v3 Native Shell (Mica Window / Tray / Alt+Space / File Drop / Toast)"] <-->|"GET/POST /api/native/*"| BRIDGE["WithHost Native Bridge (native_bridge.go)"]
-    SHELL -->|"Webview URL (127.0.0.1:0)"| SRV["Local HTTP+SSE Server (internal/server + ui)"]
-    BRIDGE --> SRV
-    SRV -->|"Run / Approve / Replay"| RT["Desktop Host Runtime (Unrestricted FS + Shell + OS Tools)"]
-    RT -->|"EventBus & InteractionHandler"| CORE["github.com/flint-way/core"]
+    UI["React Thin UI (Workspace / QuickBar / DesktopPet)"] <-->|"Wails v3 Service Bindings (IPC)"| WAILS["Wails v3 Runtime (AssetServer + Events)"]
+    WAILS <--> BRIDGE["WailsBridge &amp; Go Services (internal/server + native_bridge.go)"]
+    BRIDGE -->|"MCP / Cron / Memory / Archiver / Pet State"| CORE["github.com/flint-way/core"]
+    BRIDGE -->|"Tray / Hotkey / Screen / Clipboard / FS Watcher"| OS["OS Native Host"]
 ```
 
 ---
@@ -121,20 +121,22 @@ npm run build    # Rebuild embedded assets into ../internal/ui/assets before `go
 <details>
 <summary><strong>Click to expand native bridge actions &amp; persisted local paths</strong></summary>
 
-### Native Bridge Actions (`/api/native/call`)
+### Native Bridge Actions (`WailsBridge.CallNative`)
 
-- `window.minimize` / `window.maximize` / `window.close` / `window.pin` / `window.new` / `window.quickbar` / `window.showMain` — Frameless window controls, Quick-Ask floating bar, and multi-window spawning
+- `window.minimize` / `window.maximize` / `window.close` / `window.pin` / `window.new` / `window.quickbar` / `window.pet` / `window.showMain` — Frameless window controls, Quick-Ask floating bar, transparent Desktop Anime Companion, and multi-window spawning
 - `screen.capture` — Native primary-screen capture returning PNG data URL for multimodal Q&A
-- `workspace.pick` — Native OS folder picker dialog
+- `workspace.pick` / `files.pick` — Native OS folder and attachment picker dialogs
 - `tray.status` — Live system tray tooltip updates for pending approvals
-- `notify.send` — Native OS toast notifications when window is unfocused or scheduled jobs finish
+- `notify.send` — Native OS toast notifications when window is unfocused or scheduled/archive jobs finish
 - `clipboard.read` — Read host clipboard directly into composer
 
-### Local Persisted State
+### Local Persisted State (`os.UserConfigDir()/flintway/`)
 
-- **Window & Last Workspace**: `%AppData%\flintway\config.json` (Windows) / `os.UserConfigDir()/flintway/config.json`
-- **Local Cron Schedules**: `%AppData%\flintway\schedules.json` (Windows) / `os.UserConfigDir()/flintway/schedules.json`
-- **Agent State & Config**: `~/.flintway/` (sessions, models, pricing, skills, experiences, audit & trace logs)
+- **Window & App State**: `config.json`, `app_state.json` (theme, scale, Pro mode, session tabs, approval &amp; task history)
+- **Standard MCP Servers**: `mcp_servers.json`
+- **Personal Hub**: `profile.json`, `memories.json`, `todos.json`
+- **Automation & Companion**: `schedules.json`, `archive_rules.json`, `archive_history.json`, `pet_state.json`
+- **Agent Kernel State**: `~/.flintway/` (sessions, models, pricing, skills, experiences, audit &amp; trace logs)
 
 </details>
 
@@ -150,6 +152,9 @@ go test ./internal/... -count=1
 ## Roadmap
 
 - [x] Frameless Wails v3 Mica window, system tray, `Alt+Space` global hotkey & multi-window support
+- [x] Pure Wails v3 Service + Events IPC bridge (zero local HTTP port, zero `fetch`/SSE, zero `localStorage`)
+- [x] Go Standard MCP Process Manager (`stdio` &amp; Streamable HTTP), Personal Memory/Todos Hub, Clipboard Watcher &amp; Undoable Auto Folder Archiver
+- [x] Transparent Always-On-Top Desktop Anime Companion (`window.pet`) with Go behavioral state machine
 - [x] Zero-copy native OS file/folder drag-and-drop & desktop toast notifications
 - [x] Full local host runtime (`UnrestrictedFS`, shell, OS tools, `hooks.json`)
 - [ ] Cross-platform installer packaging (Windows MSIX / macOS `.dmg` / Linux AppImage)

@@ -4,7 +4,7 @@
   </a>
 
   <p align="center">
-    <strong>Flintway Wails v3 原生桌面工作站 —— 无边框 Mica 半透明视窗、全局 <code>Alt+Space</code> 呼出、系统托盘常驻、零拷贝原生文件拖拽与完整本机宿主权限。</strong>
+    <strong>Go-First Wails v3 全能个人数字副驾 —— 全量 Wails IPC 桥接、标准 MCP 进程管理器、个人记忆与待办中枢、剪贴板与目录自动归档管家、桌面动漫伴侣。</strong>
   </p>
 
   <p align="center">
@@ -69,12 +69,13 @@
 
 | 能力维度 | Flintway App（桌面端） | Flintway Web |
 | :--- | :--- | :--- |
+| **IPC 与状态架构** | **全量 Wails v3 Service + Events 桥接**（零本地 HTTP 端口、零 `fetch`/SSE、零 `localStorage` 业务状态） | HTTP + SSE + 浏览器存储 |
 | **文件系统与 Shell** | 开放全机路径 + 系统 Shell + 后台任务 + 7 阶段 `hooks.json` | 严格锁死在 `WorkDir`，禁用 Shell |
-| **窗口质感与交互** | 无边框 Wails v3 半透明 Mica 窗口，支持窗口置顶与多开独立窗口 | 普通浏览器标签页 |
-| **系统托盘与全局热键** | 关窗最小化到托盘、托盘动态状态提示、`Alt+Space` **Quick-Ask 快速问答浮窗** 与原生一键截屏 | 无 |
+| **窗口质感与交互** | 无边框 Wails v3 Mica 窗口、置顶与多开、`Alt+Space` **Quick-Ask 悬浮条**、透明置顶 **桌面动漫伴侣**（`?mode=pet`） | 普通浏览器标签页 |
+| **标准 MCP 管理器** | Go 进程管理器直连 `stdio` / Streamable HTTP MCP（自动探测 `node`/`npx`/`python`/`uvx`，一键预设与工具热插拔） | 仅会话内交互 |
+| **个人中枢与自动管家** | 本地个人画像、长期记忆、待办联动 Cron 提醒、**剪贴板智能感知浮窗**、**可撤回目录自动归档** | 无 |
 | **文件与目录拖拽** | 零拷贝原生系统拖拽（`WindowFilesDropped`），直传真实本地路径 + 增量本地 RAG 知识投喂 | 浏览器上传（限 20MB） |
-| **自动化与界面模式** | 本地 Cron 定时任务（`schedules.json`）+ 完成系统通知、无代码 MCP 预设中心、极简助手默认视图 + **Pro 工作台开关** | 仅会话内交互 |
-| **原生系统通知** | 后台等待审批或任务完成时弹出系统原生 Toast 通知（`Flintway.Desktop`） | 仅页面内提示 |
+| **原生系统通知** | 后台等待审批、自动归档或定时任务完成时弹出系统原生 Toast 通知（`Flintway.Desktop`） | 仅页面内提示 |
 
 ---
 
@@ -82,11 +83,10 @@
 
 ```mermaid
 flowchart LR
-    SHELL["Wails v3 原生壳 (Mica 窗口 / 托盘 / Alt+Space / 拖拽 / 通知)"] <-->|"GET/POST /api/native/*"| BRIDGE["WithHost 原生宿主桥 (native_bridge.go)"]
-    SHELL -->|"Webview 加载 (127.0.0.1:0)"| SRV["本地 HTTP+SSE 服务 (internal/server + ui)"]
-    BRIDGE --> SRV
-    SRV -->|"执行 / 审批 / 回放"| RT["桌面端宿主装配层 (全机路径 + Shell + OS 工具)"]
-    RT -->|"EventBus 与 InteractionHandler"| CORE["github.com/flint-way/core"]
+    UI["React 极薄视图层 (主界面 / QuickBar / DesktopPet)"] <-->|"Wails v3 Service Bindings (IPC)"| WAILS["Wails v3 Runtime (AssetServer + Events)"]
+    WAILS <--> BRIDGE["WailsBridge &amp; Go Services (internal/server + native_bridge.go)"]
+    BRIDGE -->|"MCP / Cron / 个人记忆 / 自动归档 / 桌宠状态机"| CORE["github.com/flint-way/core"]
+    BRIDGE -->|"托盘 / 热键 / 截屏 / 剪贴板 / 目录监听"| OS["OS 原生宿主"]
 ```
 
 ---
@@ -121,19 +121,21 @@ npm run build    # 构建内嵌产物至 ../internal/ui/assets（供 go run . / 
 <details>
 <summary><strong>点击展开原生桥接能力与本地持久化路径</strong></summary>
 
-### 原生桥接能力（`/api/native/call`）
+### 原生桥接能力（`WailsBridge.CallNative`）
 
-- `window.minimize` / `window.maximize` / `window.close` / `window.pin` / `window.new` / `window.quickbar` / `window.showMain` — 无边框窗口控制、Quick-Ask 悬浮条、置顶与多开窗口
+- `window.minimize` / `window.maximize` / `window.close` / `window.pin` / `window.new` / `window.quickbar` / `window.pet` / `window.showMain` — 无边框窗口控制、Quick-Ask 悬浮条、透明置顶桌面动漫伴侣与多开窗口
 - `screen.capture` — 原生一键截屏并返回 PNG 数据直传多模态提问
-- `workspace.pick` — 调用系统原生目录选择弹窗
+- `workspace.pick` / `files.pick` — 调用系统原生目录与附件选择弹窗
 - `tray.status` — 根据审批状态实时更新系统托盘悬浮提示
-- `notify.send` — 窗口失焦或定时任务完成时发送原生系统通知
+- `notify.send` — 窗口失焦、自动归档或定时任务完成时发送原生系统通知
 - `clipboard.read` — 一键读取系统剪贴板到输入框
 
-### 本地持久化路径
+### 本地持久化路径（`os.UserConfigDir()/flintway/`）
 
-- **窗口状态与上次工作区**：`%AppData%\flintway\config.json`（Windows）/ `os.UserConfigDir()/flintway/config.json`
-- **本地定时任务调度**：`%AppData%\flintway\schedules.json`（Windows）/ `os.UserConfigDir()/flintway/schedules.json`
+- **窗口与全局应用状态**：`config.json`、`app_state.json`（主题、字号、Pro 模式、会话标签、审批与任务历史）
+- **标准 MCP 服务配置**：`mcp_servers.json`
+- **个人画像、记忆与待办**：`profile.json`、`memories.json`、`todos.json`
+- **自动管家与桌面伴侣**：`schedules.json`、`archive_rules.json`、`archive_history.json`、`pet_state.json`
 - **Agent 运行状态与配置**：`~/.flintway/`（会话记录、模型与价目配置、Skills、经验库、审计与轨迹日志）
 
 </details>
@@ -150,6 +152,9 @@ go test ./internal/... -count=1
 ## 路线图
 
 - [x] Wails v3 无边框 Mica 半透明窗口、系统托盘、`Alt+Space` 全局热键与多窗口
+- [x] 全量 Wails v3 Service + Events IPC 桥接（零本地 HTTP 端口、零 `fetch`/SSE、零 `localStorage`）
+- [x] Go 标准 MCP 进程管理器（`stdio` / Streamable HTTP）、个人记忆与待办中枢、剪贴板智能感知与可撤回目录自动归档
+- [x] 透明置顶桌面动漫伴侣（`window.pet`）与 Go 行为状态机
 - [x] 零拷贝原生文件/文件夹拖拽与原生系统 Toast 通知
 - [x] 完整本地宿主运行时（全机路径、Shell、系统工具、`hooks.json`）
 - [ ] 跨平台安装包构建（Windows MSIX / macOS `.dmg` / Linux AppImage）

@@ -25,7 +25,7 @@ import {
 import { toast } from 'sonner';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
-import { cn, extractToolFileTarget, fmtStepDur, formatMaybeJSON, summarizeOutput, toolMeta } from '@/lib/utils';
+import { cn, fmtStepDur, formatMaybeJSON, summarizeOutput, toolMeta } from '@/lib/utils';
 import type { AssistantTurnData, DryRunNoticeData, ToolGroup, UserMessageData } from '@/lib/types';
 
 const QUICK_PROMPTS = [
@@ -73,10 +73,9 @@ function ToolGroupRow({ group }: { group: ToolGroup }) {
   const handleRowClick = () => {
     if (isFilePreview && group.filePath) {
       const lastCall = calls[calls.length - 1];
-      const target = extractToolFileTarget(group.name, lastCall?.arguments);
       void previewFile(group.filePath, {
-        startLine: target?.startLine,
-        endLine: target?.endLine,
+        startLine: group.startLine ?? lastCall?.startLine ?? null,
+        endLine: group.endLine ?? lastCall?.endLine ?? null,
       });
       return;
     }

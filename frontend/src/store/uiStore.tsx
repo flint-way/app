@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { readStoredJSON } from './helpers';
+import { api } from '@/lib/api';
 import type {
   ActiveView,
   LeftView,
@@ -50,22 +50,16 @@ export interface UIContextValue {
 const UIContext = createContext<UIContextValue | null>(null);
 
 export function UIProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeMode>(
-    () => (localStorage.getItem('flintway_theme') === 'light' ? 'light' : 'dark')
-  );
+  const [theme, setThemeState] = useState<ThemeMode>('dark');
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [leftView, setLeftView] = useState<LeftView>('sessions');
   const [rightOpen, setRightOpen] = useState(false);
   const [activeView, setActiveView] = useState<ActiveView>('chat');
   const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>('preview');
 
-  const [settings, setSettings] = useState<UserSettings>(() => readStoredJSON('flintway_settings', {}));
-  const [hiddenExtensions, setHiddenExtensions] = useState<string[]>(() =>
-    readStoredJSON('flintway_ext_hidden', [])
-  );
-  const [taskHistory, setTaskHistory] = useState<TaskHistoryItem[]>(() =>
-    readStoredJSON('flintway_task_history', [])
-  );
+  const [settings, setSettings] = useState<UserSettings>({});
+  const [hiddenExtensions, setHiddenExtensions] = useState<string[]>([]);
+  const [taskHistory, setTaskHistory] = useState<TaskHistoryItem[]>([]);
 
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
@@ -73,11 +67,33 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   const [deleteSessionTarget, setDeleteSessionTarget] = useState<SessionItem | null>(null);
   const [composerDraftInsert, setComposerDraftInsert] = useState<{ text: string; seq: number } | null>(null);
 
+  useEffect(() => {
+    let alive = true;
+    void api
+      .getAppState()
+      .then((st) => {
+        if (!alive) return;
+        setThemeState(st.theme === 'light' ? 'light' : 'dark');
+        setSettings({
+          scale: st.scale || 1,
+          reduceMotion: Boolean(st.reduce_motion),
+          defaultPerm: st.default_perm || 'ask',
+          proMode: Boolean(st.pro_mode),
+        });
+        setHiddenExtensions(st.hidden_extensions || []);
+        setTaskHistory(st.task_history || []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   const setTheme = useCallback((t: ThemeMode) => {
     setThemeState(t);
-    localStorage.setItem('flintway_theme', t);
     document.documentElement.setAttribute('data-theme', t);
     document.documentElement.classList.toggle('dark', t === 'dark');
+    void api.patchAppState({ theme: t }).catch(() => {});
   }, []);
 
   const toggleTheme = useCallback(() => {
@@ -95,11 +111,15 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   }, [settings]);
 
   const updateSettings = useCallback((patch: Partial<UserSettings>) => {
-    setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      localStorage.setItem('flintway_settings', JSON.stringify(next));
-      return next;
-    });
+    setSettings((prev) => ({ ...prev, ...patch }));
+    void api
+      .patchAppState({
+        scale: patch.scale,
+        reduce_motion: patch.reduceMotion,
+        pro_mode: patch.proMode,
+        default_perm: patch.defaultPerm,
+      })
+      .catch(() => {});
   }, []);
 
   const proMode = Boolean(settings.proMode);
@@ -130,22 +150,20 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const toggleExtensionHidden = useCallback((name: string) => {
-    setHiddenExtensions((prev) => {
-      const next = prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name];
-      localStorage.setItem('flintway_ext_hidden', JSON.stringify(next));
-      return next;
-    });
+    setHiddenExtensions((prev) =>
+      prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]
+    );
+    void api
+      .toggleExtensionTool(name)
+      .then((res) => setHiddenExtensions(res.hidden_extensions || []))
+      .catch(() => {});
   }, []);
 
   const recordTaskHistory = useCallback((name: string) => {
-    setTaskHistory((prev) => {
-      const next = [
-        { name, at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) },
-        ...prev,
-      ].slice(0, 12);
-      localStorage.setItem('flintway_task_history', JSON.stringify(next));
-      return next;
-    });
+    void api
+      .addTaskHistory(name)
+      .then((res) => setTaskHistory(res.task_history || []))
+      .catch(() => {});
   }, []);
 
   const insertIntoComposer = useCallback((text: string) => {

@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Settings,
   Shield,
+  Sparkles,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ import { ExtensionsPane } from '@/components/workbench/ExtensionsPane';
 import { TasksPane } from '@/components/workbench/TasksPane';
 import { SchedulesPane } from '@/components/workbench/SchedulesPane';
 import { SettingsPane } from '@/components/workbench/SettingsPane';
+import { PersonalPane } from '@/components/workbench/PersonalPane';
 import { cn } from '@/lib/utils';
 
 const VIEW_META: Record<
@@ -46,6 +48,11 @@ const VIEW_META: Record<
     title: '任务与后台进程中心',
     desc: '查看工具执行历史与后台长耗时进程状态，支持实时中止进程。',
     icon: <ListChecks className="h-4 w-4 text-[var(--accent)]" />,
+  },
+  personal: {
+    title: '今日待办与个人记忆中枢',
+    desc: '管理日常待办、定时提醒、个人画像与长期记忆（100% 本地隐私存储）。',
+    icon: <Sparkles className="h-4 w-4 text-[var(--accent)]" />,
   },
   schedules: {
     title: '本地定时任务与自动化',
@@ -484,6 +491,8 @@ export function MainViewHost() {
               </div>
             </>
           )}
+
+          {activeView === 'personal' && <PersonalPane />}
 
           {activeView === 'schedules' && <SchedulesPane />}
 

@@ -1,8 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
-import { extractToolFileTarget, toolBrief } from '@/lib/utils';
-import { describeDryRunPhase, mapHistoryMessages, readStoredJSON } from './helpers';
+import { onWailsEvent } from '@/lib/wails';
+import { describeDryRunPhase } from './helpers';
 import { useUIStore } from './uiStore';
 import { useWorkbenchStore } from './workbenchStore';
 import type {
@@ -86,18 +86,17 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const [pendingConfirm, setPendingConfirm] = useState<ConfirmPayload | null>(null);
   const [pendingAsk, setPendingAsk] = useState<AskUserPayload | null>(null);
   const [pendingPlan, setPendingPlan] = useState<PlanApprovalPayload | null>(null);
-  const [approvalHistory, setApprovalHistory] = useState<ApprovalRecord[]>(() =>
-    readStoredJSON('flintway_approvals', [])
-  );
+  const [approvalHistory, setApprovalHistory] = useState<ApprovalRecord[]>([]);
 
-  const abortRef = useRef<AbortController | null>(null);
+  const activeTurnIdRef = useRef<string | null>(null);
+  const turnIdxRef = useRef(0);
   const busyRef = useRef(false);
   busyRef.current = busy;
 
   const loadSessionMessages = useCallback(async (id: string) => {
     try {
       const data = await api.getSessionMessages(id);
-      setEntries(mapHistoryMessages(data.messages || []));
+      setEntries(data.entries || []);
     } catch {
       setEntries([]);
     }
@@ -116,6 +115,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     void api
       .getMasterMode()
       .then((res) => setMasterMode(Boolean(res.master_mode)))
+      .catch(() => {});
+    void api
+      .getAppState()
+      .then((st) => setApprovalHistory(st.approval_history || []))
       .catch(() => {});
   }, []);
 
@@ -157,8 +160,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         const res = await api.rollbackSession(turnIndex);
-        if (res.messages) {
-          setEntries(mapHistoryMessages(res.messages));
+        if (res.entries) {
+          setEntries(res.entries);
         } else if (currentSessionId) {
           await loadSessionMessages(currentSessionId);
         }
@@ -215,8 +218,301 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const stopStreaming = useCallback(() => {
-    abortRef.current?.abort();
+    void api.stopChatStream().catch(() => {});
+    const turnId = activeTurnIdRef.current;
+    if (turnId) {
+      setEntries((prev) =>
+        prev.map((item) =>
+          item.kind === 'assistant' && item.data.id === turnId && item.data.status === 'streaming'
+            ? {
+                kind: 'assistant',
+                data: { ...item.data, status: 'aborted', finishedAt: Date.now() },
+              }
+            : item
+        )
+      );
+    }
+    setBusy(false);
+    setPendingConfirm(null);
+    setPendingAsk(null);
+    setPendingPlan(null);
   }, []);
+
+  useEffect(() => {
+    const updateTurn = (turnId: string, updater: (t: AssistantTurnData) => AssistantTurnData) => {
+      setEntries((prev) =>
+        prev.map((item) =>
+          item.kind === 'assistant' && item.data.id === turnId
+            ? { kind: 'assistant', data: updater(item.data) }
+            : item
+        )
+      );
+    };
+
+    const finishStream = () => {
+      activeTurnIdRef.current = null;
+      setBusy(false);
+      setPendingConfirm(null);
+      setPendingAsk(null);
+      setPendingPlan(null);
+      setQueuedCount(0);
+      setSteered(false);
+      void loadSessions();
+    };
+
+    const unsubs = [
+      onWailsEvent<{ text?: string }>('chat:reasoning', (payload) => {
+        const turnId = activeTurnIdRef.current;
+        if (turnId && typeof payload.text === 'string' && payload.text) {
+          updateTurn(turnId, (t) => ({ ...t, reasoning: t.reasoning + payload.text }));
+        }
+      }),
+      onWailsEvent<{ text?: string }>('chat:chunk', (payload) => {
+        const turnId = activeTurnIdRef.current;
+        if (turnId && typeof payload.text === 'string' && payload.text) {
+          updateTurn(turnId, (t) => ({ ...t, content: t.content + payload.text }));
+        }
+      }),
+      onWailsEvent<Record<string, unknown>>('chat:tool', (payload) => {
+        const turnId = activeTurnIdRef.current;
+        if (!turnId) return;
+        const id = String(payload.id || `tc_${Date.now()}`);
+        const name = String(payload.name || 'tool');
+        const args = String(payload.arguments || '{}');
+        const phase = (payload.phase as ToolCallItem['phase']) || 'start';
+        const detail = typeof payload.detail === 'string' ? payload.detail : undefined;
+        const brief = typeof payload.brief === 'string' ? payload.brief : '';
+        const filePath = typeof payload.file_path === 'string' && payload.file_path ? payload.file_path : undefined;
+        const startLine = typeof payload.start_line === 'number' ? payload.start_line : null;
+        const endLine = typeof payload.end_line === 'number' ? payload.end_line : null;
+        const groupKey =
+          typeof payload.group_key === 'string' && payload.group_key
+            ? payload.group_key
+            : filePath
+            ? `${name}:${filePath}`
+            : `single:${id}`;
+        updateTurn(turnId, (t) => {
+          const groups = t.toolGroups.map((g) => ({ ...g, calls: [...g.calls] }));
+          let grp = filePath
+            ? groups.find((g) => g.key === groupKey)
+            : groups.find((g) => g.calls.some((c) => c.id === id));
+          if (!grp) {
+            grp = {
+              key: groupKey,
+              name,
+              filePath,
+              startLine,
+              endLine,
+              calls: [],
+            };
+            groups.push(grp);
+          } else {
+            if (startLine !== null) grp.startLine = startLine;
+            if (endLine !== null) grp.endLine = endLine;
+          }
+          const existingIdx = grp.calls.findIndex((c) => c.id === id);
+          if (existingIdx >= 0) {
+            const prevCall = grp.calls[existingIdx];
+            grp.calls[existingIdx] = {
+              ...prevCall,
+              phase,
+              detail: detail ?? prevCall.detail,
+              arguments: args || prevCall.arguments,
+              brief: brief || prevCall.brief,
+              startLine: startLine ?? prevCall.startLine,
+              endLine: endLine ?? prevCall.endLine,
+              durationMs:
+                phase === 'done' || phase === 'error' || phase === 'denied'
+                  ? Date.now() - prevCall.startedAt
+                  : prevCall.durationMs,
+            };
+          } else {
+            grp.calls.push({
+              id,
+              name,
+              arguments: args,
+              phase,
+              detail,
+              brief,
+              startLine,
+              endLine,
+              startedAt: Date.now(),
+            });
+          }
+          return { ...t, toolGroups: groups };
+        });
+      }),
+      onWailsEvent<{ message?: string; reason?: string }>('chat:failover', (payload) => {
+        const turnId = activeTurnIdRef.current;
+        if (!turnId) return;
+        const msg = payload.message || payload.reason || '模型重试/故障切换中…';
+        updateTurn(turnId, (t) => ({
+          ...t,
+          retries: [...t.retries, { id: `r_${Date.now()}_${Math.random()}`, message: msg }],
+        }));
+      }),
+      onWailsEvent<{ message?: string; reason?: string }>('chat:retry', (payload) => {
+        const turnId = activeTurnIdRef.current;
+        if (!turnId) return;
+        const msg = payload.message || payload.reason || '模型重试/故障切换中…';
+        updateTurn(turnId, (t) => ({
+          ...t,
+          retries: [...t.retries, { id: `r_${Date.now()}_${Math.random()}`, message: msg }],
+        }));
+      }),
+      onWailsEvent<{ steps?: LiveStep[] }>('chat:steps', (payload) => {
+        if (Array.isArray(payload.steps)) {
+          setLiveSteps(payload.steps);
+        }
+      }),
+      onWailsEvent('chat:fs_changed', () => {
+        void loadChanges();
+        void loadFileTree();
+        void loadWorkspaceFiles();
+      }),
+      onWailsEvent<{ message?: string; attachments?: Attachment[] }>('chat:injected', (payload) => {
+        const msg = typeof payload.message === 'string' ? payload.message : '';
+        const injAtts = payload.attachments || [];
+        const finishedId = activeTurnIdRef.current;
+        const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        activeTurnIdRef.current = nextTurnId;
+        turnIdxRef.current += 1;
+        setQueuedCount((c) => Math.max(0, c - 1));
+        setEntries((prev) => [
+          ...prev.map((item) =>
+            item.kind === 'assistant' && item.data.id === finishedId
+              ? {
+                  kind: 'assistant' as const,
+                  data: { ...item.data, status: 'done' as const, finishedAt: Date.now() },
+                }
+              : item
+          ),
+          {
+            kind: 'user',
+            data: {
+              id: `u_inj_${Date.now()}`,
+              content: msg,
+              attachments: injAtts,
+              turnIndex: turnIdxRef.current,
+            },
+          },
+          {
+            kind: 'assistant',
+            data: {
+              id: nextTurnId,
+              promptForRetry: msg,
+              reasoning: '',
+              content: '',
+              toolGroups: [],
+              retries: [],
+              status: 'streaming',
+              startedAt: Date.now(),
+            },
+          },
+        ]);
+      }),
+      onWailsEvent<{ new_message?: string }>('chat:preempt', (payload) => {
+        const msg = typeof payload.new_message === 'string' ? payload.new_message : '';
+        if (!msg) return;
+        const finishedId = activeTurnIdRef.current;
+        const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        activeTurnIdRef.current = nextTurnId;
+        turnIdxRef.current += 1;
+        setEntries((prev) => [
+          ...prev.map((item) =>
+            item.kind === 'assistant' && item.data.id === finishedId
+              ? {
+                  kind: 'assistant' as const,
+                  data: {
+                    ...item.data,
+                    status: 'aborted' as const,
+                    interrupted: true,
+                    finishedAt: Date.now(),
+                  },
+                }
+              : item
+          ),
+          {
+            kind: 'user',
+            data: {
+              id: `u_pre_${Date.now()}`,
+              content: msg,
+              attachments: [],
+              turnIndex: turnIdxRef.current,
+            },
+          },
+          {
+            kind: 'assistant',
+            data: {
+              id: nextTurnId,
+              promptForRetry: msg,
+              reasoning: '',
+              content: '',
+              toolGroups: [],
+              retries: [],
+              status: 'streaming',
+              startedAt: Date.now(),
+            },
+          },
+        ]);
+      }),
+      onWailsEvent<ConfirmPayload>('chat:confirm', (cp) => {
+        if (cp.permission_mode) setPermissionModeState(cp.permission_mode);
+        if (typeof cp.fast_l1_granted === 'boolean') setFastL1Granted(cp.fast_l1_granted);
+        setPendingConfirm(cp);
+      }),
+      onWailsEvent<AskUserPayload>('chat:ask_user', (payload) => {
+        setPendingAsk(payload);
+      }),
+      onWailsEvent<PlanApprovalPayload>('chat:plan', (payload) => {
+        if (payload.phase === 'approval_required' && payload.plan_id) {
+          setPendingPlan(payload);
+        }
+      }),
+      onWailsEvent<MetricsData>('chat:metrics', (payload) => {
+        setMetrics(payload);
+      }),
+      onWailsEvent<{ tokens?: number; max_tokens?: number }>('chat:context', (payload) => {
+        setContextTokens(Number(payload.tokens || 0));
+        setMaxContextTokens(Number(payload.max_tokens || 24000));
+      }),
+      onWailsEvent<{ error?: string }>('chat:error', (payload) => {
+        const turnId = activeTurnIdRef.current;
+        if (turnId) {
+          updateTurn(turnId, (t) => ({
+            ...t,
+            status: 'error',
+            error: String(payload.error || '执行出错'),
+            finishedAt: Date.now(),
+          }));
+        }
+      }),
+      onWailsEvent('chat:done', () => {
+        const turnId = activeTurnIdRef.current;
+        if (turnId) {
+          updateTurn(turnId, (t) => ({
+            ...t,
+            status: t.status === 'error' ? 'error' : t.status === 'aborted' ? 'aborted' : 'done',
+            finishedAt: Date.now(),
+          }));
+        }
+        finishStream();
+      }),
+    ];
+    return () => {
+      unsubs.forEach((off) => off());
+    };
+  }, [
+    loadChanges,
+    loadFileTree,
+    loadSessions,
+    loadWorkspaceFiles,
+    setContextTokens,
+    setFastL1Granted,
+    setMaxContextTokens,
+    setMetrics,
+    setPermissionModeState,
+  ]);
 
   const sendMessage = useCallback(
     async (overrideText?: string) => {
@@ -244,7 +540,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
 
       const turnIdx = entries.filter((e) => e.kind === 'user').length + 1;
       const userId = `u_${Date.now()}`;
-      let activeTurnId = `a_${Date.now()}`;
+      const activeTurnId = `a_${Date.now()}`;
+      turnIdxRef.current = turnIdx;
+      activeTurnIdRef.current = activeTurnId;
 
       setEntries((prev) => [
         ...prev,
@@ -264,349 +562,36 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         },
       ]);
 
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
       setBusy(true);
-
-      const updateTurn = (turnId: string, updater: (t: AssistantTurnData) => AssistantTurnData) => {
+      try {
+        await api.startChatStream(text, atts);
+      } catch (e) {
+        const err = e as Error;
+        activeTurnIdRef.current = null;
         setEntries((prev) =>
           prev.map((item) =>
-            item.kind === 'assistant' && item.data.id === turnId
-              ? { kind: 'assistant', data: updater(item.data) }
+            item.kind === 'assistant' && item.data.id === activeTurnId
+              ? {
+                  kind: 'assistant',
+                  data: {
+                    ...item.data,
+                    status: 'error',
+                    error: `请求失败：${err.message}`,
+                    finishedAt: Date.now(),
+                  },
+                }
               : item
           )
         );
-      };
-
-      const dispatchEvent = (eventName: string, dataStr: string) => {
-        if (!dataStr) return;
-        let payload: Record<string, unknown> = {};
-        try {
-          payload = JSON.parse(dataStr);
-        } catch {
-          return;
-        }
-        switch (eventName) {
-          case 'reasoning':
-            if (typeof payload.text === 'string' && payload.text) {
-              updateTurn(activeTurnId, (t) => ({ ...t, reasoning: t.reasoning + payload.text }));
-            }
-            break;
-          case 'chunk':
-            if (typeof payload.text === 'string' && payload.text) {
-              updateTurn(activeTurnId, (t) => ({ ...t, content: t.content + payload.text }));
-            }
-            break;
-          case 'tool': {
-            const id = String(payload.id || `tc_${Date.now()}`);
-            const name = String(payload.name || 'tool');
-            const args = String(payload.arguments || '{}');
-            const phase = (payload.phase as ToolCallItem['phase']) || 'start';
-            const detail = typeof payload.detail === 'string' ? payload.detail : undefined;
-            const brief = toolBrief(args, name);
-            const target = extractToolFileTarget(name, args);
-            updateTurn(activeTurnId, (t) => {
-              const groups = t.toolGroups.map((g) => ({ ...g, calls: [...g.calls] }));
-              let grp: ToolGroup | undefined;
-              if (target) {
-                grp = groups.find((g) => g.key === `${name}:${target.path}`);
-              } else {
-                grp = groups.find((g) => g.calls.some((c) => c.id === id));
-              }
-              if (!grp) {
-                grp = {
-                  key: target ? `${name}:${target.path}` : `single:${id}`,
-                  name,
-                  filePath: target?.path,
-                  calls: [],
-                };
-                groups.push(grp);
-              }
-              const existingIdx = grp.calls.findIndex((c) => c.id === id);
-              if (existingIdx >= 0) {
-                const prevCall = grp.calls[existingIdx];
-                grp.calls[existingIdx] = {
-                  ...prevCall,
-                  phase,
-                  detail: detail ?? prevCall.detail,
-                  arguments: args || prevCall.arguments,
-                  brief: brief || prevCall.brief,
-                  durationMs:
-                    phase === 'done' || phase === 'error' || phase === 'denied'
-                      ? Date.now() - prevCall.startedAt
-                      : prevCall.durationMs,
-                };
-              } else {
-                grp.calls.push({
-                  id,
-                  name,
-                  arguments: args,
-                  phase,
-                  detail,
-                  brief,
-                  startedAt: Date.now(),
-                });
-              }
-              return { ...t, toolGroups: groups };
-            });
-            break;
-          }
-          case 'failover':
-          case 'retry': {
-            const msg =
-              typeof payload.message === 'string'
-                ? payload.message
-                : typeof payload.reason === 'string'
-                ? payload.reason
-                : '模型重试/故障切换中…';
-            updateTurn(activeTurnId, (t) => ({
-              ...t,
-              retries: [...t.retries, { id: `r_${Date.now()}_${Math.random()}`, message: msg }],
-            }));
-            break;
-          }
-          case 'steps':
-            if (Array.isArray(payload.steps)) {
-              setLiveSteps(payload.steps as LiveStep[]);
-            }
-            break;
-          case 'fs_changed':
-            void loadChanges();
-            void loadFileTree();
-            void loadWorkspaceFiles();
-            break;
-          case 'injected': {
-            const msg = typeof payload.message === 'string' ? payload.message : '';
-            const injAtts = (payload.attachments as Attachment[]) || [];
-            const finishedId = activeTurnId;
-            const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            activeTurnId = nextTurnId;
-            setQueuedCount((c) => Math.max(0, c - 1));
-            setEntries((prev) => [
-              ...prev.map((item) =>
-                item.kind === 'assistant' && item.data.id === finishedId
-                  ? {
-                      kind: 'assistant' as const,
-                      data: { ...item.data, status: 'done' as const, finishedAt: Date.now() },
-                    }
-                  : item
-              ),
-              {
-                kind: 'user',
-                data: {
-                  id: `u_inj_${Date.now()}`,
-                  content: msg,
-                  attachments: injAtts,
-                  turnIndex: turnIdx + 1,
-                },
-              },
-              {
-                kind: 'assistant',
-                data: {
-                  id: nextTurnId,
-                  promptForRetry: msg,
-                  reasoning: '',
-                  content: '',
-                  toolGroups: [],
-                  retries: [],
-                  status: 'streaming',
-                  startedAt: Date.now(),
-                },
-              },
-            ]);
-            break;
-          }
-          case 'preempt': {
-            const msg = typeof payload.new_message === 'string' ? payload.new_message : '';
-            if (!msg) break;
-            const finishedId = activeTurnId;
-            const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            activeTurnId = nextTurnId;
-            setEntries((prev) => [
-              ...prev.map((item) =>
-                item.kind === 'assistant' && item.data.id === finishedId
-                  ? {
-                      kind: 'assistant' as const,
-                      data: {
-                        ...item.data,
-                        status: 'aborted' as const,
-                        interrupted: true,
-                        finishedAt: Date.now(),
-                      },
-                    }
-                  : item
-              ),
-              {
-                kind: 'user',
-                data: {
-                  id: `u_pre_${Date.now()}`,
-                  content: msg,
-                  attachments: [],
-                  turnIndex: turnIdx + 1,
-                },
-              },
-              {
-                kind: 'assistant',
-                data: {
-                  id: nextTurnId,
-                  promptForRetry: msg,
-                  reasoning: '',
-                  content: '',
-                  toolGroups: [],
-                  retries: [],
-                  status: 'streaming',
-                  startedAt: Date.now(),
-                },
-              },
-            ]);
-            break;
-          }
-          case 'confirm': {
-            const cp = payload as unknown as ConfirmPayload;
-            if (cp.permission_mode) setPermissionModeState(cp.permission_mode);
-            if (typeof cp.fast_l1_granted === 'boolean') setFastL1Granted(cp.fast_l1_granted);
-            setPendingConfirm(cp);
-            if (hostAvailableRef.current) {
-              void api.nativeCall('tray.status', { tooltip: `Flintway · 等待审批 (${cp.name})` });
-              if (document.hidden || !document.hasFocus()) {
-                void api.nativeCall('notify.send', {
-                  title: 'Flintway 需要你的审批',
-                  body: `工具 ${cp.name} 等待确认执行`,
-                });
-              }
-            }
-            break;
-          }
-          case 'ask_user':
-            setPendingAsk(payload as unknown as AskUserPayload);
-            if (hostAvailableRef.current && (document.hidden || !document.hasFocus())) {
-              void api.nativeCall('notify.send', {
-                title: 'Flintway 向你提问',
-                body: '请回到窗口选择或输入回答',
-              });
-            }
-            break;
-          case 'plan':
-            if (payload.phase === 'approval_required' && payload.plan_id) {
-              setPendingPlan(payload as unknown as PlanApprovalPayload);
-              if (hostAvailableRef.current && (document.hidden || !document.hasFocus())) {
-                void api.nativeCall('notify.send', {
-                  title: 'Flintway 规划待审批',
-                  body: '请确认实施计划后继续执行',
-                });
-              }
-            }
-            break;
-          case 'metrics':
-            setMetrics(payload as unknown as MetricsData);
-            break;
-          case 'context':
-            setContextTokens(Number(payload.tokens || 0));
-            setMaxContextTokens(Number(payload.max_tokens || 24000));
-            break;
-          case 'error':
-            updateTurn(activeTurnId, (t) => ({
-              ...t,
-              status: 'error',
-              error: String(payload.error || '执行出错'),
-              finishedAt: Date.now(),
-            }));
-            if (hostAvailableRef.current) {
-              void api.nativeCall('tray.status', { tooltip: 'Flintway' });
-            }
-            break;
-          case 'done':
-            updateTurn(activeTurnId, (t) => ({
-              ...t,
-              status: t.status === 'error' ? 'error' : 'done',
-              finishedAt: Date.now(),
-            }));
-            if (hostAvailableRef.current) {
-              void api.nativeCall('tray.status', { tooltip: 'Flintway' });
-              if (document.hidden || !document.hasFocus()) {
-                void api.nativeCall('notify.send', {
-                  title: 'Flintway 任务已完成',
-                  body: '点击查看执行结果',
-                });
-              }
-            }
-            break;
-        }
-      };
-
-      try {
-        const res = await fetch('/api/chat/stream', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ message: text, attachments: atts }),
-          signal: ctrl.signal,
-        });
-        if (!res.ok) {
-          throw new Error((await res.text()) || `HTTP ${res.status}`);
-        }
-        const reader = res.body?.getReader();
-        if (!reader) throw new Error('浏览器不支持流式响应');
-        const decoder = new TextDecoder('utf-8');
-        let buf = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buf += decoder.decode(value, { stream: true });
-          const blocks = buf.split('\n\n');
-          buf = blocks.pop() || '';
-          for (const block of blocks) {
-            let eventName = 'message';
-            const dataLines: string[] = [];
-            for (const line of block.split('\n')) {
-              if (line.startsWith('event:')) eventName = line.slice(6).trim();
-              else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
-            }
-            if (dataLines.length > 0) dispatchEvent(eventName, dataLines.join('\n'));
-          }
-        }
-        updateTurn(activeTurnId, (t) => ({
-          ...t,
-          status: t.status === 'streaming' ? 'done' : t.status,
-          finishedAt: t.finishedAt || Date.now(),
-        }));
-      } catch (e) {
-        const err = e as Error;
-        if (err.name === 'AbortError') {
-          updateTurn(activeTurnId, (t) => ({ ...t, status: 'aborted', finishedAt: Date.now() }));
-        } else {
-          updateTurn(activeTurnId, (t) => ({
-            ...t,
-            status: 'error',
-            error: `请求失败：${err.message}`,
-            finishedAt: Date.now(),
-          }));
-        }
-      } finally {
         setBusy(false);
-        abortRef.current = null;
         setPendingConfirm(null);
         setPendingAsk(null);
         setPendingPlan(null);
         setQueuedCount(0);
         setSteered(false);
-        void loadSessions();
       }
     },
-    [
-      attachments,
-      busy,
-      entries,
-      hostAvailableRef,
-      loadChanges,
-      loadFileTree,
-      loadSessions,
-      loadWorkspaceFiles,
-      setContextTokens,
-      setFastL1Granted,
-      setMaxContextTokens,
-      setMetrics,
-      setPermissionModeState,
-    ]
+    [attachments, busy, entries, masterMode]
   );
 
   const submitConfirm = useCallback(
@@ -628,8 +613,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           setFastL1Granted(res.fast_l1_granted);
           if (res.fast_l1_applied) toast.success('已放行本会话全部非高危操作');
         }
-        setApprovalHistory((prev) => {
-          const next: ApprovalRecord[] = [
+        if (res.approval_history) {
+          setApprovalHistory(res.approval_history);
+        } else {
+          setApprovalHistory((prev) => [
             {
               tool: toolName || '未命名工具',
               approved,
@@ -638,10 +625,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
               at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
             },
             ...prev,
-          ].slice(0, 12);
-          localStorage.setItem('flintway_approvals', JSON.stringify(next));
-          return next;
-        });
+          ].slice(0, 20));
+        }
       } catch (e) {
         toast.error('审批提交失败: ' + (e as Error).message);
       }
@@ -680,15 +665,13 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const workdirRef = useRef(workdir);
   workdirRef.current = workdir;
   useEffect(() => {
-    const es = new EventSource('/api/native/events');
-    es.addEventListener('fs_changed', () => {
-      void loadChanges();
-      void loadFileTree();
-      void loadWorkspaceFiles();
-    });
-    es.addEventListener('dryrun', (ev) => {
-      try {
-        const payload = JSON.parse((ev as MessageEvent).data || '{}') as DryRunEventData;
+    const unsubs = [
+      onWailsEvent('native:fs_changed', () => {
+        void loadChanges();
+        void loadFileTree();
+        void loadWorkspaceFiles();
+      }),
+      onWailsEvent<DryRunEventData>('native:dryrun', (payload) => {
         setLastDryRun(payload);
         const notice: ChatEntry = {
           kind: 'dryrun',
@@ -716,13 +699,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         }
         void loadChanges();
         void loadFileTree();
-      } catch {
-        // ignore
-      }
-    });
-    es.addEventListener('cost', (ev) => {
-      try {
-        const c = JSON.parse((ev as MessageEvent).data || '{}') as CostEventData;
+      }),
+      onWailsEvent<CostEventData>('native:cost', (c) => {
         if (c.phase === 'soft_limit') {
           toast.warning(`成本提醒：会话已用 $${c.session_cost.toFixed(4)}，超过软限 $${(c.soft_limit || 0).toFixed(4)}`);
         } else if (c.phase === 'hard_limit') {
@@ -734,39 +712,23 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           toast.warning(`模型 ${c.model ?? ''} 无价目，成本按 0 计；请在 ~/.flintway/pricing.json 添加`);
         }
         void refreshMetrics();
-      } catch {
-        // ignore
-      }
-    });
-    es.addEventListener('file_drop', (ev) => {
-      try {
-        const data = JSON.parse((ev as MessageEvent).data || '{}') as {
-          paths?: string[];
-          is_dir?: boolean;
-        };
+      }),
+      onWailsEvent<{ paths?: string[]; is_dir?: boolean; composer_refs?: string }>('native:file_drop', (data) => {
         const paths = data.paths || [];
         if (!paths.length) return;
         if (data.is_dir && paths.length === 1) {
           void changeWorkspace(paths[0]);
           return;
         }
-        const wd = workdirRef.current.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-        const refs = paths
-          .map((p) => {
-            const norm = p.replace(/\\/g, '/');
-            if (wd && norm.toLowerCase().startsWith(wd + '/')) {
-              return `@${norm.slice(wd.length + 1)}`;
-            }
-            return `@${norm}`;
-          })
-          .join(' ');
-        insertIntoComposer(refs + ' ');
-        toast.success(`已零拷贝引用 ${paths.length} 个本地路径`);
-      } catch {
-        // ignore
-      }
-    });
-    return () => es.close();
+        if (data.composer_refs) {
+          insertIntoComposer(data.composer_refs);
+          toast.success(`已零拷贝引用 ${paths.length} 个本地路径`);
+        }
+      }),
+    ];
+    return () => {
+      unsubs.forEach((off) => off());
+    };
   }, [loadChanges, loadFileTree, loadWorkspaceFiles, changeWorkspace, insertIntoComposer, refreshMetrics]);
 
   const value = useMemo<ChatContextValue>(

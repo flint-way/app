@@ -4,6 +4,7 @@ export type PermissionMode = 'readonly' | 'ask' | 'fast' | 'auto';
 export type LeftView = 'sessions' | 'explorer' | 'changes';
 export type ActiveView =
   | 'chat'
+  | 'personal'
   | 'schedules'
   | 'tasks'
   | 'knowledge'
@@ -62,6 +63,8 @@ export interface ToolCallItem {
   phase: 'start' | 'done' | 'error' | 'confirm' | 'denied';
   detail?: string;
   brief?: string;
+  startLine?: number | null;
+  endLine?: number | null;
   startedAt: number;
   durationMs?: number;
 }
@@ -70,6 +73,8 @@ export interface ToolGroup {
   key: string;
   name: string;
   filePath?: string;
+  startLine?: number | null;
+  endLine?: number | null;
   calls: ToolCallItem[];
 }
 
@@ -486,4 +491,210 @@ export interface ModelHealthItem {
   failures?: number;
   last_error?: string;
   [key: string]: unknown;
+}
+
+export interface AppStateResponse {
+  theme: ThemeMode;
+  scale: number;
+  reduce_motion: boolean;
+  pro_mode: boolean;
+  default_perm: PermissionMode;
+  hidden_extensions: string[];
+  enabled_presets: string[];
+  session_tabs: string[];
+  approval_history: ApprovalRecord[];
+  task_history: TaskHistoryItem[];
+}
+
+export interface ExtensionPreset {
+  id: string;
+  name: string;
+  desc: string;
+  icon: string;
+  guide: string;
+  enabled: boolean;
+}
+
+export interface ExtensionToolItem {
+  name: string;
+  description: string;
+  source: string;
+  label: string;
+  category: string;
+  hidden: boolean;
+}
+
+export interface ExtensionsResponse {
+  presets: ExtensionPreset[];
+  tools: ExtensionToolItem[];
+  hidden: string[];
+  enabled_presets: string[];
+}
+
+export interface RuntimeInfo {
+  name: string;
+  available: boolean;
+  path?: string;
+}
+
+export interface RuntimeCheckResult {
+  node: RuntimeInfo;
+  npx: RuntimeInfo;
+  python: RuntimeInfo;
+  uvx: RuntimeInfo;
+}
+
+export interface MCPPresetSpec {
+  id: string;
+  name: string;
+  desc: string;
+  icon: string;
+  transport: string;
+  command: string;
+  args: string[];
+  env_keys?: string[];
+  guide: string;
+  installed: boolean;
+  running: boolean;
+  server_id?: string;
+}
+
+export interface MCPServerStatus {
+  id: string;
+  name: string;
+  preset_id?: string;
+  transport: 'stdio' | 'http' | string;
+  command?: string;
+  args?: string[];
+  url?: string;
+  auto_start: boolean;
+  enabled: boolean;
+  status: 'stopped' | 'starting' | 'running' | 'error' | string;
+  error?: string;
+  tools_count: number;
+  tools?: string[];
+  server_name?: string;
+}
+
+export interface MCPServersResponse {
+  runtimes: RuntimeCheckResult;
+  servers: MCPServerStatus[];
+  presets: MCPPresetSpec[];
+}
+
+export interface PersonalProfile {
+  nickname: string;
+  language: string;
+  reply_style: string;
+  work_hours: string;
+  notes_dir: string;
+  downloads_dir: string;
+  bio: string;
+  morning_brief_at: string;
+}
+
+export interface PersonalMemory {
+  id: string;
+  category: string;
+  content: string;
+  tags?: string[];
+  weight: number;
+  source: string;
+  updated_at: string;
+}
+
+export interface PersonalTodo {
+  id: string;
+  title: string;
+  notes?: string;
+  due_at?: string;
+  remind_at?: string;
+  priority: 'low' | 'normal' | 'high' | string;
+  status: 'pending' | 'done' | string;
+  tags?: string[];
+  recurrence?: string;
+  cron_job_id?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PersonalBriefing {
+  nickname: string;
+  pending_todos: number;
+  done_todos: number;
+  memories_count: number;
+  schedules: number;
+  top_todos: PersonalTodo[];
+  date: string;
+}
+
+export interface SuggestAction {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export interface ClipboardEntry {
+  id: string;
+  kind: string;
+  preview: string;
+  text: string;
+  actions?: SuggestAction[];
+  created_at: string;
+}
+
+export interface ArchiveRule {
+  id: string;
+  name: string;
+  source_dir: string;
+  auto_watch: boolean;
+  enabled: boolean;
+  categories?: Record<string, string>;
+  last_run_at?: string;
+}
+
+export interface ArchiveMove {
+  from: string;
+  to: string;
+}
+
+export interface ArchiveOperation {
+  id: string;
+  rule_id: string;
+  rule_name: string;
+  dry_run: boolean;
+  moves: ArchiveMove[];
+  undone: boolean;
+  at: string;
+}
+
+export type PetActionState =
+  | 'idle'
+  | 'sleeping'
+  | 'listening'
+  | 'thinking'
+  | 'reading'
+  | 'working'
+  | 'waiting_approval'
+  | 'celebrating'
+  | 'confused';
+
+export interface PetState {
+  state: PetActionState;
+  bubble?: string;
+  tool_name?: string;
+  detail?: string;
+  skin_id: string;
+  bubble_enabled: boolean;
+  visible: boolean;
+  x?: number;
+  y?: number;
+  updated_at: number;
+}
+
+export interface PetSkin {
+  id: string;
+  name: string;
+  renderer: string;
+  author?: string;
 }

@@ -1,5 +1,9 @@
+import { useEffect, useState } from 'react';
+import { toast } from 'sonner';
+import { api } from '@/lib/api';
 import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import type { PermissionMode } from '@/lib/types';
@@ -7,6 +11,20 @@ import type { PermissionMode } from '@/lib/types';
 export function SettingsPane() {
   const { theme, setTheme, settings, updateSettings } = useUIStore();
   const { permissionMode, setPermissionMode, hostAvailable } = useWorkbenchStore();
+  const [petVisible, setPetVisible] = useState(false);
+  const [petBubble, setPetBubble] = useState(true);
+
+  useEffect(() => {
+    void api
+      .getPetState()
+      .then((res) => {
+        if (res?.state) {
+          setPetVisible(Boolean(res.state.visible));
+          setPetBubble(Boolean(res.state.bubble_enabled));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const scale = Number(settings.scale || 1);
 
@@ -79,6 +97,36 @@ export function SettingsPane() {
             checked={Boolean(settings.proMode)}
             onCheckedChange={(checked) => updateSettings({ proMode: checked })}
           />
+        </div>
+
+        <div className="flex items-center justify-between gap-4 text-xs">
+          <div>
+            <div className="text-[var(--text-secondary)]">桌面动漫伴侣（Flint 酱）</div>
+            <div className="text-[10px] text-[var(--text-muted)]">
+              透明置顶悬浮小窗，随思考、翻看文件、执行与待审批实时切换动作
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                void api.togglePet().then((res) => {
+                  setPetVisible(Boolean(res.visible));
+                  toast.success(res.visible ? '已召唤桌面动漫伴侣' : '已隐藏桌面动漫伴侣');
+                });
+              }}
+            >
+              {petVisible ? '隐藏伴侣' : '召唤伴侣'}
+            </Button>
+            <Switch
+              checked={petBubble}
+              onCheckedChange={(checked) => {
+                setPetBubble(checked);
+                void api.updatePetConfig({ bubble_enabled: checked });
+              }}
+            />
+          </div>
         </div>
       </div>
 

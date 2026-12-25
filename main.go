@@ -3,15 +3,13 @@ package main
 import (
 	"context"
 	_ "embed"
-	"fmt"
+	"io/fs"
 	"log"
-	"net"
-	"net/http"
 	"os"
-	"time"
 
 	"github.com/flint-way/app/internal/runtime"
 	"github.com/flint-way/app/internal/server"
+	"github.com/flint-way/app/internal/ui"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -39,28 +37,18 @@ func main() {
 		log.Fatalf("初始化 Agent 失败: %v", err)
 	}
 
-	// 在本地随机可用端口启动统一 HTTP + SSE 服务，与 Web UI 共用同一套前端与能力
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	// 全量走 Wails v3 AssetServer + Service + Events 桥接（不再监听本地 HTTP 端口）
+	subFS, err := fs.Sub(ui.Assets, "assets")
 	if err != nil {
-		log.Fatalf("监听本地端口失败: %v", err)
+		log.Fatalf("加载嵌入前端资源失败: %v", err)
 	}
 	srv := server.New(ag, "desktop")
-	// 挂统一宿主桥：/api/native/* 由 server.WithHost 分发给 Wails 宿主，其余透传给统一服务。
-	url := fmt.Sprintf("http://%s/", ln.Addr().String())
+	defer srv.Close()
+
+	url := "/"
 	host := &desktopHost{cfg: cfg, srv: srv, url: url}
 	host.pinned.Store(snap.AlwaysOnTop)
-	httpSrv := &http.Server{Handler: srv.WithHost(host)}
-	go func() {
-		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			log.Printf("本地 UI 服务异常退出: %v", err)
-		}
-	}()
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = httpSrv.Shutdown(ctx)
-	}()
-	defer srv.Close()
+	wailsBridge := server.NewWailsBridge(srv, host)
 
 	width, height := snap.Width, snap.Height
 	if width < 960 || height < 600 {
@@ -71,9 +59,18 @@ func main() {
 		Name:        "Flintway",
 		Description: "Flintway — Desktop Workspace",
 		Icon:        appIcon,
+		Assets: application.AssetOptions{
+			Handler: application.AssetFileServerFS(subFS),
+		},
+		Services: []application.Service{
+			application.NewService(wailsBridge),
+		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
+	})
+	wailsBridge.SetEmitter(func(name string, data any) {
+		app.Event.Emit(name, data)
 	})
 
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -115,8 +112,9 @@ func main() {
 		srv.EmitNativeEvent(server.NativeEvent{
 			Type: "file_drop",
 			Data: map[string]any{
-				"paths":  paths,
-				"is_dir": isDir,
+				"paths":         paths,
+				"is_dir":        isDir,
+				"composer_refs": server.FormatDroppedPathRefs(srv.CurrentWorkDir(), paths),
 			},
 		})
 	})
@@ -126,6 +124,19 @@ func main() {
 		_, _ = host.Call("window.quickbar", nil)
 	})
 	defer stopHotkey()
+
+	// 后台智能伴侣监听：剪贴板感知 + 自动归档目录巡检 + 桌宠空闲打盹
+	bgCtx, bgCancel := context.WithCancel(context.Background())
+	defer bgCancel()
+	srv.StartClipboardWatcher(bgCtx, func() string {
+		if app.Clipboard == nil {
+			return ""
+		}
+		txt, _ := app.Clipboard.Text()
+		return txt
+	})
+	srv.StartFolderWatcher(bgCtx)
+	srv.StartPetIdleWatcher(bgCtx)
 
 	// 关闭窗口不退出：隐藏到系统托盘，托盘菜单「退出 Flintway」才真正结束进程
 	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
@@ -150,6 +161,9 @@ func main() {
 	menu := app.NewMenu()
 	menu.Add("快速问答浮窗 (Alt+Space)").OnClick(func(ctx *application.Context) {
 		_, _ = host.Call("window.quickbar", nil)
+	})
+	menu.Add("显示 / 隐藏桌面动漫伴侣").OnClick(func(ctx *application.Context) {
+		_, _ = host.Call("window.pet", nil)
 	})
 	menu.Add("显示 / 隐藏主窗口").OnClick(func(ctx *application.Context) {
 		if win.IsVisible() {

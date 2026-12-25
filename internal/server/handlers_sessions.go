@@ -342,6 +342,7 @@ func (s *Server) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"messages":       buildViewMessages(msgs),
+		"entries":        BuildChatEntries(msgs),
 		"context_tokens": s.agent.EstimateContextTokens(),
 	})
 }
@@ -360,14 +361,17 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var msgs []viewMsg
+	var entries []ChatEntryVM
 	if id := s.agent.CurrentSessionID(); id != "" {
 		if raw, gErr := s.agent.GetSessionMessages(id); gErr == nil {
 			msgs = buildViewMessages(raw)
+			entries = BuildChatEntries(raw)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"content":        rolledText,
 		"messages":       msgs,
+		"entries":        entries,
 		"context_tokens": s.agent.EstimateContextTokens(),
 	})
 }
@@ -388,6 +392,7 @@ func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, "创建会话失败", err)
 		return
 	}
+	s.touchSessionTab(s.agent.CurrentSessionID())
 	writeJSON(w, http.StatusOK, map[string]interface{}{"id": s.agent.CurrentSessionID(), "title": title})
 }
 
@@ -403,6 +408,7 @@ func (s *Server) handleSwitchSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
 	}
+	s.touchSessionTab(s.agent.CurrentSessionID())
 	writeJSON(w, http.StatusOK, map[string]interface{}{"id": s.agent.CurrentSessionID()})
 }
 

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import type { ClipboardEntry } from '@/lib/types';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
 
@@ -27,10 +28,15 @@ export function QuickBar() {
     caps,
   } = useFlintway();
   const [input, setInput] = useState('');
+  const [clipHistory, setClipHistory] = useState<ClipboardEntry[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
+    void api
+      .getClipboardState()
+      .then((res) => setClipHistory((res.history || []).slice(0, 3)))
+      .catch(() => {});
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -147,6 +153,26 @@ export function QuickBar() {
           </button>
         </div>
       </form>
+
+      {clipHistory.length > 0 && !input && (
+        <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto px-1">
+          <span className="shrink-0 text-[10px] text-[var(--text-muted)]">最近剪贴板:</span>
+          {clipHistory.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => {
+                setInput(c.actions?.[0]?.prompt || c.text);
+                inputRef.current?.focus();
+              }}
+              className="max-w-[180px] shrink-0 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              {c.actions?.[0] ? `${c.actions[0].label}: ` : ''}
+              {c.preview}
+            </button>
+          ))}
+        </div>
+      )}
 
       {attachments.length > 0 && (
         <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto px-1">

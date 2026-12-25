@@ -484,9 +484,10 @@ type RawNativeEvent struct {
 	Payload []byte
 }
 
-// EmitNativeEvent 向所有已订阅 /api/native/events 的前端客户端广播事件（非阻塞）。
+// EmitNativeEvent 向所有已订阅前端客户端广播事件（同时支持 SSE 订阅与 Wails 事件）。
 func (s *Server) EmitNativeEvent(ev NativeEvent) {
 	s.emitNativeRaw(RawNativeEvent{Type: ev.Type, Payload: marshalNative(ev.Data)})
+	s.emitWailsEvent("native:"+ev.Type, ev.Data)
 }
 
 func marshalNative(v any) []byte {
@@ -497,9 +498,15 @@ func marshalNative(v any) []byte {
 	return b
 }
 
-// EmitNativeRaw 向 /api/native/events 的所有订阅者广播预序列化负载（非阻塞）。
+// EmitNativeRaw 向前端广播预序列化负载（同时支持 SSE 订阅与 Wails 事件）。
 func (s *Server) EmitNativeRaw(ev RawNativeEvent) {
 	s.emitNativeRaw(ev)
+	var decoded any
+	if len(ev.Payload) > 0 && json.Unmarshal(ev.Payload, &decoded) == nil {
+		s.emitWailsEvent("native:"+ev.Type, decoded)
+	} else {
+		s.emitWailsEvent("native:"+ev.Type, map[string]any{})
+	}
 }
 
 func (s *Server) emitNativeRaw(ev RawNativeEvent) {

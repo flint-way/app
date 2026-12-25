@@ -1,0 +1,546 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	coremcp "github.com/flint-way/core/mcp"
+)
+
+// MCPServerSpec 描述一个标准 MCP 服务配置（stdio 子进程或 Streamable HTTP）。
+type MCPServerSpec struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	PresetID  string            `json:"preset_id,omitempty"`
+	Transport string            `json:"transport"` // stdio | http
+	Command   string            `json:"command,omitempty"`
+	Args      []string          `json:"args,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Token     string            `json:"token,omitempty"`
+	AutoStart bool              `json:"auto_start"`
+	Enabled   bool              `json:"enabled"`
+}
+
+// MCPServerStatus 描述运行中的 MCP 服务状态。
+type MCPServerStatus struct {
+	MCPServerSpec
+	Status     string   `json:"status"` // stopped | starting | running | error
+	Error      string   `json:"error,omitempty"`
+	ToolsCount int      `json:"tools_count"`
+	Tools      []string `json:"tools,omitempty"`
+	ServerName string   `json:"server_name,omitempty"`
+}
+
+// MCPPresetSpec 描述一键安装的预置标准 MCP 能力目录项。
+type MCPPresetSpec struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Desc      string            `json:"desc"`
+	Icon      string            `json:"icon"`
+	Transport string            `json:"transport"`
+	Command   string            `json:"command"`
+	Args      []string          `json:"args"`
+	EnvKeys   []string          `json:"env_keys,omitempty"`
+	Guide     string            `json:"guide"`
+	Installed bool              `json:"installed"`
+	Running   bool              `json:"running"`
+	ServerID  string            `json:"server_id,omitempty"`
+	Defaults  map[string]string `json:"-"`
+}
+
+// RuntimeInfo 描述单个外部 MCP 运行时（node/npx/python/uvx）的探测结果。
+type RuntimeInfo struct {
+	Name      string `json:"name"`
+	Available bool   `json:"available"`
+	Path      string `json:"path,omitempty"`
+}
+
+// RuntimeCheckResult 汇总本机标准 MCP 运行时环境。
+type RuntimeCheckResult struct {
+	Node   RuntimeInfo `json:"node"`
+	Npx    RuntimeInfo `json:"npx"`
+	Python RuntimeInfo `json:"python"`
+	Uvx    RuntimeInfo `json:"uvx"`
+}
+
+type mcpRuntimeEntry struct {
+	client     coremcp.Client
+	status     string
+	errMsg     string
+	tools      []string
+	serverName string
+}
+
+var builtinMCPPresets = []MCPPresetSpec{
+	{
+		ID:        "web-search",
+		Name:      "联网搜索与网页抓取 (Fetch)",
+		Desc:      "标准 MCP 网页抓取与公开信息检索，适合事实核查与资料收集",
+		Icon:      "globe",
+		Transport: "stdio",
+		Command:   "uvx",
+		Args:      []string{"mcp-server-fetch"},
+		Guide:     "请帮我使用已挂载的网页抓取 MCP 工具检索并总结最新网页内容。",
+	},
+	{
+		ID:        "browser",
+		Name:      "浏览器自动化 (Playwright MCP)",
+		Desc:      "标准 Playwright MCP，支持自动打开网页、点击交互与提取页面内容",
+		Icon:      "compass",
+		Transport: "stdio",
+		Command:   "npx",
+		Args:      []string{"-y", "@playwright/mcp@latest"},
+		Guide:     "请使用 Playwright MCP 打开网页并帮我提取关键信息。",
+	},
+	{
+		ID:        "documents",
+		Name:      "个人文档与目录 (Filesystem MCP)",
+		Desc:      "标准 Filesystem MCP，安全授权访问个人文档/下载目录",
+		Icon:      "file-text",
+		Transport: "stdio",
+		Command:   "npx",
+		Args:      []string{"-y", "@modelcontextprotocol/server-filesystem", "."},
+		Guide:     "请使用 Filesystem MCP 帮我整理和总结指定目录中的文档。",
+	},
+	{
+		ID:        "notes",
+		Name:      "本地笔记库 (Notes / Markdown MCP)",
+		Desc:      "读写个人 Markdown / Obsidian 笔记库与知识卡片",
+		Icon:      "file-text",
+		Transport: "stdio",
+		Command:   "npx",
+		Args:      []string{"-y", "@modelcontextprotocol/server-filesystem", "."},
+		Guide:     "请帮我检索并整理我的本地 Markdown 笔记库。",
+	},
+	{
+		ID:        "mail-calendar",
+		Name:      "邮件与日程 (Email & Calendar MCP)",
+		Desc:      "通过标准 IMAP/SMTP MCP 草拟、摘要邮件并同步个人日程",
+		Icon:      "mail",
+		Transport: "stdio",
+		Command:   "uvx",
+		Args:      []string{"mcp-server-email"},
+		EnvKeys:   []string{"IMAP_HOST", "IMAP_USER", "IMAP_PASS"},
+		Guide:     "请帮我查看最近未读的重要邮件并整理成今日待办。",
+	},
+}
+
+func newMCPServerID() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return "mcp_" + hex.EncodeToString(b[:])
+}
+
+func (s *Server) resolveMCPConfigPath() string {
+	if s.mcpConfigPath != "" {
+		return s.mcpConfigPath
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "flintway", "mcp_servers.json")
+}
+
+func (s *Server) loadMCPLocked() {
+	if s.mcpLoaded {
+		return
+	}
+	s.mcpLoaded = true
+	if s.mcpSpecs == nil {
+		s.mcpSpecs = make(map[string]MCPServerSpec)
+	}
+	if s.mcpClients == nil {
+		s.mcpClients = make(map[string]*mcpRuntimeEntry)
+	}
+	raw, err := os.ReadFile(s.resolveMCPConfigPath())
+	if err != nil {
+		return
+	}
+	var doc struct {
+		Servers []MCPServerSpec `json:"servers"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return
+	}
+	for _, sp := range doc.Servers {
+		if sp.ID != "" {
+			if sp.Transport == "" {
+				sp.Transport = "stdio"
+			}
+			s.mcpSpecs[sp.ID] = sp
+		}
+	}
+}
+
+func (s *Server) saveMCPLocked() {
+	path := s.resolveMCPConfigPath()
+	if path == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return
+	}
+	list := make([]MCPServerSpec, 0, len(s.mcpSpecs))
+	for _, sp := range s.mcpSpecs {
+		list = append(list, sp)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	raw, err := json.MarshalIndent(map[string]any{"servers": list}, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, raw, 0o644)
+}
+
+func checkRuntimeBin(names ...string) RuntimeInfo {
+	for _, n := range names {
+		if p, err := exec.LookPath(n); err == nil {
+			return RuntimeInfo{Name: n, Available: true, Path: p}
+		}
+	}
+	return RuntimeInfo{Name: names[0], Available: false}
+}
+
+func checkMCPRuntimes() RuntimeCheckResult {
+	return RuntimeCheckResult{
+		Node:   checkRuntimeBin("node"),
+		Npx:    checkRuntimeBin("npx", "npx.cmd"),
+		Python: checkRuntimeBin("python", "python3"),
+		Uvx:    checkRuntimeBin("uvx"),
+	}
+}
+
+func (s *Server) emitMCPStatus(id, name, status, errMsg string, toolsCount int) {
+	s.emitWailsEvent("workbench:mcp_status", map[string]any{
+		"id":          id,
+		"name":        name,
+		"status":      status,
+		"error":       errMsg,
+		"tools_count": toolsCount,
+	})
+}
+
+func (s *Server) listMCPStatusLocked() ([]MCPServerStatus, []MCPPresetSpec) {
+	servers := make([]MCPServerStatus, 0, len(s.mcpSpecs))
+	presetToServer := make(map[string]MCPServerStatus)
+	for _, sp := range s.mcpSpecs {
+		st := MCPServerStatus{
+			MCPServerSpec: sp,
+			Status:        "stopped",
+		}
+		if rt, ok := s.mcpClients[sp.ID]; ok && rt != nil {
+			st.Status = rt.status
+			st.Error = rt.errMsg
+			st.ToolsCount = len(rt.tools)
+			st.Tools = append([]string(nil), rt.tools...)
+			st.ServerName = rt.serverName
+		}
+		servers = append(servers, st)
+		if sp.PresetID != "" {
+			presetToServer[sp.PresetID] = st
+		}
+	}
+	sort.Slice(servers, func(i, j int) bool { return servers[i].Name < servers[j].Name })
+
+	presets := make([]MCPPresetSpec, 0, len(builtinMCPPresets))
+	for _, p := range builtinMCPPresets {
+		if st, ok := presetToServer[p.ID]; ok {
+			p.Installed = true
+			p.Running = st.Status == "running"
+			p.ServerID = st.ID
+		}
+		presets = append(presets, p)
+	}
+	return servers, presets
+}
+
+func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus, error) {
+	s.mcpMu.Lock()
+	s.loadMCPLocked()
+	sp, ok := s.mcpSpecs[id]
+	if !ok {
+		s.mcpMu.Unlock()
+		return MCPServerStatus{}, fmt.Errorf("未找到 MCP 服务: %s", id)
+	}
+	if prev, exists := s.mcpClients[id]; exists && prev != nil && prev.client != nil {
+		_ = prev.client.Close()
+	}
+	s.mcpClients[id] = &mcpRuntimeEntry{status: "starting"}
+	s.mcpMu.Unlock()
+
+	s.emitMCPStatus(sp.ID, sp.Name, "starting", "", 0)
+
+	var cli coremcp.Client
+	var err error
+	if strings.EqualFold(sp.Transport, "http") {
+		cli, err = coremcp.NewHTTPClient(ctx, coremcp.HTTPConfig{
+			Endpoint:    sp.URL,
+			BearerToken: sp.Token,
+		})
+	} else {
+		envList := make([]string, 0, len(sp.Env))
+		for k, v := range sp.Env {
+			if strings.TrimSpace(k) != "" {
+				envList = append(envList, k+"="+v)
+			}
+		}
+		cli, err = coremcp.NewStdioClient(ctx, coremcp.StdioConfig{
+			Command:     sp.Command,
+			Args:        sp.Args,
+			Env:         envList,
+			InitTimeout: 30 * time.Second,
+		})
+	}
+
+	if err != nil {
+		s.mcpMu.Lock()
+		s.mcpClients[id] = &mcpRuntimeEntry{status: "error", errMsg: err.Error()}
+		sp.Enabled = false
+		s.mcpSpecs[id] = sp
+		s.saveMCPLocked()
+		servers, _ := s.listMCPStatusLocked()
+		s.mcpMu.Unlock()
+		s.emitMCPStatus(sp.ID, sp.Name, "error", err.Error(), 0)
+		for _, item := range servers {
+			if item.ID == id {
+				return item, err
+			}
+		}
+		return MCPServerStatus{MCPServerSpec: sp, Status: "error", Error: err.Error()}, err
+	}
+
+	specs := cli.Tools()
+	toolNames := make([]string, 0, len(specs))
+	for _, ts := range specs {
+		toolNames = append(toolNames, ts.Name)
+		if s.agent != nil {
+			_ = s.agent.Register(coremcp.NewToolWrapper(cli, ts))
+		}
+	}
+	info := cli.ServerInfo()
+
+	s.mcpMu.Lock()
+	s.mcpClients[id] = &mcpRuntimeEntry{
+		client:     cli,
+		status:     "running",
+		tools:      toolNames,
+		serverName: info.Name,
+	}
+	sp.Enabled = true
+	s.mcpSpecs[id] = sp
+	s.saveMCPLocked()
+	servers, _ := s.listMCPStatusLocked()
+	s.mcpMu.Unlock()
+
+	s.emitMCPStatus(sp.ID, sp.Name, "running", "", len(toolNames))
+	for _, item := range servers {
+		if item.ID == id {
+			return item, nil
+		}
+	}
+	return MCPServerStatus{MCPServerSpec: sp, Status: "running", ToolsCount: len(toolNames), Tools: toolNames, ServerName: info.Name}, nil
+}
+
+func (s *Server) stopMCPServer(id string) error {
+	s.mcpMu.Lock()
+	s.loadMCPLocked()
+	sp, ok := s.mcpSpecs[id]
+	if !ok {
+		s.mcpMu.Unlock()
+		return fmt.Errorf("未找到 MCP 服务: %s", id)
+	}
+	if rt, exists := s.mcpClients[id]; exists && rt != nil && rt.client != nil {
+		_ = rt.client.Close()
+	}
+	s.mcpClients[id] = &mcpRuntimeEntry{status: "stopped"}
+	sp.Enabled = false
+	s.mcpSpecs[id] = sp
+	s.saveMCPLocked()
+	s.mcpMu.Unlock()
+
+	s.emitMCPStatus(sp.ID, sp.Name, "stopped", "", 0)
+	return nil
+}
+
+func (s *Server) closeAllMCPServers() {
+	s.mcpMu.Lock()
+	clients := make([]coremcp.Client, 0, len(s.mcpClients))
+	for id, rt := range s.mcpClients {
+		if rt != nil && rt.client != nil {
+			clients = append(clients, rt.client)
+			rt.client = nil
+			rt.status = "stopped"
+			s.mcpClients[id] = rt
+		}
+	}
+	s.mcpMu.Unlock()
+	for _, c := range clients {
+		_ = c.Close()
+	}
+}
+
+func (s *Server) handleMCPRuntimes(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, checkMCPRuntimes())
+}
+
+func (s *Server) handleMCPServersList(w http.ResponseWriter, r *http.Request) {
+	s.mcpMu.Lock()
+	s.loadMCPLocked()
+	servers, presets := s.listMCPStatusLocked()
+	s.mcpMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runtimes": checkMCPRuntimes(),
+		"servers":  servers,
+		"presets":  presets,
+	})
+}
+
+func (s *Server) handleMCPServerUpsert(w http.ResponseWriter, r *http.Request) {
+	var sp MCPServerSpec
+	if err := readJSONBody(r, &sp); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	sp.Name = strings.TrimSpace(sp.Name)
+	if sp.Name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "服务名称不能为空"})
+		return
+	}
+	if sp.Transport == "" {
+		sp.Transport = "stdio"
+	}
+	if sp.Transport == "stdio" && strings.TrimSpace(sp.Command) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "stdio 命令不能为空"})
+		return
+	}
+	if sp.Transport == "http" && strings.TrimSpace(sp.URL) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "HTTP 端点 URL 不能为空"})
+		return
+	}
+	if strings.TrimSpace(sp.ID) == "" {
+		sp.ID = newMCPServerID()
+	}
+
+	s.mcpMu.Lock()
+	s.loadMCPLocked()
+	s.mcpSpecs[sp.ID] = sp
+	s.saveMCPLocked()
+	servers, _ := s.listMCPStatusLocked()
+	s.mcpMu.Unlock()
+
+	var out MCPServerStatus
+	for _, item := range servers {
+		if item.ID == sp.ID {
+			out = item
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "server": out})
+}
+
+func (s *Server) handleMCPServerDelete(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 id"})
+		return
+	}
+	s.mcpMu.Lock()
+	s.loadMCPLocked()
+	if rt, ok := s.mcpClients[id]; ok && rt != nil && rt.client != nil {
+		_ = rt.client.Close()
+	}
+	delete(s.mcpClients, id)
+	delete(s.mcpSpecs, id)
+	s.saveMCPLocked()
+	s.mcpMu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleMCPServerStart(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	st, err := s.startMCPServer(r.Context(), id)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "server": st})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "server": st})
+}
+
+func (s *Server) handleMCPServerStop(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if err := s.stopMCPServer(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleMCPPresetInstall(w http.ResponseWriter, r *http.Request) {
+	presetID := strings.TrimSpace(r.PathValue("id"))
+	var found *MCPPresetSpec
+	for i := range builtinMCPPresets {
+		if builtinMCPPresets[i].ID == presetID {
+			found = &builtinMCPPresets[i]
+			break
+		}
+	}
+	if found == nil {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未知 MCP 预设: " + presetID})
+		return
+	}
+
+	var req struct {
+		Env       map[string]string `json:"env,omitempty"`
+		AutoStart *bool             `json:"auto_start,omitempty"`
+	}
+	_ = readJSONBody(r, &req)
+
+	sp := MCPServerSpec{
+		ID:        "preset_" + found.ID,
+		Name:      found.Name,
+		PresetID:  found.ID,
+		Transport: found.Transport,
+		Command:   found.Command,
+		Args:      append([]string(nil), found.Args...),
+		Env:       req.Env,
+		AutoStart: true,
+	}
+	if (found.ID == "documents" || found.ID == "notes") && len(sp.Args) > 0 && sp.Args[len(sp.Args)-1] == "." {
+		if wd := s.currentWorkDir(); wd != "" {
+			sp.Args[len(sp.Args)-1] = wd
+		}
+	}
+
+	s.mcpMu.Lock()
+	s.loadMCPLocked()
+	s.mcpSpecs[sp.ID] = sp
+	s.saveMCPLocked()
+	s.mcpMu.Unlock()
+
+	startNow := true
+	if req.AutoStart != nil {
+		startNow = *req.AutoStart
+	}
+	if startNow {
+		st, err := s.startMCPServer(r.Context(), sp.ID)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "installed": true, "error": err.Error(), "server": st})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "installed": true, "server": st})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "installed": true, "server": MCPServerStatus{MCPServerSpec: sp, Status: "stopped"}})
+}

@@ -1,19 +1,43 @@
+import {
+  wailsCallAPI,
+  wailsCallNative,
+  wailsIsNative,
+  wailsStartChatStream,
+  wailsStopChatStream,
+  wailsUploadFiles,
+} from './wails';
 import type {
+  AppStateResponse,
+  ApprovalRecord,
+  ArchiveOperation,
+  ArchiveRule,
   Attachment,
   BackgroundTask,
   CacheStats,
+  ChatEntry,
   CheckpointItem,
+  ClipboardEntry,
   DiffFile,
   DryRunState,
   CommitOutcome,
   VerifyState,
   ExperienceItem,
+  ExtensionsResponse,
   FSNode,
+  MCPPresetSpec,
+  MCPServerStatus,
+  MCPServersResponse,
   MetaResponse,
   MetricsData,
   ModelHealthItem,
   ModelsResponse,
   PermissionMode,
+  PersonalBriefing,
+  PersonalMemory,
+  PersonalProfile,
+  PersonalTodo,
+  PetSkin,
+  PetState,
   ReplayDiff,
   ReplayOptions,
   ReplayResult,
@@ -21,6 +45,7 @@ import type {
   RAGStatus,
   ScheduleJob,
   SessionItem,
+  TaskHistoryItem,
   ToolDef,
   ViewMessage,
   WorkspaceBrowseData,
@@ -31,27 +56,196 @@ export async function apiJSON<T = Record<string, unknown>>(
   url: string,
   opts: RequestInit = {}
 ): Promise<T> {
-  const res = await fetch(url, opts);
-  const text = await res.text();
-  let data: unknown = null;
+  const method = (opts.method || 'GET').toUpperCase();
+  const bodyStr = typeof opts.body === 'string' ? opts.body : '';
+  const text = await wailsCallAPI(method, url, bodyStr);
+  if (!text) return {} as T;
   try {
-    data = text ? JSON.parse(text) : {};
+    return JSON.parse(text) as T;
   } catch {
-    data = { raw: text };
+    return { raw: text } as unknown as T;
   }
-  if (!res.ok) {
-    const obj = data as Record<string, unknown> | null;
-    const msg =
-      (obj && (typeof obj.error === 'string' ? obj.error : typeof obj.message === 'string' ? obj.message : '')) ||
-      text ||
-      `HTTP ${res.status}`;
-    throw new Error(msg);
-  }
-  return data as T;
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export const api = {
   getMeta: () => apiJSON<MetaResponse>('/api/meta'),
+  getAppState: () => apiJSON<AppStateResponse>('/api/app/state'),
+  patchAppState: (patch: Partial<AppStateResponse>) =>
+    apiJSON<AppStateResponse>('/api/app/state', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  addTaskHistory: (name: string) =>
+    apiJSON<{ ok: boolean; task_history: TaskHistoryItem[] }>('/api/app/task-history', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
+  getExtensions: () => apiJSON<ExtensionsResponse>('/api/extensions'),
+  toggleExtensionPreset: (id: string) =>
+    apiJSON<{ ok: boolean; id: string; enabled: boolean; enabled_presets: string[] }>(
+      `/api/extensions/presets/${encodeURIComponent(id)}/toggle`,
+      { method: 'POST' }
+    ),
+  toggleExtensionTool: (name: string) =>
+    apiJSON<{ ok: boolean; name: string; hidden: boolean; hidden_extensions: string[] }>(
+      `/api/extensions/tools/${encodeURIComponent(name)}/toggle`,
+      { method: 'POST' }
+    ),
+
+  // Standard MCP Manager
+  getMCPServers: () => apiJSON<MCPServersResponse>('/api/mcp/servers'),
+  installMCPPreset: (id: string, env?: Record<string, string>) =>
+    apiJSON<{ ok: boolean; installed: boolean; error?: string; server: MCPServerStatus }>(
+      `/api/mcp/presets/${encodeURIComponent(id)}/install`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ env: env || {}, auto_start: true }),
+      }
+    ),
+  upsertMCPServer: (spec: {
+    id?: string;
+    name: string;
+    transport: string;
+    command?: string;
+    args?: string[];
+    url?: string;
+    token?: string;
+    auto_start?: boolean;
+  }) =>
+    apiJSON<{ ok: boolean; server: MCPServerStatus }>('/api/mcp/servers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(spec),
+    }),
+  deleteMCPServer: (id: string) =>
+    apiJSON<{ ok: boolean; id: string }>(`/api/mcp/servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  startMCPServer: (id: string) =>
+    apiJSON<{ ok: boolean; server: MCPServerStatus }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}/start`,
+      { method: 'POST' }
+    ),
+  stopMCPServer: (id: string) =>
+    apiJSON<{ ok: boolean; id: string }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}/stop`,
+      { method: 'POST' }
+    ),
+
+  // Personal Profile, Memories & Todos
+  getPersonalProfile: () => apiJSON<PersonalProfile>('/api/personal/profile'),
+  updatePersonalProfile: (patch: PersonalProfile) =>
+    apiJSON<PersonalProfile>('/api/personal/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  listPersonalMemories: (q = '') =>
+    apiJSON<{ memories: PersonalMemory[] }>(
+      '/api/personal/memories' + (q ? `?q=${encodeURIComponent(q)}` : '')
+    ),
+  addPersonalMemory: (payload: { category: string; content: string; tags?: string[] }) =>
+    apiJSON<{ ok: boolean; memory: PersonalMemory }>('/api/personal/memories', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deletePersonalMemory: (id: string) =>
+    apiJSON<{ ok: boolean; id: string }>(
+      `/api/personal/memories/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  listPersonalTodos: () => apiJSON<{ todos: PersonalTodo[] }>('/api/personal/todos'),
+  createPersonalTodo: (payload: {
+    title: string;
+    notes?: string;
+    due_at?: string;
+    priority?: string;
+    recurrence?: string;
+  }) =>
+    apiJSON<{ ok: boolean; todo: PersonalTodo }>('/api/personal/todos', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  togglePersonalTodo: (id: string) =>
+    apiJSON<{ ok: boolean; todo: PersonalTodo }>(
+      `/api/personal/todos/${encodeURIComponent(id)}/toggle`,
+      { method: 'POST' }
+    ),
+  deletePersonalTodo: (id: string) =>
+    apiJSON<{ ok: boolean; id: string }>(
+      `/api/personal/todos/${encodeURIComponent(id)}`,
+      { method: 'DELETE' }
+    ),
+  getPersonalBriefing: () => apiJSON<PersonalBriefing>('/api/personal/briefing'),
+
+  // Clipboard Watcher & Auto Folder Archiver
+  getClipboardState: () => apiJSON<{ enabled: boolean; history: ClipboardEntry[] }>('/api/automation/clipboard'),
+  toggleClipboardWatcher: (enabled?: boolean) =>
+    apiJSON<{ ok: boolean; enabled: boolean }>('/api/automation/clipboard/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(enabled === undefined ? {} : { enabled }),
+    }),
+  listArchiveRules: () =>
+    apiJSON<{ rules: ArchiveRule[]; history: ArchiveOperation[] }>('/api/automation/archive/rules'),
+  upsertArchiveRule: (rule: {
+    id?: string;
+    name: string;
+    source_dir: string;
+    auto_watch: boolean;
+    enabled: boolean;
+  }) =>
+    apiJSON<{ ok: boolean; rule: ArchiveRule }>('/api/automation/archive/rules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rule),
+    }),
+  deleteArchiveRule: (id: string) =>
+    apiJSON<{ ok: boolean; id: string }>(`/api/automation/archive/rules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  runArchiveRule: (id: string, dry_run = false) =>
+    apiJSON<{ ok: boolean; operation: ArchiveOperation }>(
+      `/api/automation/archive/rules/${encodeURIComponent(id)}/run`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run }),
+      }
+    ),
+  undoArchiveOperation: (opId: string) =>
+    apiJSON<{ ok: boolean; restored: number }>(
+      `/api/automation/archive/undo/${encodeURIComponent(opId)}`,
+      { method: 'POST' }
+    ),
+
+  // Desktop Anime Companion (Pet)
+  getPetState: () => apiJSON<{ state: PetState; skins: PetSkin[] }>('/api/pet/state'),
+  updatePetConfig: (patch: { skin_id?: string; bubble_enabled?: boolean; x?: number; y?: number }) =>
+    apiJSON<{ ok: boolean; state: PetState }>('/api/pet/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  togglePet: () => apiJSON<{ ok: boolean; visible: boolean; state: PetState }>('/api/pet/toggle', { method: 'POST' }),
   getTools: () => apiJSON<{ tools: ToolDef[] }>('/api/tools'),
   getMetrics: () => apiJSON<MetricsData>('/api/metrics'),
   getRagStatus: () => apiJSON<RAGStatus>('/api/rag/status'),
@@ -151,7 +345,9 @@ export const api = {
   // Sessions
   listSessions: () => apiJSON<{ sessions: SessionItem[]; current: string }>('/api/sessions'),
   getSessionMessages: (id: string) =>
-    apiJSON<{ messages: ViewMessage[] }>(`/api/sessions/${encodeURIComponent(id)}/messages`),
+    apiJSON<{ messages: ViewMessage[]; entries?: ChatEntry[] }>(
+      `/api/sessions/${encodeURIComponent(id)}/messages`
+    ),
   createSession: (title: string) =>
     apiJSON<{ id: string; title: string }>('/api/sessions', {
       method: 'POST',
@@ -183,11 +379,14 @@ export const api = {
       body: JSON.stringify({ id }),
     }),
   rollbackSession: (turnIndex: number) =>
-    apiJSON<{ ok: boolean; messages?: ViewMessage[] }>('/api/sessions/rollback', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ turn_index: turnIndex }),
-    }),
+    apiJSON<{ ok: boolean; messages?: ViewMessage[]; entries?: ChatEntry[] }>(
+      '/api/sessions/rollback',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ turn_index: turnIndex }),
+      }
+    ),
 
   // Chat & HITL
   queueSteer: (message: string, attachments: Attachment[]) =>
@@ -204,7 +403,12 @@ export const api = {
     always_allow?: boolean;
     fast_allow?: boolean;
   }) =>
-    apiJSON<{ session_allowed?: string[]; fast_l1_granted?: boolean; fast_l1_applied?: boolean }>(
+    apiJSON<{
+      session_allowed?: string[];
+      fast_l1_granted?: boolean;
+      fast_l1_applied?: boolean;
+      approval_history?: ApprovalRecord[];
+    }>(
       '/api/confirm',
       {
         method: 'POST',
@@ -224,10 +428,19 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ plan_id, approved, feedback }),
     }),
+  startChatStream: (message: string, attachments: Attachment[]) =>
+    wailsStartChatStream(message, attachments),
+  stopChatStream: () => wailsStopChatStream(),
   uploadFiles: async (files: File[]): Promise<{ files: Attachment[] }> => {
-    const form = new FormData();
-    files.forEach((f) => form.append('files', f));
-    return apiJSON<{ files: Attachment[] }>('/api/upload', { method: 'POST', body: form });
+    const payload = await Promise.all(
+      files.map(async (f) => ({
+        name: f.name,
+        mime: f.type || '',
+        base64: await fileToBase64(f),
+      }))
+    );
+    const raw = await wailsUploadFiles(payload);
+    return JSON.parse(raw) as { files: Attachment[] };
   },
 
   // FS & Workspace
@@ -256,19 +469,17 @@ export const api = {
   // Native Bridge
   nativePing: async (): Promise<boolean> => {
     try {
-      const res = await fetch('/api/native/ping', { cache: 'no-store' });
-      const data = await res.json().catch(() => ({}));
-      return res.ok && data.native === true;
+      return await wailsIsNative();
     } catch {
       return false;
     }
   },
   nativeCall: (action: string, args?: Record<string, unknown>) =>
-    apiJSON<{ ok: boolean; error?: string; [key: string]: unknown }>('/api/native/call', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(args ? { action, args } : { action }),
-    }),
+    wailsCallNative(action, args) as Promise<{
+      ok: boolean;
+      error?: string;
+      [key: string]: unknown;
+    }>,
 
   // Checkpoints (Time Travel)
   listCheckpoints: () => apiJSON<{ checkpoints: CheckpointItem[] }>('/api/checkpoints'),
