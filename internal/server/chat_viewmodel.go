@@ -88,6 +88,24 @@ func ToolMeta(name string) (label, category string) {
 		return "更新任务进度", "plan"
 	case "ask_user":
 		return "向用户提问", "hitl"
+	case "pc_system_info":
+		return "电脑体检", "pc"
+	case "pc_app_control":
+		return "软件控制", "pc"
+	case "pc_system_control":
+		return "系统控制", "pc"
+	case "pc_screen_inspect":
+		return "屏幕感知", "pc"
+	case "pc_file_search":
+		return "全盘找文件", "pc"
+	case "pc_read_document":
+		return "读取文档", "pc"
+	case "pc_scene_macro":
+		return "场景模式", "pc"
+	case "manage_personal_memory":
+		return "个人记忆", "personal"
+	case "manage_todo":
+		return "待办提醒", "personal"
 	default:
 		return name, "tool"
 	}

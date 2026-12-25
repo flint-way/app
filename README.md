@@ -74,6 +74,7 @@ While `flint-way/web` is strictly sandboxed for browser exposure, **`flint-way/a
 | **Window & Backdrop** | Frameless translucent Wails v3 Mica window, pin-on-top, multi-window, `Alt+Space` **Quick-Ask Bar**, &amp; **Desktop Anime Companion** (`?mode=pet`) | Standard browser tab |
 | **Standard MCP Manager** | Go-managed `stdio` &amp; Streamable HTTP MCP lifecycle (`node`/`npx`/`python`/`uvx` detection, 1-click presets &amp; live tool mounting) | Manual session-only |
 | **Personal Hub & Automation** | Local-first Profile, Long-Term Memories, Todos + Cron reminders, **Clipboard Watcher**, &amp; **Undoable Auto Folder Archiver** | None |
+| **Pure-Go PC Butler Tools** | PC Health (`pc_system_info`), App &amp; System Control (`pc_app_control` / `pc_system_control` / `pc_scene_macro`), Screen Inspect, Hybrid Everything File Search, &amp; Pure-Go `.docx`/`.xlsx`/`.pptx`/`.pdf` Reader | None |
 | **File Drag & Drop** | Zero-copy native OS file/folder drop passing real filesystem paths (`WindowFilesDropped`) + incremental local RAG | Browser upload (20MB cap) |
 | **OS Notifications** | Native desktop toast alerts (`Flintway.Desktop`) when approvals, archives, or scheduled jobs finish | Browser toast only |
 

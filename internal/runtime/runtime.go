@@ -69,7 +69,7 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 		ag.WorkDir = opts.WorkDir
 	}
 	if os.Getenv("SYSTEM_PROMPT") == "" {
-		_ = ag.SetSystemPrompt(agent2.ComposeSystemPrompt(ag.WorkDir))
+		_ = ag.SetSystemPrompt(composeDesktopPrompt(ag.WorkDir))
 	}
 
 	toolsCfg := LoadToolsConfig(ag.WorkDir, os.Getenv("TOOLS_CONFIG"))
@@ -154,7 +154,7 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 		gitInspect.WorkDir = abs
 		sysInspect.WorkDir = abs
 		if os.Getenv("SYSTEM_PROMPT") == "" {
-			_ = ag.SetSystemPrompt(agent2.ComposeSystemPrompt(abs))
+			_ = ag.SetSystemPrompt(composeDesktopPrompt(abs))
 		}
 		ag.EnableExperiences("", abs)
 		ag.EnableSkills()
@@ -193,6 +193,13 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 		sysInspect,
 		&tools.Clipboard{},
 		&tools.OpenTarget{},
+		&tools.PCHealthTool{},
+		&tools.PCAppControlTool{},
+		&tools.PCSystemControlTool{},
+		&tools.PCScreenInspectTool{},
+		&tools.PCFileSearchTool{},
+		&tools.PCReadDocumentTool{},
+		&tools.PCSceneMacroTool{},
 	}
 	if runCmd.AllowShell {
 		standardTools = append(standardTools,
@@ -218,4 +225,17 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 	ag.EnableOTLPFromEnv()
 	ag.Hooks = agent2.NewHookEngine(ag.WorkDir, agent2.LoadHooksConfig(ag.WorkDir))
 	return ag, nil
+}
+
+func composeDesktopPrompt(workDir string) string {
+	return agent2.ComposeSystemPrompt(workDir) + `
+
+【个人电脑助理能力说明】
+你是用户的贴身个人电脑全能助理（而不仅是代码助手）。当用户询问电脑状态、找文件、看文档、开关软件或调节系统时，请优先使用专属工具：
+- pc_system_info：电脑体检（CPU/内存/磁盘）、高占用进程排查、大文件扫描。
+- pc_file_search：全盘极速找文件（优先 Everything，自动回退并发目录扫描）。
+- pc_read_document：原生读取 Word (.docx)、Excel (.xlsx)、PPT (.pptx)、PDF 与本地文本。
+- pc_app_control / pc_system_control / pc_scene_macro：开关或切换软件、音量/锁屏/关机/打开网页、执行「上班/专注/下班」场景模式。
+- pc_screen_inspect：查看当前前台窗口或截屏保存图片。
+- manage_personal_memory / manage_todo：记录用户长期偏好、创建待办与绑定 Cron 定时提醒。`
 }

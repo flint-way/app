@@ -74,6 +74,7 @@
 | **窗口质感与交互** | 无边框 Wails v3 Mica 窗口、置顶与多开、`Alt+Space` **Quick-Ask 悬浮条**、透明置顶 **桌面动漫伴侣**（`?mode=pet`） | 普通浏览器标签页 |
 | **标准 MCP 管理器** | Go 进程管理器直连 `stdio` / Streamable HTTP MCP（自动探测 `node`/`npx`/`python`/`uvx`，一键预设与工具热插拔） | 仅会话内交互 |
 | **个人中枢与自动管家** | 本地个人画像、长期记忆、待办联动 Cron 提醒、**剪贴板智能感知浮窗**、**可撤回目录自动归档** | 无 |
+| **纯 Go 电脑管家工具** | 电脑体检（`pc_system_info`）、软件与系统控制（`pc_app_control` / `pc_system_control` / `pc_scene_macro`）、屏幕感知、Everything 混合全盘搜文件、纯 Go 读取 `.docx`/`.xlsx`/`.pptx`/`.pdf` | 无 |
 | **文件与目录拖拽** | 零拷贝原生系统拖拽（`WindowFilesDropped`），直传真实本地路径 + 增量本地 RAG 知识投喂 | 浏览器上传（限 20MB） |
 | **原生系统通知** | 后台等待审批、自动归档或定时任务完成时弹出系统原生 Toast 通知（`Flintway.Desktop`） | 仅页面内提示 |
 

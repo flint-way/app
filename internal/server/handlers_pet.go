@@ -180,6 +180,16 @@ func PetStateForTool(name, brief string) (string, string) {
 	switch low {
 	case "read_file", "file_info", "list_dir", "find_files", "grep_search", "search_knowledge":
 		return "reading", "正在翻看 " + target + "…"
+	case "pc_system_info":
+		return "reading", "正在帮电脑做体检…"
+	case "pc_file_search":
+		return "reading", "正在全盘找文件…"
+	case "pc_read_document":
+		return "reading", "正在翻看文档 " + target + "…"
+	case "pc_screen_inspect":
+		return "reading", "正在查看屏幕状态…"
+	case "pc_app_control", "pc_system_control", "pc_scene_macro":
+		return "working", "正在帮你操控电脑…"
 	}
 	if strings.Contains(low, "fetch") || strings.Contains(low, "search") || strings.Contains(low, "read") {
 		return "reading", "正在查阅 " + target + "…"
