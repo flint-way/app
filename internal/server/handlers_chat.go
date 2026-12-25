@@ -1,0 +1,317 @@
+package server
+
+import (
+	agent2 "github.com/flint-way/core/agent"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+func (s *Server) handleConfirm(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ConfirmID   string `json:"confirm_id"`
+		Approved    bool   `json:"approved"`
+		Reason      string `json:"reason"`
+		AlwaysAllow bool   `json:"always_allow"`
+		FastAllow   bool   `json:"fast_allow"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	s.confirmMu.Lock()
+	entry, ok := s.confirms[req.ConfirmID]
+	if ok {
+		delete(s.confirms, req.ConfirmID)
+	}
+	s.confirmMu.Unlock()
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "审批请求已过期或不存在"})
+		return
+	}
+	// L2_CRITICAL 极高危操作不受“本会话始终允许”和 fast 放行影响，必须逐次审批。
+	if req.Approved && req.AlwaysAllow && entry.toolName != "" && entry.tier != agent2.RiskL2Critical {
+		s.agent.AllowToolForSession(entry.toolName)
+	}
+	// fast_allow：批准非 L2 操作时一键放行本会话全部 L1_ELEVATED（ScopeFastL1）。
+	fastApplied := false
+	if req.Approved && req.FastAllow && entry.tier != agent2.RiskL2Critical {
+		fastApplied = s.grantFastL1()
+	}
+	entry.ch <- confirmDecision{Approved: req.Approved, Reason: req.Reason, AlwaysAllow: req.AlwaysAllow}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":              true,
+		"session_allowed": s.agent.GetSessionAllowed(),
+		"fast_l1_granted": s.fastL1Granted(),
+		"fast_l1_applied": fastApplied,
+	})
+}
+
+func (s *Server) handleChatQueue(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Message     string              `json:"message"`
+		Attachments []agent2.Attachment `json:"attachments,omitempty"`
+		Mode        string              `json:"mode,omitempty"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(req.Message) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "消息不能为空"})
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	var item agent2.QueuedInput
+	var steered bool
+	switch mode {
+	case "", string(agent2.InputModeSteer):
+		item, steered = s.agent.Steer(req.Message, req.Attachments)
+	case string(agent2.InputModeInject), string(agent2.InputModeFollowUp):
+		item, _ = s.agent.Enqueue(agent2.EnqueueRequest{
+			Message:     req.Message,
+			Attachments: req.Attachments,
+			Mode:        agent2.InputMode(mode),
+		})
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "不支持的队列模式"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"queued":  s.agent.QueuedCount(),
+		"id":      item.ID,
+		"mode":    item.Mode,
+		"steered": steered,
+	})
+}
+
+func (s *Server) handleChatQueueClear(w http.ResponseWriter, r *http.Request) {
+	s.agent.ClearQueuedInputs()
+	writeJSON(w, http.StatusOK, map[string]interface{}{"queued": 0})
+}
+
+func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Message     string              `json:"message"`
+		Attachments []agent2.Attachment `json:"attachments,omitempty"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	req.Message = strings.TrimSpace(req.Message)
+	if req.Message == "" {
+		http.Error(w, "消息不能为空", http.StatusBadRequest)
+		return
+	}
+	if s.agent.ApiKey == "" || s.agent.BaseUrl == "" || s.agent.Model == "" {
+		http.Error(w, "未配置 BASE_URL / API_KEY / MODEL 环境变量", http.StatusBadRequest)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+
+	var sseMu sync.Mutex
+	sendEvent := func(eventName string, payload interface{}) {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return
+		}
+		sseMu.Lock()
+		defer sseMu.Unlock()
+		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, b)
+		flusher.Flush()
+	}
+
+	streamID := s.bindActiveStream(r.Context(), sendEvent)
+	unsub := s.agent.Subscribe(func(ev agent2.Event) {
+		switch ev.Type {
+		case agent2.EventTool:
+			td, ok := ev.Data.(agent2.ToolEventData)
+			if !ok {
+				return
+			}
+			sendEvent("tool", map[string]interface{}{
+				"id":        td.Call.ID,
+				"name":      td.Call.Function.Name,
+				"arguments": td.Call.Function.Arguments,
+				"phase":     td.Phase,
+				"detail":    td.Detail,
+			})
+			if td.Phase == "done" {
+				switch td.Call.Function.Name {
+				case "write_file", "edit_file", "delete_file", "mkdir":
+					sendEvent("fs_changed", map[string]string{"tool": td.Call.Function.Name})
+				}
+			}
+		case agent2.EventReasoning:
+			if chunk, ok := ev.Data.(string); ok {
+				sendEvent("reasoning", map[string]string{"text": chunk})
+			}
+		case agent2.EventSteps:
+			sendEvent("steps", map[string]interface{}{"steps": ev.Data})
+		case agent2.EventInputInjected:
+			if in, ok := ev.Data.(agent2.QueuedInput); ok {
+				sendEvent("injected", map[string]interface{}{
+					"message":     in.Message,
+					"attachments": in.Attachments,
+				})
+			}
+		case agent2.EventFailover:
+			sendEvent("failover", ev.Data)
+		case agent2.EventRetry:
+			sendEvent("retry", ev.Data)
+		case agent2.EventTask:
+			sendEvent("task", ev.Data)
+		case agent2.EventPlan:
+			sendEvent("plan", ev.Data)
+		case agent2.EventAskUser:
+			sendEvent("ask_user", ev.Data)
+		case agent2.EventDryRun:
+			sendEvent("dryrun", ev.Data)
+		case agent2.EventCost:
+			sendEvent("cost", ev.Data)
+		case agent2.EventLesson:
+			sendEvent("lesson", ev.Data)
+		case agent2.EventSubAgent:
+			sendEvent("subagent", ev.Data)
+		case agent2.EventTodo:
+			sendEvent("todo", ev.Data)
+		case agent2.EventRunState:
+			sendEvent("run_state", ev.Data)
+		case agent2.EventQueue:
+			sendEvent("queue", ev.Data)
+		case agent2.EventTrace:
+			sendEvent("trace", ev.Data)
+		}
+	})
+	defer func() {
+		unsub()
+		s.unbindActiveStream(streamID)
+		s.agent.ClearQueuedInputs()
+	}()
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+
+	_, err := s.agent.RunStreamWithAttachments(ctx, req.Message, req.Attachments, func(chunk string) {
+		sendEvent("chunk", map[string]string{"text": chunk})
+	})
+	if err != nil {
+		slog.Error("对话流式执行失败", "err", err)
+		sendEvent("error", map[string]string{"error": sanitizeClientError(err)})
+	}
+	sendEvent("metrics", s.agent.GetMetrics())
+	sendEvent("context", map[string]int{
+		"tokens":     s.agent.EstimateContextTokens(),
+		"max_tokens": s.agent.MaxContextTokens,
+	})
+	sendEvent("done", map[string]bool{"ok": err == nil})
+}
+
+func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+	const maxSize = 20 << 20
+	r.Body = http.MaxBytesReader(w, r.Body, maxSize)
+	if err := r.ParseMultipartForm(maxSize); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "上传文件过大或解析失败: " + err.Error()})
+		return
+	}
+	files := r.MultipartForm.File["files"]
+	if len(files) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "没有文件"})
+		return
+	}
+	type uploadResponse struct {
+		URL  string `json:"url"`
+		Name string `json:"name"`
+		Mime string `json:"mime"`
+	}
+	var results []uploadResponse
+	for _, fh := range files {
+		f, err := fh.Open()
+		if err != nil {
+			writeInternalError(w, "打开上传文件失败", err)
+			return
+		}
+		data, err := io.ReadAll(f)
+		_ = f.Close()
+		if err != nil {
+			writeInternalError(w, "读取上传文件失败", err)
+			return
+		}
+		mimeType := mime.TypeByExtension(filepath.Ext(fh.Filename))
+		if mimeType == "" {
+			mimeType = http.DetectContentType(data)
+		}
+		b64 := base64.StdEncoding.EncodeToString(data)
+		results = append(results, uploadResponse{
+			URL:  "data:" + mimeType + ";base64," + b64,
+			Name: fh.Filename,
+			Mime: mimeType,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"files": results})
+}
+
+func (s *Server) handlePlanApprove(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PlanID   string `json:"plan_id"`
+		Approved bool   `json:"approved"`
+		Feedback string `json:"feedback"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	s.confirmMu.Lock()
+	ch, ok := s.planApprovals[req.PlanID]
+	if ok {
+		delete(s.planApprovals, req.PlanID)
+	}
+	s.confirmMu.Unlock()
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "规划审批请求已过期或不存在"})
+		return
+	}
+	ch <- planDecision{Approved: req.Approved, Feedback: req.Feedback}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAskUserSubmit(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AskID   string            `json:"ask_id"`
+		Answers map[string]string `json:"answers"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	s.confirmMu.Lock()
+	ch, ok := s.askUsers[req.AskID]
+	if ok {
+		delete(s.askUsers, req.AskID)
+	}
+	s.confirmMu.Unlock()
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "提问请求已过期或不存在"})
+		return
+	}
+	ch <- agent2.AskUserResponse{Answers: req.Answers}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}

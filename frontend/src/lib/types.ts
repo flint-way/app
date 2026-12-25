@@ -1,0 +1,472 @@
+export type ThemeMode = 'dark' | 'light';
+export type PlatformMode = 'web' | 'desktop';
+export type PermissionMode = 'readonly' | 'ask' | 'fast' | 'auto';
+export type LeftView = 'sessions' | 'explorer' | 'changes';
+export type ActiveView =
+  | 'chat'
+  | 'tasks'
+  | 'knowledge'
+  | 'extensions'
+  | 'models'
+  | 'security'
+  | 'metrics'
+  | 'settings';
+export type WorkbenchTab =
+  | 'preview'
+  | 'artifact'
+  | 'timetravel'
+  | 'replay'
+  | 'tools'
+  | 'models'
+  | 'permissions'
+  | 'metrics'
+  | 'config'
+  | 'extensions'
+  | 'tasks'
+  | 'terminal'
+  | 'settings';
+
+export interface Attachment {
+  url: string;
+  name?: string;
+  mime?: string;
+  type?: string;
+}
+
+export interface SessionItem {
+  id: string;
+  title: string;
+  archived?: boolean;
+  updated_at?: string;
+  message_count?: number;
+}
+
+export interface ViewMessage {
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  content: string;
+  reasoning?: string;
+  attachments?: Attachment[];
+  tool_calls?: Array<{
+    id?: string;
+    function?: { name?: string; arguments?: string };
+  }>;
+}
+
+export interface ToolCallItem {
+  id: string;
+  name: string;
+  arguments: string;
+  phase: 'start' | 'done' | 'error' | 'confirm' | 'denied';
+  detail?: string;
+  brief?: string;
+  startedAt: number;
+  durationMs?: number;
+}
+
+export interface ToolGroup {
+  key: string;
+  name: string;
+  filePath?: string;
+  calls: ToolCallItem[];
+}
+
+export interface RetryNotice {
+  id: string;
+  message: string;
+}
+
+export interface AssistantTurnData {
+  id: string;
+  promptForRetry?: string;
+  reasoning: string;
+  content: string;
+  toolGroups: ToolGroup[];
+  retries: RetryNotice[];
+  status: 'streaming' | 'done' | 'error' | 'aborted';
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+export interface UserMessageData {
+  id: string;
+  content: string;
+  attachments: Attachment[];
+  turnIndex: number;
+}
+
+/** 预演事务事件（来自 /api/native/events 的 `dryrun` SSE），与聊天轮次无关、独立成条。 */
+export interface DryRunEventData {
+  phase: 'staged' | 'committing' | 'verify' | 'rollback' | 'committed' | string;
+  staged?: { id: string; tool: string; summary: string; tier?: string }[];
+  commit_count?: number;
+  verify?: VerifyResult;
+  rolled_back?: boolean;
+  rollback_details?: string[];
+  rollback_errors?: string[];
+}
+
+export interface DryRunNoticeData {
+  id: string;
+  event: DryRunEventData;
+  at: number;
+}
+
+/** 成本核算事件：每轮计费 / 软限 / 硬限 / 单次 Run 限（对应后端 EventCost） */
+export interface CostEventData {
+  phase: 'billed' | 'soft_limit' | 'hard_limit' | 'per_run' | string;
+  model?: string;
+  request_cost?: number;
+  session_cost: number;
+  run_cost: number;
+  soft_limit?: number;
+  hard_limit?: number;
+  per_run_limit?: number;
+  request_count?: number;
+  unmapped?: boolean;
+  timestamp?: string;
+}
+
+export type ChatEntry =
+  | { kind: 'user'; data: UserMessageData }
+  | { kind: 'assistant'; data: AssistantTurnData }
+  | { kind: 'dryrun'; data: DryRunNoticeData };
+
+export interface LiveStep {
+  title?: string;
+  text?: string;
+  status?: 'pending' | 'in_progress' | 'done' | 'skipped' | 'failed';
+}
+
+export interface ConfirmPayload {
+  confirm_id: string;
+  tool_call_id?: string;
+  name: string;
+  arguments: string;
+  tier?: string;
+  tier_label?: string;
+  reason?: string;
+  permission_mode?: PermissionMode;
+  fast_l1_granted?: boolean;
+}
+
+export interface AskQuestion {
+  question: string;
+  options?: string[];
+  multi_select?: boolean;
+}
+
+export interface AskUserPayload {
+  ask_id: string;
+  questions: AskQuestion[];
+}
+
+export interface PlanApprovalPayload {
+  plan_id: string;
+  phase: string;
+  plan: string;
+}
+
+export interface ModelEndpoint {
+  model: string;
+  base_url?: string;
+  custom?: boolean;
+  has_api_key?: boolean;
+}
+
+export interface RemoteModel {
+  id: string;
+  name?: string;
+  owned_by?: string;
+}
+
+export interface ModelGroup {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key?: string;
+  has_api_key?: boolean;
+  models: string[];
+}
+
+export interface ModelsResponse {
+  current: string;
+  models: string[];
+  endpoints?: ModelEndpoint[];
+  groups?: ModelGroup[];
+  persistent?: boolean;
+  added?: number;
+}
+
+export interface ToolDef {
+  name: string;
+  description: string;
+}
+
+export interface MetricsData {
+  total_requests: number;
+  failed_requests: number;
+  avg_latency_ms?: number;
+  total_tokens: number;
+  cached_prompt_tokens?: number;
+  cache_creation_tokens?: number;
+  cache_hit_rate?: number;
+  cost_usd?: number;
+  cost_by_model?: Record<string, number>;
+  tools?: Record<
+    string,
+    {
+      calls: number;
+      success: number;
+      avg_duration_ms: number;
+    }
+  >;
+}
+
+export interface RAGStatus {
+  enable: boolean;
+  dir: string;
+  chunks: number;
+}
+
+export interface MetaResponse {
+  mode: PlatformMode;
+  workdir: string;
+  model: string;
+  models: string[];
+  permission_mode: PermissionMode;
+  fast_l1_granted: boolean;
+  risky_tools: string[];
+  session_allowed: string[];
+  rag: RAGStatus;
+  metrics: MetricsData;
+  context_tokens: number;
+  max_context_tokens: number;
+}
+
+export interface FSNode {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size?: number;
+  children?: FSNode[];
+}
+
+export interface DiffFile {
+  path: string;
+  status: string;
+  diff?: string;
+}
+
+export interface WorkspaceProject {
+  name: string;
+  path: string;
+}
+
+export interface WorkspaceBrowseData {
+  ok: boolean;
+  path: string;
+  parent?: string;
+  roots?: Array<{ name: string; path: string }>;
+  dirs?: Array<{ name: string; path: string }>;
+  error?: string;
+}
+
+export interface PlatformCaps {
+  hostFS: boolean;
+  nativeWindow: boolean;
+  desktopShell: boolean;
+  nativeFiles: boolean;
+  appExtra: boolean;
+  allowShell: boolean;
+  unrestrictedFS: boolean;
+  hostBridge: boolean;
+}
+
+export interface UserSettings {
+  scale?: number;
+  reduceMotion?: boolean;
+  defaultPerm?: PermissionMode;
+}
+
+export interface TaskHistoryItem {
+  name: string;
+  at: string;
+}
+
+export interface ApprovalRecord {
+  tool: string;
+  approved: boolean;
+  always: boolean;
+  reason?: string;
+  at: string;
+}
+
+export interface PreviewState {
+  kind: 'empty' | 'file' | 'diff';
+  path: string;
+  content: string;
+  startLine?: number | null;
+  endLine?: number | null;
+}
+
+export interface CheckpointItem {
+  id: string;
+  label?: string;
+  turn?: number;
+  created_at?: string;
+  message_count?: number;
+  token_count?: number;
+}
+
+export interface StagedActionItem {
+  id?: string;
+  tool?: string;
+  name?: string;
+  arguments?: string;
+  reason?: string;
+  created_at?: string;
+}
+
+export interface DryRunState {
+  enabled: boolean;
+  staged: StagedActionItem[];
+}
+
+export interface VerifyResult {
+  configured: boolean;
+  command?: string;
+  ok: boolean;
+  exit_code?: number;
+  duration_ms: number;
+  output?: string;
+  timed_out?: boolean;
+  err?: string;
+}
+
+export interface CommitResultItem {
+  id: string;
+  tool: string;
+  summary: string;
+  output?: string;
+  error?: string;
+  rolled_back?: boolean;
+}
+
+export interface CommitOutcome {
+  results: CommitResultItem[];
+  verify?: VerifyResult | null;
+  rolled_back: boolean;
+  rollback_details?: string[];
+  rollback_errors?: string[];
+}
+
+export interface VerifyConfig {
+  command: string;
+  args?: string;
+  cwd?: string;
+  timeout?: string;
+  on_fail?: 'rollback' | 'keep';
+}
+
+export interface VerifyState {
+  configured: boolean;
+  verifier: string;
+  config?: VerifyConfig;
+}
+
+export interface ReplayOptions {
+  model?: string;
+  system_prompt?: string;
+  tools?: string[];
+  max_steps?: number;
+  worktree?: boolean;
+  keep_worktree?: boolean;
+}
+
+export interface ReplayResult {
+  replay_id: string;
+  origin_run: string;
+  task?: string;
+  model: string;
+  system_prompt?: string;
+  tool_set?: string[];
+  steps: number;
+  tool_seq?: string[];
+  files_touched?: string[];
+  tokens: number;
+  cost_usd: number;
+  duration_ms: number;
+  stop_reason: string;
+  answer?: string;
+  worktree_path?: string;
+  worktree_branch?: string;
+  worktree_diff?: string;
+  created_at?: string;
+  error?: string;
+}
+
+export interface ReplayDiff {
+  a: string;
+  b: string;
+  tool_seq_only_a?: string[];
+  tool_seq_only_b?: string[];
+  diverge_step: number;
+  same_files: boolean;
+  files_only_a?: string[];
+  files_only_b?: string[];
+  cost_delta: number;
+  tokens_delta: number;
+  steps_delta: number;
+  same_stop_reason: boolean;
+  answer_similarity: number;
+}
+
+export interface ReplaySummary {
+  replay_id: string;
+  origin_run: string;
+  model: string;
+  steps: number;
+  tokens: number;
+  cost_usd: number;
+  stop_reason: string;
+  created_at?: string;
+}
+
+export interface ExperienceItem {
+  id: string;
+  scope?: string;
+  title?: string;
+  content?: string;
+  lesson?: string;
+  tags?: string[];
+  created_at?: string;
+}
+
+export interface BackgroundTask {
+  id: string;
+  command?: string;
+  status?: string;
+  pid?: number;
+  exit_code?: number;
+  started_at?: string;
+}
+
+export interface CacheStats {
+  entries?: number;
+  size?: number;
+  hits?: number;
+  misses?: number;
+  hit_rate?: number;
+  [key: string]: unknown;
+}
+
+export interface ModelHealthItem {
+  model: string;
+  healthy?: boolean;
+  status?: string;
+  cooldown_until?: string;
+  failures?: number;
+  last_error?: string;
+  [key: string]: unknown;
+}
