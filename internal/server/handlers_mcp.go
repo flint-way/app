@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -204,9 +205,76 @@ func (s *Server) saveMCPLocked() {
 	_ = os.WriteFile(path, raw, 0o644)
 }
 
+func resolveCommandPath(cmd string) (string, bool) {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return "", false
+	}
+	if p, err := exec.LookPath(cmd); err == nil {
+		return p, true
+	}
+	if runtime.GOOS == "windows" {
+		for _, ext := range []string{".exe", ".cmd", ".bat"} {
+			if !strings.HasSuffix(strings.ToLower(cmd), ext) {
+				if p, err := exec.LookPath(cmd + ext); err == nil {
+					return p, true
+				}
+			}
+		}
+		home, _ := os.UserHomeDir()
+		localApp := os.Getenv("LOCALAPPDATA")
+		appData := os.Getenv("APPDATA")
+		progFiles := os.Getenv("ProgramFiles")
+		var candidates []string
+		switch strings.ToLower(cmd) {
+		case "uvx", "uv":
+			exe := strings.ToLower(cmd) + ".exe"
+			if home != "" {
+				candidates = append(candidates,
+					filepath.Join(home, ".local", "bin", exe),
+					filepath.Join(home, ".cargo", "bin", exe),
+				)
+			}
+			if localApp != "" {
+				candidates = append(candidates, filepath.Join(localApp, "Programs", "uv", exe))
+			}
+		case "npx", "node":
+			bin := strings.ToLower(cmd)
+			if bin == "npx" {
+				bin = "npx.cmd"
+			} else {
+				bin = "node.exe"
+			}
+			if progFiles != "" {
+				candidates = append(candidates, filepath.Join(progFiles, "nodejs", bin))
+			}
+			if appData != "" {
+				candidates = append(candidates, filepath.Join(appData, "npm", bin))
+			}
+		}
+		for _, c := range candidates {
+			if info, err := os.Stat(c); err == nil && !info.IsDir() {
+				return c, true
+			}
+		}
+	}
+	return "", false
+}
+
+func missingCommandHint(cmd string) error {
+	switch strings.ToLower(strings.TrimSpace(cmd)) {
+	case "uvx", "uv":
+		return fmt.Errorf("未检测到本机命令 %q：请先安装 uv（PowerShell 执行：irm https://astral.sh/uv/install.ps1 | iex），安装后重启应用即可使用 Python MCP 服务", cmd)
+	case "npx", "node":
+		return fmt.Errorf("未检测到本机命令 %q：请先安装 Node.js（https://nodejs.org），安装后重启应用即可使用 Node MCP 服务", cmd)
+	default:
+		return fmt.Errorf("未检测到本机命令 %q，请确认已安装并加入系统 PATH", cmd)
+	}
+}
+
 func checkRuntimeBin(names ...string) RuntimeInfo {
 	for _, n := range names {
-		if p, err := exec.LookPath(n); err == nil {
+		if p, ok := resolveCommandPath(n); ok {
 			return RuntimeInfo{Name: n, Available: true, Path: p}
 		}
 	}
@@ -290,18 +358,23 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 			BearerToken: sp.Token,
 		})
 	} else {
-		envList := make([]string, 0, len(sp.Env))
-		for k, v := range sp.Env {
-			if strings.TrimSpace(k) != "" {
-				envList = append(envList, k+"="+v)
+		resolvedCmd, ok := resolveCommandPath(sp.Command)
+		if !ok {
+			err = missingCommandHint(sp.Command)
+		} else {
+			envList := make([]string, 0, len(sp.Env))
+			for k, v := range sp.Env {
+				if strings.TrimSpace(k) != "" {
+					envList = append(envList, k+"="+v)
+				}
 			}
+			cli, err = coremcp.NewStdioClient(ctx, coremcp.StdioConfig{
+				Command:     resolvedCmd,
+				Args:        sp.Args,
+				Env:         envList,
+				InitTimeout: 30 * time.Second,
+			})
 		}
-		cli, err = coremcp.NewStdioClient(ctx, coremcp.StdioConfig{
-			Command:     sp.Command,
-			Args:        sp.Args,
-			Env:         envList,
-			InitTimeout: 30 * time.Second,
-		})
 	}
 
 	if err != nil {
