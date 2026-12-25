@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   Activity,
   Blocks,
   BookOpen,
+  Clock,
   Command,
   Cpu,
   ListChecks,
@@ -18,20 +19,31 @@ const NAV_ITEMS: Array<{
   id: ActiveView;
   label: string;
   icon: React.ReactNode;
+  proOnly?: boolean;
 }> = [
   { id: 'chat', label: '对话工作区', icon: <MessageSquare className="h-4 w-4" /> },
-  { id: 'tasks', label: '任务与后台进程', icon: <ListChecks className="h-4 w-4" /> },
+  { id: 'schedules', label: '定时任务与自动化', icon: <Clock className="h-4 w-4" /> },
   { id: 'knowledge', label: '知识库、经验与提示词', icon: <BookOpen className="h-4 w-4" /> },
   { id: 'extensions', label: '工具、MCP 与技能扩展', icon: <Blocks className="h-4 w-4" /> },
   { id: 'models', label: '模型与路由中心', icon: <Cpu className="h-4 w-4" /> },
-  { id: 'security', label: '安全、权限与预演', icon: <Shield className="h-4 w-4" /> },
-  { id: 'metrics', label: '指标、缓存与观测', icon: <Activity className="h-4 w-4" /> },
+  { id: 'tasks', label: '任务与后台进程', icon: <ListChecks className="h-4 w-4" />, proOnly: true },
+  { id: 'security', label: '安全、权限与预演', icon: <Shield className="h-4 w-4" />, proOnly: true },
+  { id: 'metrics', label: '指标、缓存与观测', icon: <Activity className="h-4 w-4" />, proOnly: true },
   { id: 'settings', label: '系统设置与端能力', icon: <Settings className="h-4 w-4" /> },
 ];
 
 export function ActivityRail() {
-  const { activeView, setActiveView, setCmdPaletteOpen } = useUIStore();
+  const { activeView, setActiveView, setCmdPaletteOpen, proMode } = useUIStore();
   const { platformMode } = useWorkbenchStore();
+
+  const visibleItems = NAV_ITEMS.filter((item) => !item.proOnly || proMode);
+
+  useEffect(() => {
+    const cur = NAV_ITEMS.find((i) => i.id === activeView);
+    if (cur?.proOnly && !proMode) {
+      setActiveView('chat');
+    }
+  }, [activeView, proMode, setActiveView]);
 
   return (
     <nav
@@ -39,7 +51,7 @@ export function ActivityRail() {
       className="flex w-12 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 select-none"
     >
       <div className="flex flex-col items-center gap-1.5">
-        {NAV_ITEMS.map((item) => {
+        {visibleItems.map((item) => {
           const active = activeView === item.id;
           return (
             <button

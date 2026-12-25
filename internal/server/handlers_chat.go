@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 func (s *Server) handleConfirm(w http.ResponseWriter, r *http.Request) {
@@ -74,8 +75,16 @@ func (s *Server) handleChatQueue(w http.ResponseWriter, r *http.Request) {
 	var item agent2.QueuedInput
 	var steered bool
 	switch mode {
-	case "", string(agent2.InputModeSteer):
+	case "":
+		item, steered = s.agent.SubmitInput(agent2.EnqueueRequest{
+			Message:     req.Message,
+			Attachments: req.Attachments,
+			Mode:        agent2.InputModeSteer,
+		})
+	case string(agent2.InputModeSteer):
 		item, steered = s.agent.Steer(req.Message, req.Attachments)
+	case string(agent2.InputModePreempt):
+		item, steered = s.agent.Preempt(req.Message, req.Attachments)
 	case string(agent2.InputModeInject), string(agent2.InputModeFollowUp):
 		item, _ = s.agent.Enqueue(agent2.EnqueueRequest{
 			Message:     req.Message,
@@ -91,6 +100,52 @@ func (s *Server) handleChatQueue(w http.ResponseWriter, r *http.Request) {
 		"id":      item.ID,
 		"mode":    item.Mode,
 		"steered": steered,
+	})
+}
+
+func (s *Server) handleMasterGet(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"master_mode": s.agent != nil && s.agent.IsMasterMode(),
+	})
+}
+
+func (s *Server) handleMasterSet(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	if s.agent != nil {
+		s.agent.SetMasterMode(req.Enabled)
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":          true,
+		"master_mode": s.agent != nil && s.agent.IsMasterMode(),
+	})
+}
+
+func (s *Server) handleChatPreempt(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Message     string              `json:"message"`
+		Attachments []agent2.Attachment `json:"attachments,omitempty"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(req.Message) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "消息不能为空"})
+		return
+	}
+	item, preempted := s.agent.Preempt(req.Message, req.Attachments)
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":        true,
+		"preempted": preempted,
+		"id":        item.ID,
+		"mode":      item.Mode,
+		"queued":    s.agent.QueuedCount(),
 	})
 }
 
@@ -197,6 +252,8 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 			sendEvent("run_state", ev.Data)
 		case agent2.EventQueue:
 			sendEvent("queue", ev.Data)
+		case agent2.EventPreempt:
+			sendEvent("preempt", ev.Data)
 		case agent2.EventTrace:
 			sendEvent("trace", ev.Data)
 		}
@@ -241,6 +298,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		URL  string `json:"url"`
 		Name string `json:"name"`
 		Mime string `json:"mime"`
+		Text string `json:"text,omitempty"`
 	}
 	var results []uploadResponse
 	for _, fh := range files {
@@ -260,10 +318,15 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			mimeType = http.DetectContentType(data)
 		}
 		b64 := base64.StdEncoding.EncodeToString(data)
+		var textContent string
+		if len(data) <= 256*1024 && !strings.HasPrefix(mimeType, "image/") && utf8.Valid(data) && !strings.ContainsRune(string(data), '\x00') {
+			textContent = string(data)
+		}
 		results = append(results, uploadResponse{
 			URL:  "data:" + mimeType + ";base64," + b64,
 			Name: fh.Filename,
 			Mime: mimeType,
+			Text: textContent,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"files": results})

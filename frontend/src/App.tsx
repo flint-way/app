@@ -8,6 +8,7 @@ import { ComposerDock } from '@/components/ComposerDock';
 import { MainViewHost } from '@/components/MainViewHost';
 import { RightWorkbench } from '@/components/RightWorkbench';
 import { Statusbar } from '@/components/Statusbar';
+import { QuickBar } from '@/components/QuickBar';
 import {
   CommandPalette,
   DeleteSessionModal,
@@ -51,9 +52,13 @@ function WorkspaceShell() {
 }
 
 export default function App() {
+  const isQuickBar =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('mode') === 'quickbar';
+
   return (
     <FlintwayProvider>
-      <WorkspaceShell />
+      {isQuickBar ? <QuickBar /> : <WorkspaceShell />}
     </FlintwayProvider>
   );
 }

@@ -67,6 +67,19 @@ export function SettingsPane() {
             onCheckedChange={(checked) => updateSettings({ reduceMotion: checked })}
           />
         </div>
+
+        <div className="flex items-center justify-between gap-4 text-xs">
+          <div>
+            <div className="text-[var(--text-secondary)]">专业工作台模式 (Pro Workbench)</div>
+            <div className="text-[10px] text-[var(--text-muted)]">
+              开启后显示终端、时间旅行预演、轨迹回放、风控审计与指标面板
+            </div>
+          </div>
+          <Switch
+            checked={Boolean(settings.proMode)}
+            onCheckedChange={(checked) => updateSettings({ proMode: checked })}
+          />
+        </div>
       </div>
 
       <div className="space-y-2.5">

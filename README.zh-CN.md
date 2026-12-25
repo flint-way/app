@@ -49,8 +49,9 @@
 | :--- | :--- | :--- |
 | **文件系统与 Shell** | 开放全机路径 + 系统 Shell + 后台任务 + 7 阶段 `hooks.json` | 严格锁死在 `WorkDir`，禁用 Shell |
 | **窗口质感与交互** | 无边框 Wails v3 半透明 Mica 窗口，支持窗口置顶与多开独立窗口 | 普通浏览器标签页 |
-| **系统托盘与全局热键** | 关窗最小化到托盘、托盘动态状态提示、`Alt+Space` 全局一键呼出/隐藏 | 无 |
-| **文件与目录拖拽** | 零拷贝原生系统拖拽（`WindowFilesDropped`），直传真实本地路径 | 浏览器上传（限 20MB） |
+| **系统托盘与全局热键** | 关窗最小化到托盘、托盘动态状态提示、`Alt+Space` **Quick-Ask 快速问答浮窗** 与原生一键截屏 | 无 |
+| **文件与目录拖拽** | 零拷贝原生系统拖拽（`WindowFilesDropped`），直传真实本地路径 + 增量本地 RAG 知识投喂 | 浏览器上传（限 20MB） |
+| **自动化与界面模式** | 本地 Cron 定时任务（`schedules.json`）+ 完成系统通知、无代码 MCP 预设中心、极简助手默认视图 + **Pro 工作台开关** | 仅会话内交互 |
 | **原生系统通知** | 后台等待审批或任务完成时弹出系统原生 Toast 通知（`Flintway.Desktop`） | 仅页面内提示 |
 
 ---
@@ -100,15 +101,17 @@ npm run build    # 构建内嵌产物至 ../internal/ui/assets（供 go run . / 
 
 ### 原生桥接能力（`/api/native/call`）
 
-- `window.minimize` / `window.maximize` / `window.close` / `window.pin` / `window.new` — 无边框窗口控制、置顶与多开窗口
+- `window.minimize` / `window.maximize` / `window.close` / `window.pin` / `window.new` / `window.quickbar` / `window.showMain` — 无边框窗口控制、Quick-Ask 悬浮条、置顶与多开窗口
+- `screen.capture` — 原生一键截屏并返回 PNG 数据直传多模态提问
 - `workspace.pick` — 调用系统原生目录选择弹窗
 - `tray.status` — 根据审批状态实时更新系统托盘悬浮提示
-- `notify.send` — 窗口失焦或后台运行时发送原生系统通知
+- `notify.send` — 窗口失焦或定时任务完成时发送原生系统通知
 - `clipboard.read` — 一键读取系统剪贴板到输入框
 
 ### 本地持久化路径
 
 - **窗口状态与上次工作区**：`%AppData%\flintway\config.json`（Windows）/ `os.UserConfigDir()/flintway/config.json`
+- **本地定时任务调度**：`%AppData%\flintway\schedules.json`（Windows）/ `os.UserConfigDir()/flintway/schedules.json`
 - **Agent 运行状态与配置**：`~/.flintway/`（会话记录、模型与价目配置、Skills、经验库、审计与轨迹日志）
 
 </details>

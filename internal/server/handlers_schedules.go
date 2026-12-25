@@ -1,0 +1,247 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/scheduler"
+)
+
+type hostBox struct {
+	h Host
+}
+
+func defaultSchedulesPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "flintway", "schedules.json")
+}
+
+func newScheduleID() string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return "sch_" + hex.EncodeToString(b[:])
+}
+
+func (s *Server) currentHost() Host {
+	if v := s.host.Load(); v != nil {
+		if box, ok := v.(hostBox); ok {
+			return box.h
+		}
+	}
+	return nil
+}
+
+func (s *Server) initScheduler() {
+	if s.schedPath == "" {
+		s.schedPath = defaultSchedulesPath()
+	}
+	runner := func(ctx context.Context, job scheduler.JobSpec) (string, error) {
+		if s.agent == nil {
+			return "", errors.New("agent not initialized")
+		}
+		runCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		out, err := s.agent.Run(runCtx, job.Prompt)
+		summary := strings.TrimSpace(out)
+		if len([]rune(summary)) > 160 {
+			summary = string([]rune(summary)[:160]) + "..."
+		}
+		if err != nil {
+			summary = err.Error()
+		}
+		s.EmitNativeEvent(NativeEvent{
+			Type: "schedule_result",
+			Data: map[string]any{
+				"job_id":   job.ID,
+				"job_name": job.Name,
+				"ok":       err == nil,
+				"summary":  summary,
+			},
+		})
+		if h := s.currentHost(); h != nil && h.Available() {
+			title := "Flintway 定时任务完成: " + job.Name
+			if err != nil {
+				title = "Flintway 定时任务失败: " + job.Name
+			}
+			_, _ = h.Call("notify.send", map[string]any{
+				"title": title,
+				"body":  summary,
+			})
+		}
+		return out, err
+	}
+
+	sched := scheduler.New(runner)
+	sched.SetOnEvent(func(ev scheduler.Event) {
+		s.EmitNativeRaw(RawNativeEvent{
+			Type:    string(agent2.EventSchedule),
+			Payload: marshalNative(ev),
+		})
+		if ev.Phase == "done" || ev.Phase == "error" {
+			s.saveSchedules()
+		}
+	})
+	if err := sched.Load(s.schedPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("加载定时任务配置失败", "path", s.schedPath, "err", err)
+	}
+	s.sched = sched
+	sched.Start(context.Background(), 5*time.Second)
+}
+
+func (s *Server) saveSchedules() {
+	if s.sched == nil || s.schedPath == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(s.schedPath), 0o755); err != nil {
+		slog.Warn("创建定时任务目录失败", "err", err)
+		return
+	}
+	if err := s.sched.Save(s.schedPath); err != nil {
+		slog.Warn("保存定时任务失败", "err", err)
+	}
+}
+
+func (s *Server) handleSchedulesList(w http.ResponseWriter, r *http.Request) {
+	if s.sched == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"schedules": []scheduler.JobSpec{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"schedules": s.sched.List()})
+}
+
+func (s *Server) handleScheduleUpsert(w http.ResponseWriter, r *http.Request) {
+	if s.sched == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "调度器尚未初始化"})
+		return
+	}
+	var req struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		Schedule string `json:"schedule"`
+		Spec     string `json:"spec"`
+		Prompt   string `json:"prompt"`
+		Enabled  *bool  `json:"enabled"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	expr := strings.TrimSpace(req.Schedule)
+	if expr == "" {
+		expr = strings.TrimSpace(req.Spec)
+	}
+	if expr == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "schedule 表达式不能为空"})
+		return
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "任务提示词 prompt 不能为空"})
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = expr
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		id = newScheduleID()
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	job := scheduler.JobSpec{
+		ID:       id,
+		Name:     name,
+		Schedule: expr,
+		Prompt:   prompt,
+		Enabled:  enabled,
+	}
+	if err := s.sched.Add(job); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.saveSchedules()
+	saved, _ := s.sched.Get(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "schedule": saved})
+}
+
+func (s *Server) handleScheduleDelete(w http.ResponseWriter, r *http.Request) {
+	if s.sched == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "调度器尚未初始化"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少任务 ID"})
+		return
+	}
+	if !s.sched.Remove(id) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到该定时任务"})
+		return
+	}
+	s.saveSchedules()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+func (s *Server) handleScheduleToggle(w http.ResponseWriter, r *http.Request) {
+	if s.sched == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "调度器尚未初始化"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	cur, ok := s.sched.Get(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到该定时任务"})
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if r.Body != nil {
+		_ = readJSONBody(r, &req)
+	}
+	next := !cur.Enabled
+	if req.Enabled != nil {
+		next = *req.Enabled
+	}
+	if err := s.sched.SetEnabled(id, next); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	s.saveSchedules()
+	updated, _ := s.sched.Get(id)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "schedule": updated})
+}
+
+func (s *Server) handleScheduleRun(w http.ResponseWriter, r *http.Request) {
+	if s.sched == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "调度器尚未初始化"})
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if _, ok := s.sched.Get(id); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("未找到任务: %s", id)})
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		_, _ = s.sched.RunNow(ctx, id)
+	}()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "started": true})
+}

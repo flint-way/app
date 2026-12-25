@@ -275,7 +275,7 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
   };
 
   return (
-    <div className="group flex items-start gap-2.5">
+    <div className={cn('group flex items-start gap-2.5', data.interrupted && 'opacity-60')}>
       <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--accent-hover)]">
         <Bot className="h-3.5 w-3.5" />
       </div>
@@ -339,7 +339,9 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
         )}
 
         {data.status === 'aborted' && (
-          <div className="text-[11px] text-[var(--text-muted)]">已停止生成</div>
+          <div className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+            <span>{data.interrupted ? '已被主人模式打断，已切换至新回答' : '已停止生成'}</span>
+          </div>
         )}
 
         {/* Actions */}

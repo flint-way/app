@@ -19,6 +19,7 @@ import type {
   ReplayResult,
   ReplaySummary,
   RAGStatus,
+  ScheduleJob,
   SessionItem,
   ToolDef,
   ViewMessage,
@@ -359,4 +360,68 @@ export const api = {
   getCacheStats: () => apiJSON<CacheStats>('/api/cache/stats'),
   clearCache: () => apiJSON<CacheStats>('/api/cache', { method: 'DELETE' }),
   getModelHealth: () => apiJSON<{ models: ModelHealthItem[] }>('/api/health/models'),
+
+  // Master Mode & Preempt
+  getMasterMode: () => apiJSON<{ master_mode: boolean }>('/api/master'),
+  setMasterMode: (enabled: boolean) =>
+    apiJSON<{ ok: boolean; master_mode: boolean }>('/api/master', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    }),
+  preemptChat: (message: string, attachments?: Attachment[]) =>
+    apiJSON<{ ok: boolean; preempted: boolean; id: string; mode: string; queued: number }>(
+      '/api/chat/preempt',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, attachments }),
+      }
+    ),
+
+  // Incremental RAG
+  addRagDocument: (payload: { source?: string; content?: string; path?: string }) =>
+    apiJSON<{ ok: boolean; source: string; chunks: number; rag: RAGStatus }>('/api/rag/document', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  removeRagDocument: (source: string) =>
+    apiJSON<{ ok: boolean; source: string; rag: RAGStatus }>(
+      `/api/rag/document?source=${encodeURIComponent(source)}`,
+      { method: 'DELETE' }
+    ),
+
+  // Local Schedules
+  listSchedules: () => apiJSON<{ schedules: ScheduleJob[] }>('/api/schedules'),
+  createSchedule: (payload: {
+    id?: string;
+    name: string;
+    schedule: string;
+    prompt: string;
+    enabled?: boolean;
+  }) =>
+    apiJSON<{ ok: boolean; schedule: ScheduleJob }>('/api/schedules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deleteSchedule: (id: string) =>
+    apiJSON<{ ok: boolean; id: string }>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  toggleSchedule: (id: string, enabled?: boolean) =>
+    apiJSON<{ ok: boolean; schedule: ScheduleJob }>(
+      `/api/schedules/${encodeURIComponent(id)}/toggle`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(enabled === undefined ? {} : { enabled }),
+      }
+    ),
+  runScheduleNow: (id: string) =>
+    apiJSON<{ ok: boolean; id: string; started: boolean }>(
+      `/api/schedules/${encodeURIComponent(id)}/run`,
+      { method: 'POST' }
+    ),
 };

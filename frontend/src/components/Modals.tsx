@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Command } from 'cmdk';
 import { ArrowUp, Folder, FolderOpen, Search, Upload } from 'lucide-react';
 import { toast } from 'sonner';
+import { createWindowFileDropListener } from '@flint-way/utils';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { api } from '@/lib/api';
 import { Button } from '@/components/ui/button';
@@ -491,40 +492,10 @@ export function DragDropOverlay() {
 
   useEffect(() => {
     if (caps.hostBridge) return; // 桌面端由 Wails EnableFileDrop 零拷贝接管
-    let depth = 0;
-    const hasFiles = (e: DragEvent) =>
-      Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
-
-    const onEnter = (e: DragEvent) => {
-      if (!hasFiles(e)) return;
-      depth += 1;
-      setActive(true);
-    };
-    const onLeave = () => {
-      depth = Math.max(0, depth - 1);
-      if (depth === 0) setActive(false);
-    };
-    const onOver = (e: DragEvent) => {
-      if (hasFiles(e)) e.preventDefault();
-    };
-    const onDrop = (e: DragEvent) => {
-      e.preventDefault();
-      depth = 0;
-      setActive(false);
-      const files = Array.from(e.dataTransfer?.files || []);
-      if (files.length) void uploadFiles(files);
-    };
-
-    window.addEventListener('dragenter', onEnter);
-    window.addEventListener('dragleave', onLeave);
-    window.addEventListener('dragover', onOver);
-    window.addEventListener('drop', onDrop);
-    return () => {
-      window.removeEventListener('dragenter', onEnter);
-      window.removeEventListener('dragleave', onLeave);
-      window.removeEventListener('dragover', onOver);
-      window.removeEventListener('drop', onDrop);
-    };
+    return createWindowFileDropListener({
+      onActiveChange: setActive,
+      onDropFiles: (files) => void uploadFiles(files),
+    });
   }, [uploadFiles, caps.hostBridge]);
 
   if (!active) return null;

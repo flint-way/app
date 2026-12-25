@@ -28,6 +28,8 @@ export interface UIContextValue {
 
   settings: UserSettings;
   updateSettings: (patch: Partial<UserSettings>) => void;
+  proMode: boolean;
+  toggleProMode: () => void;
   hiddenExtensions: string[];
   toggleExtensionHidden: (name: string) => void;
   taskHistory: TaskHistoryItem[];
@@ -100,9 +102,15 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const proMode = Boolean(settings.proMode);
+  const toggleProMode = useCallback(() => {
+    updateSettings({ proMode: !proMode });
+  }, [proMode, updateSettings]);
+
   const openWorkbenchTab = useCallback((tab: WorkbenchTab) => {
     const viewMap: Partial<Record<WorkbenchTab, ActiveView>> = {
       tasks: 'tasks',
+      schedules: 'schedules',
       config: 'knowledge',
       tools: 'extensions',
       extensions: 'extensions',
@@ -182,6 +190,8 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
       openWorkbenchTab,
       settings,
       updateSettings,
+      proMode,
+      toggleProMode,
       hiddenExtensions,
       toggleExtensionHidden,
       taskHistory,
@@ -209,6 +219,8 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
       openWorkbenchTab,
       settings,
       updateSettings,
+      proMode,
+      toggleProMode,
       hiddenExtensions,
       toggleExtensionHidden,
       taskHistory,

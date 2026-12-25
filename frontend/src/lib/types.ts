@@ -4,6 +4,7 @@ export type PermissionMode = 'readonly' | 'ask' | 'fast' | 'auto';
 export type LeftView = 'sessions' | 'explorer' | 'changes';
 export type ActiveView =
   | 'chat'
+  | 'schedules'
   | 'tasks'
   | 'knowledge'
   | 'extensions'
@@ -23,6 +24,7 @@ export type WorkbenchTab =
   | 'config'
   | 'extensions'
   | 'tasks'
+  | 'schedules'
   | 'terminal'
   | 'settings';
 
@@ -31,6 +33,7 @@ export interface Attachment {
   name?: string;
   mime?: string;
   type?: string;
+  text?: string;
 }
 
 export interface SessionItem {
@@ -83,6 +86,7 @@ export interface AssistantTurnData {
   toolGroups: ToolGroup[];
   retries: RetryNotice[];
   status: 'streaming' | 'done' | 'error' | 'aborted';
+  interrupted?: boolean;
   error?: string;
   startedAt: number;
   finishedAt?: number;
@@ -287,6 +291,19 @@ export interface UserSettings {
   scale?: number;
   reduceMotion?: boolean;
   defaultPerm?: PermissionMode;
+  proMode?: boolean;
+}
+
+export interface ScheduleJob {
+  id: string;
+  name: string;
+  schedule: string;
+  prompt: string;
+  enabled: boolean;
+  last_run_at?: string;
+  next_run_at?: string;
+  last_status?: string;
+  last_error?: string;
 }
 
 export interface TaskHistoryItem {

@@ -121,14 +121,9 @@ func main() {
 		})
 	})
 
-	// 全局快捷键 Alt+Space：随时呼出或隐藏桌面端主窗口
+	// 全局快捷键 Alt+Space：呼出或隐藏 Quick-Ask 快速问答浮窗
 	stopHotkey := startGlobalHotkey(func() {
-		if win.IsVisible() && win.IsFocused() {
-			win.Hide()
-			return
-		}
-		win.Show()
-		win.Focus()
+		_, _ = host.Call("window.quickbar", nil)
 	})
 	defer stopHotkey()
 
@@ -153,7 +148,10 @@ func main() {
 	tray.SetIcon(appIcon)
 	tray.SetTooltip("Flintway")
 	menu := app.NewMenu()
-	menu.Add("显示 / 隐藏主窗口 (Alt+Space)").OnClick(func(ctx *application.Context) {
+	menu.Add("快速问答浮窗 (Alt+Space)").OnClick(func(ctx *application.Context) {
+		_, _ = host.Call("window.quickbar", nil)
+	})
+	menu.Add("显示 / 隐藏主窗口").OnClick(func(ctx *application.Context) {
 		if win.IsVisible() {
 			win.Hide()
 		} else {

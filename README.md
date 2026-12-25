@@ -49,8 +49,9 @@ While `flint-way/web` is strictly sandboxed for browser exposure, **`flint-way/a
 | :--- | :--- | :--- |
 | **Filesystem & Shell** | Unrestricted host paths + system shell + background tasks + `hooks.json` | Confined to `WorkDir`, no shell |
 | **Window & Backdrop** | Frameless translucent Wails v3 window with Windows Mica backdrop, pin-on-top & multi-window | Standard browser tab |
-| **System Tray & Hotkey** | Minimize-to-tray on close, live tray tooltip (`Waiting Approval` / `Flintway`), `Alt+Space` global toggle | None |
-| **File Drag & Drop** | Zero-copy native OS file/folder drop passing real filesystem paths (`WindowFilesDropped`) | Browser upload (20MB cap) |
+| **System Tray & Hotkey** | Minimize-to-tray on close, live tray tooltip, `Alt+Space` **Quick-Ask Floating Bar** (`?mode=quickbar`) & native screenshot capture | None |
+| **File Drag & Drop** | Zero-copy native OS file/folder drop passing real filesystem paths (`WindowFilesDropped`) + incremental local RAG | Browser upload (20MB cap) |
+| **Automation & UI** | Local Cron scheduler (`schedules.json`) with OS toast alerts, No-Code MCP Hub presets, Minimalist Assistant + **Pro Workbench** toggle | Manual session-only |
 | **OS Notifications** | Native desktop toast alerts (`Flintway.Desktop`) when approvals or tasks finish in background | Browser toast only |
 
 ---
@@ -100,15 +101,17 @@ npm run build    # Rebuild embedded assets into ../internal/ui/assets before `go
 
 ### Native Bridge Actions (`/api/native/call`)
 
-- `window.minimize` / `window.maximize` / `window.close` / `window.pin` / `window.new` — Frameless window controls and multi-window spawning
+- `window.minimize` / `window.maximize` / `window.close` / `window.pin` / `window.new` / `window.quickbar` / `window.showMain` — Frameless window controls, Quick-Ask floating bar, and multi-window spawning
+- `screen.capture` — Native primary-screen capture returning PNG data URL for multimodal Q&A
 - `workspace.pick` — Native OS folder picker dialog
 - `tray.status` — Live system tray tooltip updates for pending approvals
-- `notify.send` — Native OS toast notifications when window is unfocused
+- `notify.send` — Native OS toast notifications when window is unfocused or scheduled jobs finish
 - `clipboard.read` — Read host clipboard directly into composer
 
 ### Local Persisted State
 
 - **Window & Last Workspace**: `%AppData%\flintway\config.json` (Windows) / `os.UserConfigDir()/flintway/config.json`
+- **Local Cron Schedules**: `%AppData%\flintway\schedules.json` (Windows) / `os.UserConfigDir()/flintway/schedules.json`
 - **Agent State & Config**: `~/.flintway/` (sessions, models, pricing, skills, experiences, audit & trace logs)
 
 </details>

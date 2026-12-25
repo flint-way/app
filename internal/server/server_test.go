@@ -21,14 +21,14 @@ import (
 	"time"
 
 	agent2 "github.com/flint-way/core/agent"
-	"github.com/flint-way/core/tool/builtin"
+	"github.com/flint-way/app/internal/tools"
 )
 
 func TestServerRoutesAndStaticAssets(t *testing.T) {
 	ag := agent2.NewAgent()
 	ag.Model = "test-model"
 	_ = ag.EnableMemorySupport(t.TempDir())
-	_ = ag.Register(&builtin.Time{})
+	_ = ag.Register(&tools.Time{})
 
 	srv := New(ag, "web")
 	h := srv.Handler()
@@ -851,8 +851,8 @@ func TestServerDryRunCommitReturnsOutcomeWithVerify(t *testing.T) {
 	_ = ag.EnableMemorySupport(t.TempDir())
 	_ = ag.SetPermissionMode(agent2.PermissionAuto)
 
-	sb := builtin.NewFileSandbox(dir)
-	_ = ag.Register(&builtin.WriteFile{FileSandbox: sb})
+	sb := tools.NewFileSandbox(dir)
+	_ = ag.Register(&tools.WriteFile{FileSandbox: sb})
 	ag.FileHistoryMark = sb.History.Mark
 	ag.FileHistoryUndoTo = sb.History.UndoTo
 
@@ -908,8 +908,8 @@ func TestServerDryRunEventsReachNativeSSE(t *testing.T) {
 	_ = ag.EnableMemorySupport(t.TempDir())
 	_ = ag.SetPermissionMode(agent2.PermissionAuto)
 
-	sb := builtin.NewFileSandbox(dir)
-	_ = ag.Register(&builtin.WriteFile{FileSandbox: sb})
+	sb := tools.NewFileSandbox(dir)
+	_ = ag.Register(&tools.WriteFile{FileSandbox: sb})
 	ag.FileHistoryMark = sb.History.Mark
 	ag.FileHistoryUndoTo = sb.History.UndoTo
 	ag.Verifier = agent2.NewStaticVerifier(false, "fake verify failed")
@@ -1095,7 +1095,7 @@ func TestReplayRoutesEndToEnd(t *testing.T) {
 	ag.WorkDir = t.TempDir()
 	ag.TraceDir = t.TempDir()
 	_ = ag.EnableMemorySupport(t.TempDir())
-	_ = ag.Register(&builtin.Time{})
+	_ = ag.Register(&tools.Time{})
 
 	// 产生一条真实轨迹（run-1），带 user_prompt 事件
 	if _, err := ag.Run(context.Background(), "做个回放测试"); err != nil {
@@ -1306,4 +1306,109 @@ func TestServerConcurrentWorkDirAndStreamRace(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestServerMasterModeAndPreempt(t *testing.T) {
+	ag := agent2.NewAgent()
+	ag.Model = "test-model"
+	srv := New(ag, "desktop")
+	defer srv.Close()
+	h := srv.Handler()
+
+	// GET /api/master default false
+	req := httptest.NewRequest(http.MethodGet, "/api/master", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"master_mode":false`) {
+		t.Fatalf("GET /api/master = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// POST /api/master true
+	req = httptest.NewRequest(http.MethodPost, "/api/master", strings.NewReader(`{"enabled":true}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"master_mode":true`) {
+		t.Fatalf("POST /api/master = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// POST /api/chat/preempt
+	req = httptest.NewRequest(http.MethodPost, "/api/chat/preempt", strings.NewReader(`{"message":"新指令"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mode":"preempt"`) {
+		t.Fatalf("POST /api/chat/preempt = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestServerSchedulesCRUD(t *testing.T) {
+	ag := agent2.NewAgent()
+	ag.Model = "test-model"
+	srv := New(ag, "desktop")
+	srv.schedPath = filepath.Join(t.TempDir(), "schedules.json")
+	defer srv.Close()
+	h := srv.Handler()
+
+	// Create schedule
+	req := httptest.NewRequest(http.MethodPost, "/api/schedules", strings.NewReader(`{"name":"早报","schedule":"0 9 * * *","prompt":"总结今日待办"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/schedules = %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		OK       bool `json:"ok"`
+		Schedule struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		} `json:"schedule"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || !created.OK || created.Schedule.ID == "" {
+		t.Fatalf("unexpected create response: %s", rec.Body.String())
+	}
+
+	// Toggle schedule
+	req = httptest.NewRequest(http.MethodPost, "/api/schedules/"+created.Schedule.ID+"/toggle", strings.NewReader(`{"enabled":false}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"enabled":false`) {
+		t.Fatalf("POST /api/schedules/toggle = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// List schedules
+	req = httptest.NewRequest(http.MethodGet, "/api/schedules", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), created.Schedule.ID) {
+		t.Fatalf("GET /api/schedules = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Delete schedule
+	req = httptest.NewRequest(http.MethodDelete, "/api/schedules/"+created.Schedule.ID, nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("DELETE /api/schedules = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestServerIncrementalRAG(t *testing.T) {
+	ag := agent2.NewAgent()
+	ag.Model = "test-model"
+	srv := New(ag, "desktop")
+	defer srv.Close()
+	h := srv.Handler()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/rag/document", strings.NewReader(`{"source":"note1","content":"Flintway supports local incremental RAG indexing without full rebuild."}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("POST /api/rag/document = %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/rag/document?source=note1", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("DELETE /api/rag/document = %d %s", rec.Code, rec.Body.String())
+	}
 }

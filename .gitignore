@@ -1,6 +1,8 @@
 .env
 frontend/node_modules/
-flintway-desktop.exe
-flintway-desktop
-flintway-app.exe
-flintway-app
+/flintway-desktop.exe
+/flintway-desktop
+/flintway-app.exe
+/flintway-app
+/app.exe
+/app

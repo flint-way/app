@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AppWindow,
   Copy,
+  Layers,
   Minus,
   Moon,
   PanelLeft,
@@ -16,7 +17,16 @@ import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
 
 export function Titlebar() {
-  const { theme, toggleTheme, leftCollapsed, setLeftCollapsed, rightOpen, setRightOpen } = useUIStore();
+  const {
+    theme,
+    toggleTheme,
+    leftCollapsed,
+    setLeftCollapsed,
+    rightOpen,
+    setRightOpen,
+    proMode,
+    toggleProMode,
+  } = useUIStore();
   const {
     platformMode,
     currentSessionTitle,
@@ -86,25 +96,42 @@ export function Titlebar() {
       </div>
 
       <div className="flex items-center gap-1.5">
-        <div
-          className="no-drag hidden sm:flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
-          title={`当前上下文窗口估算用量 (${pct}%)`}
+        {proMode && (
+          <div
+            className="no-drag hidden sm:flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
+            title={`当前上下文窗口估算用量 (${pct}%)`}
+          >
+            <span className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--bg-muted)]">
+              <span
+                className={cn(
+                  'block h-full rounded-full transition-all duration-300',
+                  pct > 85
+                    ? 'bg-[var(--danger)]'
+                    : pct > 65
+                    ? 'bg-[var(--warning)]'
+                    : 'bg-[var(--accent)]'
+                )}
+                style={{ width: `${pct}%` }}
+              />
+            </span>
+            <span className="font-mono text-[10px]">{ctxLabel}</span>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={toggleProMode}
+          title={proMode ? '切换为精简个人助手视图' : '开启专业工作台 (显示终端、预演、回放、指标)'}
+          className={cn(
+            'no-drag inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors cursor-pointer',
+            proMode
+              ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-hover)]'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          )}
         >
-          <span className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--bg-muted)]">
-            <span
-              className={cn(
-                'block h-full rounded-full transition-all duration-300',
-                pct > 85
-                  ? 'bg-[var(--danger)]'
-                  : pct > 65
-                  ? 'bg-[var(--warning)]'
-                  : 'bg-[var(--accent)]'
-              )}
-              style={{ width: `${pct}%` }}
-            />
-          </span>
-          <span className="font-mono text-[10px]">{ctxLabel}</span>
-        </div>
+          <Layers className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">{proMode ? 'Pro' : '助手'}</span>
+        </button>
 
         <button
           type="button"

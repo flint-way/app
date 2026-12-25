@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Blocks,
   BookOpen,
+  Clock,
   Cpu,
   Database,
   FlaskConical,
@@ -33,6 +34,7 @@ import { MetricsPane } from '@/components/workbench/MetricsPane';
 import { ConfigPane } from '@/components/workbench/ConfigPane';
 import { ExtensionsPane } from '@/components/workbench/ExtensionsPane';
 import { TasksPane } from '@/components/workbench/TasksPane';
+import { SchedulesPane } from '@/components/workbench/SchedulesPane';
 import { SettingsPane } from '@/components/workbench/SettingsPane';
 import { cn } from '@/lib/utils';
 
@@ -44,6 +46,11 @@ const VIEW_META: Record<
     title: '任务与后台进程中心',
     desc: '查看工具执行历史与后台长耗时进程状态，支持实时中止进程。',
     icon: <ListChecks className="h-4 w-4 text-[var(--accent)]" />,
+  },
+  schedules: {
+    title: '本地定时任务与自动化',
+    desc: '配置本地 Cron 周期任务与自动通知，按计划执行日常总结与巡检。',
+    icon: <Clock className="h-4 w-4 text-[var(--accent)]" />,
   },
   knowledge: {
     title: '知识库、跨会话经验与提示词',
@@ -477,6 +484,8 @@ export function MainViewHost() {
               </div>
             </>
           )}
+
+          {activeView === 'schedules' && <SchedulesPane />}
 
           {activeView === 'knowledge' && (
             <>

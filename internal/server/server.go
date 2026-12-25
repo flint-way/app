@@ -1,9 +1,10 @@
 package server
 
 import (
-	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/app/internal/tools"
 	"github.com/flint-way/app/internal/ui"
-	"github.com/flint-way/core/tool/builtin"
+	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/scheduler"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,7 +74,7 @@ type Server struct {
 	agent         *agent2.Agent
 	mode          string
 	workDir       string
-	sandbox       *builtin.FileSandbox
+	sandbox       *tools.FileSandbox
 	confirmMu     sync.Mutex
 	confirms      map[string]confirmEntry
 	confirmID     atomic.Uint64
@@ -108,6 +109,11 @@ type Server struct {
 	nativeSubs   map[uint64]chan RawNativeEvent
 	nativeSubSeq atomic.Uint64
 	nativeUnsub  func() // 常驻订阅：预演 / 成本 / 经验 / 子智能体 / todo / 运行态 → /api/native/events
+
+	// 本地定时任务调度器与宿主引用
+	sched     *scheduler.Scheduler
+	schedPath string
+	host      atomic.Value
 }
 
 // New 创建统一服务实例，mode 通常为 "web" 或 "desktop"。
@@ -123,7 +129,7 @@ func New(ag *agent2.Agent, mode string) *Server {
 		agent:         ag,
 		mode:          mode,
 		workDir:       wd,
-		sandbox:       builtin.NewFileSandbox(wd),
+		sandbox:       tools.NewFileSandbox(wd),
 		confirms:      make(map[string]confirmEntry),
 		planApprovals: make(map[string]chan planDecision),
 		askUsers:      make(map[string]chan agent2.AskUserResponse),
@@ -143,6 +149,8 @@ func New(ag *agent2.Agent, mode string) *Server {
 		agent2.EventTodo:     true,
 		agent2.EventRunState: true,
 		agent2.EventQueue:    true,
+		agent2.EventPreempt:  true,
+		agent2.EventSchedule: true,
 	}
 	if ag != nil && ag.Events != nil {
 		s.nativeUnsub = ag.Subscribe(func(ev agent2.Event) {
@@ -152,11 +160,15 @@ func New(ag *agent2.Agent, mode string) *Server {
 			s.EmitNativeRaw(RawNativeEvent{Type: string(ev.Type), Payload: marshalNative(ev.Data)})
 		})
 	}
+	s.initScheduler()
 	return s
 }
 
 // Close 释放服务持有的后台订阅（常驻事件转发到 /api/native/events）。
 func (s *Server) Close() {
+	if s.sched != nil {
+		s.sched.Stop()
+	}
 	if s.nativeUnsub != nil {
 		s.nativeUnsub()
 		s.nativeUnsub = nil
@@ -169,7 +181,7 @@ func (s *Server) currentWorkDir() string {
 	return s.workDir
 }
 
-func (s *Server) currentSandbox() *builtin.FileSandbox {
+func (s *Server) currentSandbox() *tools.FileSandbox {
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
 	return s.sandbox
@@ -178,7 +190,7 @@ func (s *Server) currentSandbox() *builtin.FileSandbox {
 func (s *Server) setWorkDir(abs string) {
 	s.wsMu.Lock()
 	s.workDir = abs
-	s.sandbox = builtin.NewFileSandbox(abs)
+	s.sandbox = tools.NewFileSandbox(abs)
 	s.wsMu.Unlock()
 }
 
@@ -357,7 +369,10 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("POST /api/chat/stream", s.handleChatStream)
 	mux.HandleFunc("POST /api/chat/queue", s.handleChatQueue)
+	mux.HandleFunc("POST /api/chat/preempt", s.handleChatPreempt)
 	mux.HandleFunc("DELETE /api/chat/queue", s.handleChatQueueClear)
+	mux.HandleFunc("GET /api/master", s.handleMasterGet)
+	mux.HandleFunc("POST /api/master", s.handleMasterSet)
 	mux.HandleFunc("POST /api/confirm", s.handleConfirm)
 	mux.HandleFunc("POST /api/upload", s.handleUpload)
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
@@ -387,6 +402,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/sessions", s.handleDeleteSession)
 	mux.HandleFunc("GET /api/rag/status", s.handleRAGStatus)
 	mux.HandleFunc("POST /api/rag/dir", s.handleRAGSetDir)
+	mux.HandleFunc("POST /api/rag/document", s.handleRAGAddDocument)
+	mux.HandleFunc("DELETE /api/rag/document", s.handleRAGDeleteDocument)
+	mux.HandleFunc("GET /api/schedules", s.handleSchedulesList)
+	mux.HandleFunc("POST /api/schedules", s.handleScheduleUpsert)
+	mux.HandleFunc("DELETE /api/schedules/{id}", s.handleScheduleDelete)
+	mux.HandleFunc("POST /api/schedules/{id}/toggle", s.handleScheduleToggle)
+	mux.HandleFunc("POST /api/schedules/{id}/run", s.handleScheduleRun)
 	mux.HandleFunc("GET /api/prompt", s.handlePromptGet)
 	mux.HandleFunc("POST /api/prompt", s.handlePromptSet)
 	mux.HandleFunc("GET /api/fs/tree", s.handleFSTree)

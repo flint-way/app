@@ -24,6 +24,9 @@ import type {
 export interface ChatContextValue {
   entries: ChatEntry[];
   busy: boolean;
+  masterMode: boolean;
+  toggleMasterMode: (next?: boolean) => Promise<void>;
+  captureScreenshot: () => Promise<void>;
   queuedCount: number;
   steered: boolean;
   liveSteps: LiveStep[];
@@ -73,6 +76,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
 
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [busy, setBusy] = useState(false);
+  const [masterMode, setMasterMode] = useState(false);
   const [queuedCount, setQueuedCount] = useState(0);
   const [steered, setSteered] = useState(false);
   const [lastDryRun, setLastDryRun] = useState<DryRunEventData | null>(null);
@@ -107,6 +111,43 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       loadMessages: loadSessionMessages,
     });
   }, [registerChatBridge, loadSessionMessages]);
+
+  useEffect(() => {
+    void api
+      .getMasterMode()
+      .then((res) => setMasterMode(Boolean(res.master_mode)))
+      .catch(() => {});
+  }, []);
+
+  const toggleMasterMode = useCallback(
+    async (next?: boolean) => {
+      const target = typeof next === 'boolean' ? next : !masterMode;
+      try {
+        const res = await api.setMasterMode(target);
+        setMasterMode(Boolean(res.master_mode));
+        toast.success(res.master_mode ? '已开启主人模式：随时输入可立即打断重答' : '已关闭主人模式');
+      } catch (e) {
+        toast.error('切换主人模式失败: ' + (e as Error).message);
+      }
+    },
+    [masterMode]
+  );
+
+  const captureScreenshot = useCallback(async () => {
+    const res = await callNative('screen.capture');
+    if (!res?.ok || typeof res.url !== 'string') {
+      toast.error('截屏失败: ' + String(res?.error || '原生桥接不可用'));
+      return;
+    }
+    const att: Attachment = {
+      url: res.url,
+      name: typeof res.name === 'string' ? res.name : 'screenshot.png',
+      mime: typeof res.mime === 'string' ? res.mime : 'image/png',
+      type: 'image',
+    };
+    setAttachments((prev) => [...prev, att].slice(0, 8));
+    toast.success('已截取屏幕并添加到附件');
+  }, [callNative]);
 
   const rollbackToTurn = useCallback(
     async (turnIndex: number) => {
@@ -187,11 +228,16 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
 
       if (busy) {
         try {
-          const res = await api.queueSteer(text, atts);
-          setQueuedCount(res.queued || 1);
-          setSteered(Boolean(res.steered));
+          if (masterMode) {
+            await api.preemptChat(text, atts);
+            toast.success('已打断当前回复，重新生成中');
+          } else {
+            const res = await api.queueSteer(text, atts);
+            setQueuedCount(res.queued || 1);
+            setSteered(Boolean(res.steered));
+          }
         } catch (e) {
-          toast.error('插队失败: ' + (e as Error).message);
+          toast.error((masterMode ? '打断失败: ' : '插队失败: ') + (e as Error).message);
         }
         return;
       }
@@ -351,6 +397,51 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
                   id: `u_inj_${Date.now()}`,
                   content: msg,
                   attachments: injAtts,
+                  turnIndex: turnIdx + 1,
+                },
+              },
+              {
+                kind: 'assistant',
+                data: {
+                  id: nextTurnId,
+                  promptForRetry: msg,
+                  reasoning: '',
+                  content: '',
+                  toolGroups: [],
+                  retries: [],
+                  status: 'streaming',
+                  startedAt: Date.now(),
+                },
+              },
+            ]);
+            break;
+          }
+          case 'preempt': {
+            const msg = typeof payload.new_message === 'string' ? payload.new_message : '';
+            if (!msg) break;
+            const finishedId = activeTurnId;
+            const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+            activeTurnId = nextTurnId;
+            setEntries((prev) => [
+              ...prev.map((item) =>
+                item.kind === 'assistant' && item.data.id === finishedId
+                  ? {
+                      kind: 'assistant' as const,
+                      data: {
+                        ...item.data,
+                        status: 'aborted' as const,
+                        interrupted: true,
+                        finishedAt: Date.now(),
+                      },
+                    }
+                  : item
+              ),
+              {
+                kind: 'user',
+                data: {
+                  id: `u_pre_${Date.now()}`,
+                  content: msg,
+                  attachments: [],
                   turnIndex: turnIdx + 1,
                 },
               },
@@ -682,6 +773,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     () => ({
       entries,
       busy,
+      masterMode,
+      toggleMasterMode,
+      captureScreenshot,
       queuedCount,
       steered,
       liveSteps,
@@ -705,6 +799,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     [
       entries,
       busy,
+      masterMode,
+      toggleMasterMode,
+      captureScreenshot,
       queuedCount,
       steered,
       liveSteps,

@@ -22,22 +22,24 @@ const TABS: Array<{
   icon: React.ReactNode;
   desktopOnly?: boolean;
   requiresTerminal?: boolean;
+  proOnly?: boolean;
 }> = [
-  { id: 'preview', label: '代码 / Diff', icon: <Code2 className="h-3.5 w-3.5" />, desktopOnly: true },
+  { id: 'preview', label: '代码 / Diff', icon: <Code2 className="h-3.5 w-3.5" />, desktopOnly: true, proOnly: true },
   { id: 'artifact', label: 'Artifact 画布', icon: <Sparkles className="h-3.5 w-3.5" /> },
-  { id: 'timetravel', label: '时间旅行 & 预演', icon: <History className="h-3.5 w-3.5" /> },
-  { id: 'replay', label: '轨迹回放', icon: <GitCompareArrows className="h-3.5 w-3.5" /> },
+  { id: 'timetravel', label: '时间旅行 & 预演', icon: <History className="h-3.5 w-3.5" />, proOnly: true },
+  { id: 'replay', label: '轨迹回放', icon: <GitCompareArrows className="h-3.5 w-3.5" />, proOnly: true },
   {
     id: 'terminal',
     label: '终端',
     icon: <TerminalIcon className="h-3.5 w-3.5" />,
     desktopOnly: true,
     requiresTerminal: true,
+    proOnly: true,
   },
 ];
 
 export function RightWorkbench() {
-  const { activeView, rightOpen, setRightOpen, workbenchTab, openWorkbenchTab } = useUIStore();
+  const { activeView, rightOpen, setRightOpen, workbenchTab, openWorkbenchTab, proMode } = useUIStore();
   const { caps, platformMode } = useWorkbenchStore();
   const [width, setWidth] = useState(440);
   const [dragging, setDragging] = useState(false);
@@ -61,7 +63,10 @@ export function RightWorkbench() {
 
   const isDesktop = platformMode === 'desktop';
   const visibleTabs = TABS.filter(
-    (tab) => (!tab.desktopOnly || isDesktop) && (!tab.requiresTerminal || caps.desktopShell)
+    (tab) =>
+      (!tab.proOnly || proMode) &&
+      (!tab.desktopOnly || isDesktop) &&
+      (!tab.requiresTerminal || caps.desktopShell)
   );
   const currentTab = visibleTabs.some((t) => t.id === workbenchTab)
     ? workbenchTab

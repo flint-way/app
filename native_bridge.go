@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/flint-way/app/internal/server"
@@ -23,6 +24,7 @@ type desktopHost struct {
 	mu       sync.RWMutex
 	app      *application.App
 	win      application.Window
+	quickWin application.Window
 	tray     *application.SystemTray
 	srv      *server.Server
 	url      string
@@ -140,6 +142,69 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 			},
 		})
 		return map[string]any{"ok": true}, nil
+	case "window.quickbar":
+		if h.url == "" {
+			return nil, fmt.Errorf("服务地址尚未就绪")
+		}
+		h.mu.Lock()
+		qw := h.quickWin
+		if qw == nil {
+			qw = app.Window.NewWithOptions(application.WebviewWindowOptions{
+				Title:            "Flintway Quick Ask",
+				Width:            680,
+				Height:           180,
+				MinWidth:         520,
+				MinHeight:        120,
+				Frameless:        true,
+				AlwaysOnTop:      true,
+				InitialPosition:  application.WindowCentered,
+				BackgroundType:   application.BackgroundTypeTranslucent,
+				BackgroundColour: application.NewRGBA(10, 10, 12, 240),
+				DevToolsEnabled:  true,
+				URL:              h.url + "?mode=quickbar",
+				Windows: application.WindowsWindow{
+					BackdropType: application.Mica,
+					Theme:        application.SystemDefault,
+				},
+			})
+			h.quickWin = qw
+			h.mu.Unlock()
+			qw.Show()
+			qw.Focus()
+			return map[string]any{"ok": true, "visible": true}, nil
+		}
+		h.mu.Unlock()
+		if qw.IsVisible() && qw.IsFocused() {
+			qw.Hide()
+			return map[string]any{"ok": true, "visible": false}, nil
+		}
+		qw.Show()
+		qw.Focus()
+		return map[string]any{"ok": true, "visible": true}, nil
+	case "window.showMain":
+		h.mu.RLock()
+		qw := h.quickWin
+		h.mu.RUnlock()
+		if qw != nil {
+			qw.Hide()
+		}
+		if win != nil {
+			win.Show()
+			win.Focus()
+		}
+		return map[string]any{"ok": true}, nil
+	case "screen.capture":
+		dataURL, err := captureScreenPNG()
+		if err != nil {
+			return nil, err
+		}
+		name := fmt.Sprintf("screenshot-%s.png", time.Now().Format("20060102-150405"))
+		return map[string]any{
+			"ok":   true,
+			"url":  dataURL,
+			"name": name,
+			"mime": "image/png",
+		}, nil
 	case "notify.send":
 		title := argString(args, "title")
 		body := argString(args, "body")

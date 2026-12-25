@@ -58,6 +58,7 @@ func (s *Server) WithHost(h Host) http.Handler {
 	if h == nil {
 		h = NoopHost{}
 	}
+	s.host.Store(hostBox{h: h})
 	// server.New 默认把工作区记为进程 cwd；若 bootstrap 选项已指定其他目录，先对齐。
 	s.syncWorkDirFromAgent()
 	s.initWorkspaceProjects()

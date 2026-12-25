@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  Camera,
   Check,
   ChevronUp,
   ClipboardPaste,
   Eye,
   FileText,
+  Flame,
   Paperclip,
   Shield,
   ShieldAlert,
@@ -14,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { extractClipboardFiles, isImageAttachment } from '@flint-way/utils';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -299,8 +302,12 @@ export function ComposerDock() {
   const {
     attachments,
     setAttachments,
+    uploadFiles,
     pickAttachments,
     busy,
+    masterMode,
+    toggleMasterMode,
+    captureScreenshot,
     queuedCount,
     steered,
     clearQueue,
@@ -495,22 +502,33 @@ export function ComposerDock() {
           {/* Attachment Strip */}
           {attachments.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1.5 px-1">
-              {attachments.map((att, idx) => (
-                <div
-                  key={idx}
-                  className="flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-secondary)]"
-                >
-                  <FileText className="h-3 w-3 text-[var(--accent)]" />
-                  <span className="max-w-[140px] truncate">{att.name || '附件'}</span>
-                  <button
-                    type="button"
-                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                    className="rounded hover:text-[var(--danger)] cursor-pointer"
+              {attachments.map((att, idx) => {
+                const isImg = isImageAttachment(att) && Boolean(att.url);
+                return (
+                  <div
+                    key={idx}
+                    className="flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-secondary)]"
                   >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
+                    {isImg ? (
+                      <img
+                        src={att.url}
+                        alt={att.name || 'image'}
+                        className="h-7 w-7 rounded object-cover border border-[var(--border-subtle)]"
+                      />
+                    ) : (
+                      <FileText className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+                    )}
+                    <span className="max-w-[140px] truncate">{att.name || '附件'}</span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                      className="rounded hover:text-[var(--danger)] cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -519,6 +537,18 @@ export function ComposerDock() {
             rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onPaste={(e) => {
+              const { files, rejected } = extractClipboardFiles(e.clipboardData, {
+                maxFileSizeBytes: 20 * 1024 * 1024,
+              });
+              if (files.length > 0) {
+                e.preventDefault();
+                void uploadFiles(files);
+              }
+              if (rejected.length > 0) {
+                toast.error(`有 ${rejected.length} 个粘贴文件超过 20MB 限制，已跳过`);
+              }
+            }}
             onKeyDown={(e) => {
               if (mentionState) {
                 if (e.key === 'ArrowDown') {
@@ -547,7 +577,11 @@ export function ComposerDock() {
                 handleSend();
               }
             }}
-            placeholder="输入指令…（@ 引用文件 · / 快捷命令 · 运行中可直接插队）"
+            placeholder={
+              busy && masterMode
+                ? '主人模式已开启：随时输入并回车，立即打断并重新回答…'
+                : '输入指令…（Ctrl+V 粘贴图片 · @ 引用文件 · / 快捷命令 · 运行中可直接插队）'
+            }
             className="w-full resize-none bg-transparent px-2 py-1 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
 
@@ -562,15 +596,40 @@ export function ComposerDock() {
                 <Paperclip className="h-3.5 w-3.5" />
               </button>
               {caps.hostBridge && (
-                <button
-                  type="button"
-                  onClick={() => void readClipboardToComposer()}
-                  title="读取系统剪贴板并导入提问"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  <ClipboardPaste className="h-3.5 w-3.5" />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void readClipboardToComposer()}
+                    title="读取系统剪贴板并导入提问"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <ClipboardPaste className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void captureScreenshot()}
+                    title="截取屏幕并添加到提问附件"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                  </button>
+                </>
               )}
+
+              <button
+                type="button"
+                onClick={() => void toggleMasterMode()}
+                title={masterMode ? '主人模式已开启：输入可立即打断当前回答' : '开启主人模式（随时打断重答）'}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
+                  masterMode
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-400'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                <Flame className="h-3 w-3" />
+                <span>主人模式</span>
+              </button>
 
               {/* Permission Picker */}
               <Popover open={permOpen} onOpenChange={setPermOpen}>
@@ -725,10 +784,16 @@ export function ComposerDock() {
                 type="button"
                 onClick={handleSend}
                 disabled={!input.trim()}
-                title={busy ? '发送插队引导' : '发送'}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[var(--accent)] text-[var(--accent-fg)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-40 cursor-pointer"
+                title={busy ? (masterMode ? '立即打断并重新回答' : '发送插队引导') : '发送'}
+                className={cn(
+                  'inline-flex h-7 items-center justify-center rounded-md transition-colors disabled:opacity-40 cursor-pointer',
+                  busy && masterMode
+                    ? 'gap-1 bg-amber-500 px-2.5 text-xs font-medium text-zinc-950 hover:bg-amber-400'
+                    : 'w-7 bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]'
+                )}
               >
                 <ArrowUp className="h-4 w-4" />
+                {busy && masterMode && <span>立即打断</span>}
               </button>
             </div>
           </div>

@@ -4,6 +4,7 @@ import (
 	agent2 "github.com/flint-way/core/agent"
 	"context"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"model_store":        s.modelStoreOn.Load(),
 		"staged_count":       len(s.agent.ListStaged()),
 		"cache_stats":        s.agent.ToolCacheStats(),
+		"master_mode":        s.agent.IsMasterMode(),
 	})
 }
 
@@ -134,6 +136,87 @@ func (s *Server) handleRAGSetDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, s.agent.RAGStatus())
+}
+
+func (s *Server) handleRAGAddDocument(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Source  string `json:"source"`
+		Content string `json:"content"`
+		Path    string `json:"path"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	source := strings.TrimSpace(req.Source)
+	content := req.Content
+	if p := strings.TrimSpace(req.Path); p != "" && strings.TrimSpace(content) == "" {
+		resolved, err := resolveUserPath(p)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+			return
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || info.IsDir() {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "目标文件不存在或为目录"})
+			return
+		}
+		if info.Size() > 2<<20 {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "单文件不能超过 2MB"})
+			return
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "读取文件失败: " + err.Error()})
+			return
+		}
+		content = string(data)
+		if source == "" {
+			source = resolved
+		}
+	}
+	if source == "" {
+		source = "note_" + time.Now().Format("20060102_150405")
+	}
+	if strings.TrimSpace(content) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "文档内容不能为空"})
+		return
+	}
+	chunks, err := s.agent.AddRAGDocument(r.Context(), source, content)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":     true,
+		"source": source,
+		"chunks": chunks,
+		"rag":    s.agent.RAGStatus(),
+	})
+}
+
+func (s *Server) handleRAGDeleteDocument(w http.ResponseWriter, r *http.Request) {
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	if source == "" && r.Body != nil {
+		var req struct {
+			Source string `json:"source"`
+		}
+		_ = readJSONBody(r, &req)
+		source = strings.TrimSpace(req.Source)
+	}
+	if source == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "source 不能为空"})
+		return
+	}
+	if err := s.agent.RemoveRAGSource(r.Context(), source); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":     true,
+		"source": source,
+		"rag":    s.agent.RAGStatus(),
+	})
 }
 
 func (s *Server) handleCacheStats(w http.ResponseWriter, r *http.Request) {

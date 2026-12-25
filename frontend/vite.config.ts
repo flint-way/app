@@ -8,6 +8,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
+      '@flint-way/utils': path.resolve(__dirname, '../../utils/src/index.ts'),
     },
   },
   build: {
