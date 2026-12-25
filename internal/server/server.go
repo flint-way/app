@@ -2,7 +2,7 @@ package server
 
 import (
 	agent2 "github.com/flint-way/core/agent"
-	"github.com/flint-way/desktop/internal/ui"
+	"github.com/flint-way/app/internal/ui"
 	"github.com/flint-way/core/tool/builtin"
 	"context"
 	"encoding/json"

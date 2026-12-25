@@ -10,8 +10,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/flint-way/desktop/internal/runtime"
-	"github.com/flint-way/desktop/internal/server"
+	"github.com/flint-way/app/internal/runtime"
+	"github.com/flint-way/app/internal/server"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"

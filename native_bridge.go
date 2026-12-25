@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
-	"github.com/flint-way/desktop/internal/server"
+	"github.com/flint-way/app/internal/server"
 )
 
 // desktopHost 实现 server.Host：把统一桥接层的原生动作委派给 Wails 窗口与对话框。

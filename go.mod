@@ -1,4 +1,4 @@
-module github.com/flint-way/desktop
+module github.com/flint-way/app
 
 go 1.27.3
 
