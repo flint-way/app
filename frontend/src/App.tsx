@@ -22,7 +22,8 @@ import {
 } from '@/components/Modals';
 
 function WorkspaceShell() {
-  const { theme, caps, activeView, sendMessage, setActiveView } = useFlintway();
+  const { theme, caps, activeView, entries, proMode, sendMessage, setActiveView } = useFlintway();
+  const hasMessages = entries.some((e) => e.kind === 'user' || e.kind === 'assistant');
 
   useEffect(() => {
     return onWailsEvent<ClipboardEntry>('desktop:clipboard_suggest', (entry) => {
@@ -53,14 +54,14 @@ function WorkspaceShell() {
         {activeView === 'chat' ? (
           <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <ChatPane />
-            <ComposerDock />
+            {hasMessages && <ComposerDock />}
           </main>
         ) : (
           <MainViewHost />
         )}
         <RightWorkbench />
       </div>
-      <Statusbar />
+      {proMode && <Statusbar />}
 
       <CommandPalette />
       <WorkspaceBrowserModal />

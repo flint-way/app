@@ -29,6 +29,7 @@ import {
 import { toast } from 'sonner';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
+import { ComposerDock } from '@/components/ComposerDock';
 import { FlintLogo } from '@/components/FlintLogo';
 import { cn, fmtStepDur, formatMaybeJSON, summarizeOutput, toolMeta } from '@/lib/utils';
 import type { AssistantTurnData, DryRunNoticeData, ToolGroup, UserMessageData } from '@/lib/types';
@@ -189,28 +190,13 @@ function ToolGroupRow({ group }: { group: ToolGroup }) {
 function UserBubble({ data }: { data: UserMessageData }) {
   const { rollbackToTurn, busy } = useFlintway();
   return (
-    <div className="group flex justify-end">
-      <div className="max-w-[82%] space-y-1.5">
-        <div className="flex items-center justify-end gap-2 text-[11px] text-[var(--text-muted)]">
-          {!busy && (
-            <button
-              type="button"
-              onClick={() => void rollbackToTurn(data.turnIndex)}
-              title="回退到此轮次之前"
-              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 opacity-0 transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100 cursor-pointer"
-            >
-              <History className="h-3 w-3" /> 回退
-            </button>
-          )}
-          <span className="flex items-center gap-1">
-            你 <User className="h-3 w-3" />
-          </span>
-        </div>
-        <div className="rounded-2xl rounded-tr-sm border border-[var(--accent)]/25 bg-[var(--accent-soft)] px-3.5 py-2.5 text-[13px] text-[var(--text-primary)] whitespace-pre-wrap break-words">
+    <div className="fw-msg-in group w-full">
+      <div className="flex w-full flex-col items-start space-y-2">
+        <div className="w-full rounded-2xl bg-[var(--bg-user-bubble)] px-4 py-3 text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
           {data.content}
         </div>
         {data.attachments?.length > 0 && (
-          <div className="flex flex-wrap justify-end gap-1.5">
+          <div className="flex flex-wrap gap-1.5">
             {data.attachments.map((att, i) =>
               att.mime?.startsWith('image/') ? (
                 <img
@@ -231,6 +217,21 @@ function UserBubble({ data }: { data: UserMessageData }) {
             )}
           </div>
         )}
+        <div className="flex items-center gap-2 px-1 text-[11px] text-[var(--text-muted)]">
+          <span className="inline-flex items-center gap-1">
+            <User className="h-3 w-3" /> 你
+          </span>
+          {!busy && (
+            <button
+              type="button"
+              onClick={() => void rollbackToTurn(data.turnIndex)}
+              title="回退到此轮次之前"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 opacity-0 transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--accent)] group-hover:opacity-100 cursor-pointer"
+            >
+              <History className="h-3 w-3" /> 回退
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -685,7 +686,12 @@ export function ChatPane() {
                 </div>
               )}
 
-              <div className="mt-7 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {/* 居中大圆角悬浮输入框（与 web 一致） */}
+              <div className="mt-7 w-full text-left">
+                <ComposerDock centered />
+              </div>
+
+              <div className="mt-5 grid w-full grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {QUICK_PROMPTS.map((card) => {
                   const Icon = card.icon;
                   return (

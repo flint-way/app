@@ -50,7 +50,7 @@ export interface UIContextValue {
 const UIContext = createContext<UIContextValue | null>(null);
 
 export function UIProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeMode>('dark');
+  const [theme, setThemeState] = useState<ThemeMode>('light');
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [leftView, setLeftView] = useState<LeftView>('sessions');
   const [rightOpen, setRightOpen] = useState(false);

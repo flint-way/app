@@ -298,7 +298,7 @@ function PlanApprovalCard() {
   );
 }
 
-export function ComposerDock() {
+export function ComposerDock({ centered = false }: { centered?: boolean } = {}) {
   const {
     attachments,
     setAttachments,
@@ -446,15 +446,21 @@ export function ComposerDock() {
   const activePerm = PERM_OPTIONS.find((p) => p.mode === permissionMode) || PERM_OPTIONS[1];
 
   return (
-    <div className="shrink-0 bg-[var(--bg-base)] px-4 pb-3 pt-1">
-      <div className="relative mx-auto max-w-3xl">
+    <div
+      className={
+        centered
+          ? 'w-full'
+          : 'shrink-0 bg-gradient-to-t from-[var(--bg-base)] via-[var(--bg-base)] to-transparent px-4 pb-4 pt-2'
+      }
+    >
+      <div className={centered ? 'relative w-full' : 'relative mx-auto max-w-[760px]'}>
         <ConfirmCard />
         <AskUserCard />
         <PlanApprovalCard />
 
         {/* Steer Queue Strip */}
         {queuedCount > 0 && (
-          <div className="mb-2 flex items-center justify-between rounded-lg border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-1.5 text-xs text-[var(--accent-hover)]">
+          <div className="fw-msg-in mb-2 flex items-center justify-between rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-1.5 text-xs text-[var(--accent-hover)]">
             <div className="flex items-center gap-2">
               <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
               <span>
@@ -468,7 +474,7 @@ export function ComposerDock() {
             <button
               type="button"
               onClick={() => void clearQueue()}
-              className="rounded px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer"
+              className="rounded-md px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               清空
             </button>
@@ -498,7 +504,12 @@ export function ComposerDock() {
         )}
 
         {/* Main Composer Box */}
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-sm transition-colors focus-within:border-[var(--accent)]/60">
+        <div
+          className={cn(
+            'rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-composer)] transition-all duration-200 focus-within:border-[var(--accent)]/40 focus-within:ring-4 focus-within:ring-[var(--accent)]/10',
+            centered ? 'p-4' : 'px-3.5 py-3'
+          )}
+        >
           {/* Attachment Strip */}
           {attachments.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1.5 px-1">
@@ -534,7 +545,7 @@ export function ComposerDock() {
 
           <textarea
             ref={textareaRef}
-            rows={1}
+            rows={centered ? 2 : 1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onPaste={(e) => {
