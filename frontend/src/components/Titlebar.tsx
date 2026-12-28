@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { FlintLogo } from '@/components/FlintLogo';
+import { BellMenu } from '@/components/BellMenu';
 import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
 
@@ -121,6 +122,8 @@ export function Titlebar() {
 
 
 
+        <BellMenu />
+
         <button
           type="button"
           onClick={() => setRightOpen((v) => !v)}
@@ -192,7 +195,7 @@ export function Titlebar() {
               type="button"
               onClick={() => void callNative('window.close')}
               title="最小化到系统托盘"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-red-500/20 hover:text-red-400 cursor-pointer"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--danger)]/15 hover:text-[var(--danger)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>

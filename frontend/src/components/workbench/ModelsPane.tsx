@@ -271,7 +271,7 @@ export function ModelsPane() {
                       size="sm"
                       onClick={() => void handleDeleteGroup(g)}
                       title="删除模型组"
-                      className="text-[var(--danger)] hover:bg-red-500/10"
+                      className="text-[var(--danger)] hover:bg-[var(--danger)]/10"
                     >
                       <Trash2 className="h-3 w-3" />
                     </Button>
@@ -373,7 +373,7 @@ export function ModelsPane() {
                             className={cn(
                               'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] cursor-pointer',
                               checked
-                                ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-400'
+                                ? 'border-[var(--success)]/40 bg-[var(--success)]/12 text-[var(--success)]'
                                 : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                             )}
                           >

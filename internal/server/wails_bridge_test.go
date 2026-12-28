@@ -1,3 +1,9 @@
+//go:build windows || darwin
+
+// 本测试 import Wails application 包验证 Bindings 注册；Wails 在
+// Linux 上依赖 gtk4/webkitgtk 系统库，桌面目标平台为 Windows/macOS，
+// 故隔离到 windows||darwin，使 internal/server 在 Linux 可 vet/test。
+
 package server
 
 import (

@@ -236,7 +236,7 @@ export function ClipboardPane() {
                 <div className="flex items-center gap-1">
                   <Button variant="ghost" size="sm" onClick={() => void handleCopy(item)}>
                     {copiedId === item.id ? (
-                      <Check className="mr-1 h-3.5 w-3.5 text-emerald-400" />
+                      <Check className="mr-1 h-3.5 w-3.5 text-[var(--success)]" />
                     ) : (
                       <Copy className="mr-1 h-3.5 w-3.5" />
                     )}
@@ -257,7 +257,7 @@ export function ClipboardPane() {
                     type="button"
                     onClick={() => void handleDelete(item.id)}
                     title="删除"
-                    className="rounded p-1.5 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-red-400 cursor-pointer"
+                    className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--danger)]/10 hover:text-[var(--danger)] cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>

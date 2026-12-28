@@ -63,7 +63,7 @@ export function Statusbar() {
           onClick={() => openWorkbenchTab('permissions')}
           className="inline-flex items-center gap-1 hover:text-[var(--text-primary)] cursor-pointer"
         >
-          <Shield className="h-3 w-3 text-emerald-400" />
+          <Shield className="h-3 w-3 text-[var(--success)]" />
           <span>权限: {PERM_LABEL[permissionMode] || permissionMode}</span>
         </button>
         {platformMode === 'desktop' && (

@@ -315,7 +315,7 @@ export function ExtensionsPane() {
                   <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">
                     {sv.transport === 'http' ? sv.url : `${sv.command} ${(sv.args || []).join(' ')}`}
                   </div>
-                  {sv.error && <div className="mt-0.5 text-[10px] text-red-400">{sv.error}</div>}
+                  {sv.error && <div className="mt-0.5 text-[10px] text-[var(--danger)]">{sv.error}</div>}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   {sv.status === 'running' ? (

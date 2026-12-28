@@ -194,7 +194,9 @@ func (b *WailsBridge) StartChatStream(message string, attachments []agent2.Attac
 	return nil
 }
 
-// StopChatStream 中止当前正在进行的流式对话。
+// StopChatStream 中止当前正在进行的流式对话：取消桥接 ctx 的同时
+// 硬中断 agent 当前运行（工具执行/审批等待随 ctx 释放），与
+// POST /api/chat/stop、铃铛取消走同一条 StopChatRun 路径。
 func (b *WailsBridge) StopChatStream() {
 	b.streamMu.Lock()
 	cancel := b.streamCancel
@@ -202,6 +204,9 @@ func (b *WailsBridge) StopChatStream() {
 	b.streamMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if b.srv != nil {
+		b.srv.StopChatRun("用户停止")
 	}
 }
 

@@ -52,7 +52,7 @@ export function ActivityRail() {
   return (
     <nav
       aria-label="主功能导航"
-      className="flex w-12 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] py-2 select-none"
+      className="flex w-12 shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] py-2 select-none"
     >
       <div className="flex flex-col items-center gap-1.5">
         {visibleItems.map((item) => {

@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Code2, Copy, Download, Eye, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
-import { useFlintway } from '@/store/useFlintwayStore';
+import { useFlintway, useUIStore } from '@/store/useFlintwayStore';
+import { MarkdownRenderer } from '@/components/MarkdownRenderer';
+import {
+  PREVIEW_KIND_LABEL,
+  SandboxedPreviewFrame,
+  previewKindForLang,
+  type PreviewKind,
+} from '@/components/PreviewCard';
 import { cn } from '@/lib/utils';
 
 interface ExtractedArtifact {
@@ -9,10 +16,9 @@ interface ExtractedArtifact {
   lang: string;
   title: string;
   content: string;
+  previewKind: PreviewKind | null;
   previewable: boolean;
 }
-
-const PREVIEWABLE_LANGS = new Set(['html', 'htm', 'svg']);
 
 function extractArtifactsFromContent(turnId: string, text: string): ExtractedArtifact[] {
   const results: ExtractedArtifact[] = [];
@@ -24,13 +30,15 @@ function extractArtifactsFromContent(turnId: string, text: string): ExtractedArt
     const content = (match[2] || '').trim();
     if (!content) continue;
     idx += 1;
-    const previewable = PREVIEWABLE_LANGS.has(lang);
+    const previewKind = previewKindForLang(lang);
+    const previewable = previewKind !== null;
     const firstLine = content.split('\n')[0]?.slice(0, 36) || '';
     results.push({
       id: `${turnId}_${idx}`,
       lang,
       title: `${lang.toUpperCase()} #${idx}${firstLine ? ` · ${firstLine}` : ''}`,
       content,
+      previewKind,
       previewable,
     });
   }
@@ -39,6 +47,7 @@ function extractArtifactsFromContent(turnId: string, text: string): ExtractedArt
 
 export function ArtifactPane() {
   const { entries } = useFlintway();
+  const { requestedArtifact } = useUIStore();
 
   const artifacts = useMemo(() => {
     const list: ExtractedArtifact[] = [];
@@ -64,6 +73,17 @@ export function ArtifactPane() {
     }
   }, [artifacts, selectedId]);
 
+  // 对话流预览卡片「在右侧面板打开」：按内容定位到对应 artifact
+  useEffect(() => {
+    if (!requestedArtifact) return;
+    const found = [...artifacts].reverse().find((a) => a.content === requestedArtifact.content.trim());
+    if (found) {
+      setSelectedId(found.id);
+      setViewMode(found.previewable ? 'preview' : 'code');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedArtifact?.seq]);
+
   const current = artifacts.find((a) => a.id === selectedId) || artifacts[artifacts.length - 1];
 
   if (!current) {
@@ -72,7 +92,7 @@ export function ArtifactPane() {
         <Sparkles className="h-8 w-8 text-[var(--text-muted)] opacity-50" />
         <div className="text-xs font-medium text-[var(--text-secondary)]">暂无 Artifact 产出物</div>
         <div className="max-w-[240px] text-[11px] leading-relaxed text-[var(--text-muted)]">
-          当助手在回复中输出 HTML、SVG 或代码块时，可在此实时沙箱渲染预览、复制或导出到本地。
+          当助手在回复中输出 HTML、SVG、Mermaid、Markdown 或代码块时，可在此实时沙箱渲染预览、复制或导出到本地。
         </div>
       </div>
     );
@@ -102,11 +122,6 @@ export function ArtifactPane() {
     a.click();
     URL.revokeObjectURL(url);
   };
-
-  const srcDoc =
-    current.lang === 'svg'
-      ? `<!doctype html><html><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#fff;">${current.content}</body></html>`
-      : current.content;
 
   return (
     <div className="flex h-full flex-col gap-2.5">
@@ -176,13 +191,22 @@ export function ArtifactPane() {
         </div>
       </div>
 
-      {current.previewable && viewMode === 'preview' ? (
-        <iframe
-          title={current.title}
-          sandbox="allow-scripts"
-          srcDoc={srcDoc}
-          className="min-h-[360px] w-full flex-1 rounded-lg border border-[var(--border-subtle)] bg-white"
-        />
+      {current.previewable && viewMode === 'preview' && current.previewKind ? (
+        current.previewKind === 'markdown' ? (
+          <div className="min-h-[320px] flex-1 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+            <MarkdownRenderer content={current.content} disablePreviewCards />
+          </div>
+        ) : (
+          <SandboxedPreviewFrame
+            kind={current.previewKind}
+            code={current.content}
+            title={PREVIEW_KIND_LABEL[current.previewKind]}
+            className={cn(
+              'min-h-[360px] w-full flex-1 rounded-lg border border-[var(--border-subtle)]',
+              current.previewKind === 'html' ? 'bg-white' : 'bg-[var(--bg-base)]'
+            )}
+          />
+        )
       ) : (
         <pre className="min-h-[320px] flex-1 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 font-mono text-[11px] leading-relaxed text-[var(--text-primary)]">
           <code>{current.content}</code>

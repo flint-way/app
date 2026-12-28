@@ -13,6 +13,7 @@ import type {
   ArchiveRule,
   Attachment,
   BackgroundTask,
+  BellResponse,
   BatchOpRecord,
   CacheStats,
   ChatEntry,
@@ -29,6 +30,7 @@ import type {
   ExtensionsResponse,
   IndexStatsItem,
   FSNode,
+  InterviewResponse,
   MCPPresetSpec,
   MCPServerStatus,
   MCPServersResponse,
@@ -609,6 +611,45 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path }),
+    }),
+
+  // 反问式需求摸底（interview，契约与 web 一致；confirm 走 /api/interview/confirm）
+  interviewStart: (goal: string, sessionId?: string) =>
+    apiJSON<InterviewResponse>('/api/interview/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal, session_id: sessionId || '' }),
+    }),
+  interviewAnswer: (interviewId: string, value: string) =>
+    apiJSON<InterviewResponse>('/api/interview/answer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interview_id: interviewId, value }),
+    }),
+  interviewJustDoIt: (interviewId: string) =>
+    apiJSON<InterviewResponse>('/api/interview/just-do-it', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interview_id: interviewId }),
+    }),
+  interviewConfirm: (interviewId: string, approved: boolean, feedback = '') =>
+    apiJSON<InterviewResponse>('/api/interview/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interview_id: interviewId, approved, feedback }),
+    }),
+
+  // 铃铛：运行中任务 + 完成提醒（只展示，不做任务中心）
+  getBell: () => apiJSON<BellResponse>('/api/bell'),
+  cancelBellTask: (id: string) =>
+    apiJSON<{ ok: boolean }>(`/api/bell/tasks/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+  markBellNoticesRead: () =>
+    apiJSON<{ ok: boolean; unread?: number }>('/api/bell/notices/read', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ all: true }),
     }),
 
   // Native Bridge

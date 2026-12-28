@@ -3,13 +3,14 @@ import {
   ArrowUp,
   Camera,
   Check,
-  ChevronDown,
-  ChevronRight,
   ChevronUp,
   ClipboardPaste,
+  Clock,
+  CornerDownLeft,
   Eye,
   FileText,
   Flame,
+  MessagesSquare,
   Paperclip,
   Shield,
   Square,
@@ -19,20 +20,10 @@ import {
 import { toast } from 'sonner';
 import { extractClipboardFiles, isImageAttachment } from '@flint-way/utils';
 import { useFlintway } from '@/store/useFlintwayStore';
-import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { api } from '@/lib/api';
-import { onWailsEvent } from '@/lib/wails';
-import { formatToolIntent } from '@/lib/toolIntent';
-import { cn, formatMaybeJSON } from '@/lib/utils';
-import type { BatchOpRecord, PermissionMode } from '@/lib/types';
+import { cn } from '@/lib/utils';
+import type { PermissionMode } from '@/lib/types';
 
 const PERM_OPTIONS: Array<{
   mode: PermissionMode;
@@ -62,486 +53,9 @@ const PERM_OPTIONS: Array<{
     mode: 'auto',
     label: '自动模式',
     desc: '工具调用直接放行，无需确认',
-    icon: <Zap className="h-3.5 w-3.5 text-amber-400" />,
+    icon: <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />,
   },
 ];
-
-function isEditableFocus(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
-}
-
-function ConfirmCard() {
-  const { pendingConfirm, submitConfirm, fastL1Granted } = useFlintway();
-  const [denyOpen, setDenyOpen] = useState(false);
-  const [denyReason, setDenyReason] = useState('');
-  const [detailsOpen, setDetailsOpen] = useState(false);
-
-  useEffect(() => {
-    setDenyOpen(false);
-    setDenyReason('');
-    setDetailsOpen(false);
-  }, [pendingConfirm?.confirm_id]);
-
-  useEffect(() => {
-    if (!pendingConfirm) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || isEditableFocus(e.target)) return;
-      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        void submitConfirm(true, false, false, '');
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        void submitConfirm(false, false, false, '');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pendingConfirm, submitConfirm]);
-
-  if (!pendingConfirm) return null;
-  const isL2 = pendingConfirm.tier === 'L2_CRITICAL';
-  const intent = formatToolIntent(pendingConfirm.name, pendingConfirm.arguments || '{}');
-  const riskPill = isL2 ? '极高危' : pendingConfirm.tier_label || '可控风险';
-
-  return (
-    <div
-      className={cn(
-        'mb-2 rounded-xl border border-[var(--border-subtle)] border-l-[3px] bg-[var(--bg-surface)] px-3.5 py-3 shadow-lg transition-all',
-        isL2 ? 'border-l-rose-500' : 'border-l-amber-500'
-      )}
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-medium text-[var(--text-primary)] leading-snug">
-            {intent.summary}
-          </div>
-          {intent.target && (
-            <div className="mt-1.5 inline-flex max-w-full items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-              <span className="truncate">{intent.target}</span>
-            </div>
-          )}
-        </div>
-        <span
-          className={cn(
-            'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium',
-            isL2
-              ? 'bg-rose-500/15 text-rose-400'
-              : 'bg-amber-500/15 text-amber-400'
-          )}
-        >
-          {riskPill}
-        </span>
-      </div>
-
-      <div className="mt-2">
-        <button
-          type="button"
-          onClick={() => setDetailsOpen((v) => !v)}
-          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
-        >
-          {detailsOpen ? (
-            <ChevronDown className="h-3 w-3" />
-          ) : (
-            <ChevronRight className="h-3 w-3" />
-          )}
-          <span>查看详情 ({pendingConfirm.name})</span>
-        </button>
-        {detailsOpen && (
-          <div className="mt-1.5 space-y-1.5">
-            {pendingConfirm.reason && (
-              <div className="text-[11px] text-[var(--text-secondary)]">
-                风控说明：{pendingConfirm.reason}
-              </div>
-            )}
-            <pre className="max-h-36 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 font-mono text-[11px] text-[var(--text-secondary)]">
-              {formatMaybeJSON(pendingConfirm.arguments || '{}')}
-            </pre>
-          </div>
-        )}
-      </div>
-
-      {denyOpen && (
-        <div className="mt-2.5 flex items-center gap-1.5">
-          <Input
-            autoFocus
-            value={denyReason}
-            onChange={(e) => setDenyReason(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void submitConfirm(false, false, false, denyReason.trim());
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                setDenyOpen(false);
-              }
-            }}
-            placeholder="输入拒绝原因（按 Enter 提交）"
-            className="h-7 flex-1 text-xs"
-          />
-          <Button
-            variant="destructive"
-            size="sm"
-            onClick={() => void submitConfirm(false, false, false, denyReason.trim())}
-          >
-            确认拒绝
-          </Button>
-        </div>
-      )}
-
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => void submitConfirm(false, false, false, '')}
-            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            拒绝
-          </Button>
-          {!denyOpen && (
-            <button
-              type="button"
-              onClick={() => setDenyOpen(true)}
-              className="px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
-            >
-              拒绝并说明
-            </button>
-          )}
-        </div>
-
-        <div className="flex items-center">
-          <Button
-            size="sm"
-            onClick={() => void submitConfirm(true, false, false, '')}
-            className={!isL2 ? 'rounded-r-none pr-2.5' : undefined}
-          >
-            允许
-          </Button>
-          {!isL2 && (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  size="sm"
-                  className="rounded-l-none border-l border-white/15 px-1.5"
-                  title="更多放行选项"
-                >
-                  <ChevronDown className="h-3.5 w-3.5" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => void submitConfirm(true, true, false, '')}>
-                  本会话记住同类操作
-                </DropdownMenuItem>
-                {!fastL1Granted && (
-                  <DropdownMenuItem onClick={() => void submitConfirm(true, false, true, '')}>
-                    放行全部非高危操作
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function AskUserCard() {
-  const { pendingAsk, submitAsk } = useFlintway();
-  const [selected, setSelected] = useState<Record<number, string[]>>({});
-  const [custom, setCustom] = useState<Record<number, string>>({});
-
-  useEffect(() => {
-    setSelected({});
-    setCustom({});
-  }, [pendingAsk?.ask_id]);
-
-  if (!pendingAsk) return null;
-
-  const toggleOpt = (qIdx: number, opt: string, multi?: boolean) => {
-    setSelected((prev) => {
-      const cur = prev[qIdx] || [];
-      if (multi) {
-        return {
-          ...prev,
-          [qIdx]: cur.includes(opt) ? cur.filter((x) => x !== opt) : [...cur, opt],
-        };
-      }
-      return { ...prev, [qIdx]: cur.includes(opt) ? [] : [opt] };
-    });
-  };
-
-  const handleSubmit = (skip: boolean) => {
-    const answers: Record<string, string> = {};
-    let hasAny = false;
-    pendingAsk.questions.forEach((q, idx) => {
-      const key = q.question || `问题 ${idx + 1}`;
-      if (skip) {
-        answers[key] = '跳过，请按合理默认决定';
-        return;
-      }
-      const sel = selected[idx] || [];
-      const cus = (custom[idx] || '').trim();
-      const combined = cus ? (sel.length ? [...sel, cus].join('、') : cus) : sel.join('、');
-      if (combined) hasAny = true;
-      answers[key] = combined;
-    });
-    if (!skip && !hasAny) {
-      toast.warning('请至少选择一个选项或填写回答');
-      return;
-    }
-    void submitAsk(answers);
-  };
-
-  return (
-    <div className="mb-2 rounded-xl border border-[var(--border-subtle)] border-l-[3px] border-l-[var(--accent)] bg-[var(--bg-surface)] px-3.5 py-3 shadow-lg">
-      <div className="mb-2.5 flex items-center justify-between gap-2">
-        <span className="text-[13px] font-medium text-[var(--text-primary)]">需要你的补充确认</span>
-        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent-hover)]">
-          交互提问
-        </span>
-      </div>
-      <div className="max-h-56 space-y-3 overflow-y-auto pr-1">
-        {pendingAsk.questions.map((q, qIdx) => (
-          <div key={qIdx} className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs font-medium text-[var(--text-primary)]">
-              <span>{q.question || `问题 ${qIdx + 1}`}</span>
-              <span className="text-[10px] text-[var(--text-muted)]">
-                {q.multi_select ? '多选' : '单选'}
-              </span>
-            </div>
-            {q.options && q.options.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {q.options.map((opt) => {
-                  const isSel = (selected[qIdx] || []).includes(opt);
-                  return (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => toggleOpt(qIdx, opt, q.multi_select)}
-                      className={cn(
-                        'rounded-md border px-2.5 py-1 text-[11px] transition-colors cursor-pointer',
-                        isSel
-                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-hover)] font-medium'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                      )}
-                    >
-                      {opt}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            <Input
-              value={custom[qIdx] || ''}
-              onChange={(e) => setCustom((p) => ({ ...p, [qIdx]: e.target.value }))}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  handleSubmit(false);
-                }
-              }}
-              placeholder={q.options?.length ? '或其他补充说明（可选）' : '请输入你的回答'}
-            />
-          </div>
-        ))}
-      </div>
-      <div className="mt-3 flex justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={() => handleSubmit(true)}>
-          跳过 / 由你决定
-        </Button>
-        <Button size="sm" onClick={() => handleSubmit(false)}>
-          提交回答
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function PlanApprovalCard() {
-  const { pendingPlan, submitPlan } = useFlintway();
-  const [rejectOpen, setRejectOpen] = useState(false);
-  const [feedback, setFeedback] = useState('');
-
-  useEffect(() => {
-    setRejectOpen(false);
-    setFeedback('');
-  }, [pendingPlan?.plan_id]);
-
-  useEffect(() => {
-    if (!pendingPlan) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || isEditableFocus(e.target)) return;
-      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        void submitPlan(true, '');
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        void submitPlan(false, '');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pendingPlan, submitPlan]);
-
-  if (!pendingPlan) return null;
-
-  return (
-    <div className="mb-2 rounded-xl border border-[var(--border-subtle)] border-l-[3px] border-l-[var(--accent)] bg-[var(--bg-surface)] px-3.5 py-3 shadow-lg">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px] font-medium text-[var(--text-primary)]">请确认实施计划</span>
-        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent-hover)]">
-          规划审批
-        </span>
-      </div>
-      <pre className="mt-2 max-h-44 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap">
-        {pendingPlan.plan}
-      </pre>
-      {rejectOpen && (
-        <div className="mt-2.5 flex items-center gap-1.5">
-          <Input
-            autoFocus
-            value={feedback}
-            onChange={(e) => setFeedback(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void submitPlan(false, feedback.trim());
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                setRejectOpen(false);
-              }
-            }}
-            placeholder="输入修改意见（按 Enter 打回）"
-            className="h-7 flex-1 text-xs"
-          />
-          <Button
-            variant="destructive"
-            size="sm"
-            onClick={() => void submitPlan(false, feedback.trim())}
-          >
-            确认打回
-          </Button>
-        </div>
-      )}
-      <div className="mt-3 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => void submitPlan(false, '')}
-            className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          >
-            打回
-          </Button>
-          {!rejectOpen && (
-            <button
-              type="button"
-              onClick={() => setRejectOpen(true)}
-              className="px-1.5 py-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-secondary)] cursor-pointer"
-            >
-              提出修改意见
-            </button>
-          )}
-        </div>
-        <Button size="sm" onClick={() => void submitPlan(true, '')}>
-          批准并执行
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function BatchPreviewCard() {
-  const [batchOp, setBatchOp] = useState<BatchOpRecord | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    return onWailsEvent<BatchOpRecord>('chat:batch_preview', (data) => {
-      if (data && data.op_id) {
-        setBatchOp(data);
-      }
-    });
-  }, []);
-
-  if (!batchOp || batchOp.items.length === 0) return null;
-
-  const handleApply = async () => {
-    setBusy(true);
-    try {
-      const res = await api.applyBatchOp(batchOp.op_id);
-      setBatchOp(res.op);
-      toast.success('批处理已执行（可随时一键撤回）');
-    } catch (e) {
-      toast.error('执行失败: ' + (e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleUndo = async () => {
-    setBusy(true);
-    try {
-      const res = await api.undoBatchOp(batchOp.op_id);
-      setBatchOp(res.op);
-      toast.success('已撤回批处理操作');
-    } catch (e) {
-      toast.error('撤回失败: ' + (e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="mb-2 rounded-xl border border-[var(--border-subtle)] border-l-[3px] border-l-amber-500 bg-[var(--bg-surface)] px-3.5 py-3 shadow-lg">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px] font-medium text-[var(--text-primary)]">
-          {batchOp.title}（{batchOp.items.length} 项变更）
-        </span>
-        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-400">
-          {batchOp.status === 'applied' ? '已执行' : batchOp.status === 'undone' ? '已撤回' : '待确认'}
-        </span>
-      </div>
-      <div className="mt-2 max-h-36 space-y-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 font-mono text-[11px]">
-        {batchOp.items.slice(0, 30).map((it, i) => (
-          <div key={i} className="truncate text-[var(--text-secondary)]">
-            <span className="text-amber-400">[{it.action}]</span> {it.src}
-            {it.dst ? ` → ${it.dst}` : it.reason ? ` (${it.reason})` : ''}
-          </div>
-        ))}
-      </div>
-      <div className="mt-3 flex items-center justify-end gap-2">
-        {batchOp.status === 'pending' && (
-          <>
-            <Button variant="ghost" size="sm" onClick={() => setBatchOp(null)} disabled={busy}>
-              取消
-            </Button>
-            <Button size="sm" onClick={() => void handleApply()} disabled={busy}>
-              确认执行
-            </Button>
-          </>
-        )}
-        {batchOp.status === 'applied' && (
-          <>
-            <Button variant="ghost" size="sm" onClick={() => setBatchOp(null)} disabled={busy}>
-              关闭
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => void handleUndo()} disabled={busy}>
-              一键撤回
-            </Button>
-          </>
-        )}
-        {batchOp.status === 'undone' && (
-          <Button variant="ghost" size="sm" onClick={() => setBatchOp(null)}>
-            关闭
-          </Button>
-        )}
-      </div>
-    </div>
-  );
-}
 
 export function ComposerDock({ centered = false }: { centered?: boolean } = {}) {
   const {
@@ -569,6 +83,10 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
     composerDraftInsert,
     caps,
     readClipboardToComposer,
+    interviewMode,
+    setInterviewMode,
+    interview,
+    pendingAsk,
   } = useFlintway();
 
   const [input, setInput] = useState('');
@@ -699,14 +217,9 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
       }
     >
       <div className={centered ? 'relative w-full' : 'relative mx-auto max-w-[760px]'}>
-        <ConfirmCard />
-        <AskUserCard />
-        <PlanApprovalCard />
-        <BatchPreviewCard />
-
         {/* Steer Queue Strip */}
         {queuedCount > 0 && (
-          <div className="fw-msg-in mb-2 flex items-center justify-between rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3 py-1.5 text-xs text-[var(--accent-hover)]">
+          <div className="fw-msg-in mb-2 flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-[var(--shadow-card)]">
             <div className="flex items-center gap-2">
               <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
               <span>
@@ -714,7 +227,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                   ? queuedCount > 1
                     ? `已发送 ${queuedCount} 条插话，正在打断当前步骤并转向…`
                     : '已发送插话，正在打断当前步骤并转向…'
-                  : `已排队 ${queuedCount} 条插队引导消息，将在当前步骤后注入`}
+                  : `已排队 ${queuedCount} 条消息，将在当前回复完成后发送（想立即改向可开主人模式插话，或点停止）`}
               </span>
             </div>
             <button
@@ -835,9 +348,17 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
               }
             }}
             placeholder={
-              busy && masterMode
-                ? '主人模式已开启：随时输入并回车，立即打断并重新回答…'
-                : '输入指令…（Ctrl+V 粘贴图片 · @ 引用文件 · / 快捷命令 · 运行中可直接插队）'
+              pendingAsk
+                ? '上方有待你确认的问题，提交回答后将在当前回复中继续…'
+                : interview
+                  ? '访谈进行中：请在上方卡片里回答，或点「直接做」跳过提问…'
+                  : busy
+                    ? masterMode
+                      ? '生成中：直接输入即可插话打断并转向，或点击右侧「停止」'
+                      : '生成中：现在发送将排队等待；想立即改向可开主人模式，或点「停止」后重发'
+                    : interviewMode
+                      ? '先问清再做：描述你的目标，我会逐个确认关键决策，再出实施计划…'
+                      : '输入指令…（Ctrl+V 粘贴图片 · @ 引用文件 · / 快捷命令）'
             }
             className="w-full resize-none bg-transparent px-2 py-1 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
@@ -880,12 +401,34 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                 className={cn(
                   'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
                   masterMode
-                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-400'
+                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-hover)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 )}
               >
-                <Flame className="h-3 w-3" />
+                <Flame className={cn('h-3 w-3', masterMode && 'text-[var(--accent)]')} />
                 <span>主人模式</span>
+              </button>
+
+              {/* 先问清再做（反问式需求摸底）开关 */}
+              <button
+                type="button"
+                onClick={() => setInterviewMode(!interviewMode)}
+                title={
+                  interviewMode
+                    ? '已开启「先问清再做」：发送后先逐个确认关键决策、生成实施计划，确认后再执行（点击关闭，恢复直接发送）'
+                    : '开启「先问清再做」：适合不熟悉的领域，发送后先反问摸清需求再出计划，不直接开干'
+                }
+                className={cn(
+                  'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
+                  interviewMode
+                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-hover)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                <MessagesSquare
+                  className={cn('h-3 w-3', interviewMode ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]')}
+                />
+                <span>先问清再做</span>
               </button>
 
               {/* Permission Picker */}
@@ -937,7 +480,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                     type="button"
                     className="inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--success)]" />
                     <span className="truncate">{currentModel || '未配置模型'}</span>
                     <ChevronUp className="h-3 w-3 shrink-0 opacity-60" />
                   </button>
@@ -1031,7 +574,8 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                 <button
                   type="button"
                   onClick={stopStreaming}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-red-500/35 bg-red-500/15 px-2.5 text-xs font-medium text-red-400 hover:bg-red-500/25 cursor-pointer"
+                  title="停止生成（真中断当前任务；也可直接在输入框打字插话改向）"
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--danger)]/12 px-2.5 text-xs font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/20 cursor-pointer"
                 >
                   <Square className="h-2.5 w-2.5 fill-current" />
                   <span>停止</span>
@@ -1041,16 +585,35 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                 type="button"
                 onClick={handleSend}
                 disabled={!input.trim()}
-                title={busy ? (masterMode ? '立即打断并重新回答' : '发送插队引导') : '发送'}
+                title={
+                  busy
+                    ? masterMode
+                      ? '插话改向：立即打断当前步骤并转向 (Enter)'
+                      : '排队等待：当前回复完成后自动发送 (Enter)'
+                    : interviewMode && !interview
+                      ? '开始访谈：先问清关键决策再出计划 (Enter)'
+                      : '发送 (Enter)'
+                }
                 className={cn(
-                  'inline-flex h-7 items-center justify-center rounded-md transition-colors disabled:opacity-40 cursor-pointer',
-                  busy && masterMode
-                    ? 'gap-1 bg-amber-500 px-2.5 text-xs font-medium text-zinc-950 hover:bg-amber-400'
-                    : 'w-7 bg-[var(--accent)] text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]'
+                  'inline-flex h-7 items-center justify-center rounded-md bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs transition-all hover:bg-[var(--accent-hover)] active:scale-95 disabled:bg-[var(--bg-muted)] disabled:text-[var(--text-muted)] disabled:shadow-none cursor-pointer',
+                  busy && input.trim() ? 'gap-1 px-2.5 text-xs font-medium' : 'w-7'
                 )}
               >
-                <ArrowUp className="h-4 w-4" />
-                {busy && masterMode && <span>立即打断</span>}
+                {busy && input.trim() ? (
+                  masterMode ? (
+                    <>
+                      <CornerDownLeft className="h-3.5 w-3.5" />
+                      <span>插话</span>
+                    </>
+                  ) : (
+                    <>
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>排队</span>
+                    </>
+                  )
+                ) : (
+                  <ArrowUp className="h-4 w-4" />
+                )}
               </button>
             </div>
           </div>

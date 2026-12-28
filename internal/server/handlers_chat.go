@@ -1,11 +1,12 @@
 package server
 
 import (
-	agent2 "github.com/flint-way/core/agent"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	agent2 "github.com/flint-way/core/agent"
 	"io"
 	"log/slog"
 	"mime"
@@ -146,7 +147,13 @@ func (s *Server) handleChatPreempt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "消息不能为空"})
 		return
 	}
+	// core Preempt 真中断当前 step（取消 step ctx）并把新消息以
+	// InputModePreempt 入队，loop 消费后改向重新回答；审批等待的
+	// confirmCtx 随 step 取消而释放。未在运行时仅入队（preempted=false）。
 	item, preempted := s.agent.Preempt(req.Message, req.Attachments)
+	if preempted {
+		s.SetPetState("thinking", "收到，立刻改向…", "", "")
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":        true,
 		"preempted": preempted,
@@ -154,6 +161,40 @@ func (s *Server) handleChatPreempt(w http.ResponseWriter, r *http.Request) {
 		"mode":      item.Mode,
 		"queued":    s.agent.QueuedCount(),
 	})
+}
+
+// handleChatStop 真停止当前 chat stream：取消 runChatStream 的 ctx 并
+// 硬中断 agent 当前运行（工具/审批等待随 ctx 释放）。无运行中对话时
+// stopped=false 幂等返回。
+func (s *Server) handleChatStop(w http.ResponseWriter, r *http.Request) {
+	stopped := s.StopChatRun("用户停止")
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":      true,
+		"stopped": stopped,
+	})
+}
+
+// StopChatRun 停止当前 chat stream（HTTP stop / 铃铛取消 / Wails
+// StopChatStream 共用）。返回是否确实有运行被中断。
+func (s *Server) StopChatRun(reason string) bool {
+	s.chatRunMu.Lock()
+	cancel := s.chatRunCancel
+	s.chatRunMu.Unlock()
+	stopped := false
+	if cancel != nil {
+		cancel()
+		stopped = true
+		// 仅当确有 chat 运行登记时才硬中断 agent，避免误伤正在跑的
+		// 定时任务/proactive 运行（它们各自有取消路径）。
+		if s.agent != nil {
+			s.agent.Interrupt(reason)
+		}
+	}
+	if stopped {
+		s.SetPetState("idle", "已停止", "", "")
+		s.SchedulePetIdleReset(2 * time.Second)
+	}
+	return stopped
 }
 
 func (s *Server) handleChatQueueClear(w http.ResponseWriter, r *http.Request) {
@@ -326,6 +367,29 @@ func (s *Server) runChatStream(
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Minute)
 	defer cancel()
 
+	// 登记铃铛运行态（kind=chat，可经铃铛/POST /api/chat/stop 取消）。
+	runStarted := time.Now()
+	chatRunID := fmt.Sprintf("chat_%d", streamID)
+	s.chatRunMu.Lock()
+	s.chatRunID = chatRunID
+	s.chatRunCancel = cancel
+	s.chatRunMu.Unlock()
+	unregisterBell := s.registerBellRun(BellRunning{
+		ID:        chatRunID,
+		Title:     truncateRunes(message, 60),
+		Kind:      "chat",
+		SessionID: s.agent.CurrentSessionID(),
+	}, func() bool { return s.StopChatRun("铃铛取消") })
+	defer func() {
+		unregisterBell()
+		s.chatRunMu.Lock()
+		if s.chatRunID == chatRunID {
+			s.chatRunID = ""
+			s.chatRunCancel = nil
+		}
+		s.chatRunMu.Unlock()
+	}()
+
 	_, err := s.agent.RunStreamWithAttachments(ctx, message, attachments, func(chunk string) {
 		if chunk != "" {
 			talkingMu.Lock()
@@ -340,11 +404,18 @@ func (s *Server) runChatStream(
 		}
 		sendEvent("chunk", map[string]string{"text": chunk})
 	})
-	if err != nil {
+	// 铃铛完成提醒：长任务（>=30s）完成或失败才生成 notice，避免每轮
+	// 对话都刷未读；用户主动停止（ctx 取消）不算失败。
+	stoppedByUser := err != nil && errors.Is(err, context.Canceled)
+	if err != nil && !stoppedByUser {
 		slog.Error("对话流式执行失败", "err", err)
 		sendEvent("error", map[string]string{"error": sanitizeClientError(err)})
-		s.SetPetState("confused", "好像出了点问题…", "", "")
+		s.SetPetStateAction("confused", "好像出了点问题…", "", "", s.agent.CurrentSessionID(), "chat")
 		s.SchedulePetIdleReset(3 * time.Second)
+		s.addNotice("chat_failed", "对话执行失败",
+			truncateRunes(message, 60)+"："+sanitizeClientError(err), s.agent.CurrentSessionID())
+	} else if err != nil {
+		sendEvent("error", map[string]string{"error": sanitizeClientError(err)})
 	}
 	s.callHost("tray.status", map[string]any{"tooltip": "Flintway"})
 	if err == nil {
@@ -353,9 +424,12 @@ func (s *Server) runChatStream(
 			"body":              "点击查看执行结果",
 			"only_if_unfocused": true,
 		})
-		s.SetPetState("celebrating", "搞定啦！", "", "")
+		s.SetPetStateAction("celebrating", "搞定啦！", "", "", s.agent.CurrentSessionID(), "chat")
 		s.SchedulePetIdleReset(3 * time.Second)
 		s.CaptureMemoryCandidatesAsync(s.agent.CurrentSessionID(), message)
+		if time.Since(runStarted) >= 30*time.Second {
+			s.addNotice("chat_done", "对话任务已完成", truncateRunes(message, 80), s.agent.CurrentSessionID())
+		}
 	}
 	sendEvent("metrics", s.agent.GetMetrics())
 	sendEvent("context", map[string]int{

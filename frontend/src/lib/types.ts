@@ -142,7 +142,8 @@ export interface CostEventData {
 export type ChatEntry =
   | { kind: 'user'; data: UserMessageData }
   | { kind: 'assistant'; data: AssistantTurnData }
-  | { kind: 'dryrun'; data: DryRunNoticeData };
+  | { kind: 'dryrun'; data: DryRunNoticeData }
+  | { kind: 'proactive'; data: ProactiveMessageData };
 
 export interface LiveStep {
   title?: string;
@@ -177,6 +178,136 @@ export interface PlanApprovalPayload {
   plan_id: string;
   phase: string;
   plan: string;
+}
+
+/* ---------- 反问式需求摸底（interview，与 web 同契约） ---------- */
+
+export type InterviewStage =
+  | 'intake'
+  | 'decompose'
+  | 'questioning'
+  | 'planning'
+  | 'confirming'
+  | 'ready'
+  | 'aborted'
+  | string;
+
+export interface InterviewOption {
+  id: string;
+  label: string;
+  /** 契约字段；core interview.Option 的同义字段为 explanation，两者都兼容。 */
+  description?: string;
+  explanation?: string;
+}
+
+export interface InterviewQuestion {
+  decision_id: string;
+  question: string;
+  why?: string;
+  options?: InterviewOption[];
+  /** 术语 -> 通俗解释 */
+  terms?: Record<string, string>;
+  /** 含本题在内还剩的问题数（后端未给时不展示进度） */
+  remaining?: number;
+  default?: string;
+}
+
+export interface InterviewAnswer {
+  decision_id: string;
+  value: string;
+  label?: string;
+  source?: 'chosen' | 'free' | 'assumed' | 'skipped' | string;
+}
+
+export interface RequirementSheet {
+  goal: string;
+  decisions?: InterviewAnswer[];
+  /** 默认值假设项，执行时需留意 */
+  undecided?: string[];
+  created_at?: string;
+}
+
+export interface InterviewPlanStep {
+  title: string;
+  detail?: string;
+  depends_on?: string[];
+  acceptance?: string;
+}
+
+/** 对应 core interview.Plan 的 JSON 字段。 */
+export interface InterviewPlan {
+  goal: string;
+  in_scope?: string[];
+  out_of_scope?: string[];
+  steps: InterviewPlanStep[];
+  tradeoffs?: string[];
+  acceptance?: string[];
+  risks?: string[];
+}
+
+export interface InterviewResponse {
+  interview_id: string;
+  stage: InterviewStage;
+  question?: InterviewQuestion | null;
+  sheet?: RequirementSheet | null;
+  plan?: InterviewPlan | null;
+  /** 后端降级（如未配置模型拆解、走模板计划）时为 true，UI 须明示 */
+  degraded?: boolean;
+  execution_prompt?: string;
+  message?: string;
+}
+
+/** 前端维护的一次访谈状态（对话流内嵌卡片的数据源）。 */
+export interface InterviewState {
+  interviewId: string;
+  goal: string;
+  stage: InterviewStage;
+  question?: InterviewQuestion | null;
+  sheet?: RequirementSheet | null;
+  plan?: InterviewPlan | null;
+  degraded?: boolean;
+  busy: boolean;
+  error?: string;
+}
+
+/* ---------- 主动唤醒（proactive） ---------- */
+
+/** Wails 事件 proactive:message 的载荷归一化结果。 */
+export interface ProactiveMessageData {
+  id: string;
+  title: string;
+  body: string;
+  session_id?: string;
+  /** 毫秒时间戳（事件 created_at 归一化到毫秒） */
+  at: number;
+}
+
+/* ---------- 铃铛（运行中任务 + 完成提醒） ---------- */
+
+export interface BellRunningTask {
+  id: string;
+  title: string;
+  kind?: string;
+  status: string;
+  /** ISO 字符串或 epoch（秒/毫秒），前端统一归一化 */
+  started_at: string | number;
+  session_id?: string;
+}
+
+export interface BellNotice {
+  id: string;
+  title: string;
+  body?: string;
+  kind?: string;
+  created_at: string | number;
+  session_id?: string;
+  read: boolean;
+}
+
+export interface BellResponse {
+  running: BellRunningTask[];
+  notices: BellNotice[];
+  unread: number;
 }
 
 export interface ModelEndpoint {

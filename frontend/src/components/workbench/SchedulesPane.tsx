@@ -277,8 +277,8 @@ export function SchedulesPane() {
                         className={cn(
                           'rounded px-1.5 py-0.5 text-[10px]',
                           job.last_status === 'ok'
-                            ? 'bg-emerald-500/15 text-emerald-400'
-                            : 'bg-red-500/15 text-red-400'
+                            ? 'bg-[var(--success)]/15 text-[var(--success)]'
+                            : 'bg-[var(--danger)]/15 text-[var(--danger)]'
                         )}
                       >
                         {job.last_status === 'ok' ? '成功' : '异常'}
@@ -303,7 +303,7 @@ export function SchedulesPane() {
                       type="button"
                       onClick={() => void handleDelete(job.id)}
                       title="删除任务"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-red-500/15 hover:text-red-400 cursor-pointer"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--danger)]/15 hover:text-[var(--danger)] cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -315,7 +315,7 @@ export function SchedulesPane() {
                 {(job.next_run_at || job.last_error) && (
                   <div className="flex flex-wrap items-center gap-3 text-[10px] text-[var(--text-muted)]">
                     {job.next_run_at && <span>下次执行: {new Date(job.next_run_at).toLocaleString()}</span>}
-                    {job.last_error && <span className="text-red-400">错误: {job.last_error}</span>}
+                    {job.last_error && <span className="text-[var(--danger)]">错误: {job.last_error}</span>}
                   </div>
                 )}
               </div>

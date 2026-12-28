@@ -375,7 +375,7 @@ export function WorkspaceBrowserModal() {
                     onClick={() => void browse(d.path)}
                     className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
-                    <Folder className="h-3.5 w-3.5 text-amber-400" />
+                    <Folder className="h-3.5 w-3.5 text-[var(--warning)]" />
                     <span className="truncate">{d.name}</span>
                   </button>
                 ))}

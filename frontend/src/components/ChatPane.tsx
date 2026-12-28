@@ -30,6 +30,16 @@ import { toast } from 'sonner';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import { ComposerDock } from '@/components/ComposerDock';
+import {
+  AskUserCard,
+  BatchPreviewCard,
+  ConfirmCard,
+  PlanApprovalCard,
+  ProactiveCard,
+} from '@/components/ApprovalCards';
+import { InterviewCard } from '@/components/InterviewCard';
+import { DotNav } from '@/components/DotNav';
+import type { DotQuestion } from '@/components/DotNav';
 import { FlintLogo } from '@/components/FlintLogo';
 import { cn, fmtStepDur, formatMaybeJSON, summarizeOutput, toolMeta } from '@/lib/utils';
 import type { AssistantTurnData, DryRunNoticeData, ToolGroup, UserMessageData } from '@/lib/types';
@@ -110,11 +120,7 @@ function ToolGroupRow({ group }: { group: ToolGroup }) {
 
   return (
     <div
-      className={cn(
-        'rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors',
-        phase === 'error' && 'border-red-500/30 bg-red-500/5',
-        phase === 'denied' && 'border-amber-500/30 bg-amber-500/5'
-      )}
+      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors"
     >
       <button
         type="button"
@@ -123,10 +129,10 @@ function ToolGroupRow({ group }: { group: ToolGroup }) {
       >
         <div className="flex min-w-0 items-center gap-2">
           {phase === 'start' && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />}
-          {phase === 'confirm' && <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
-          {phase === 'done' && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
-          {phase === 'error' && <XCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />}
-          {phase === 'denied' && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
+          {phase === 'confirm' && <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+          {phase === 'done' && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />}
+          {phase === 'error' && <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />}
+          {phase === 'denied' && <AlertCircle className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]" />}
 
           <span className="font-medium text-[var(--text-primary)]">{toolMeta(group.name).label}</span>
           {calls.length > 1 && (
@@ -190,7 +196,7 @@ function ToolGroupRow({ group }: { group: ToolGroup }) {
 function UserBubble({ data }: { data: UserMessageData }) {
   const { rollbackToTurn, busy } = useFlintway();
   return (
-    <div className="fw-msg-in group w-full">
+    <div className="fw-msg-in group w-full" data-dotnav-anchor={data.id}>
       <div className="flex w-full flex-col items-start space-y-2">
         <div className="w-full rounded-2xl bg-[var(--bg-user-bubble)] px-4 py-3 text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
           {data.content}
@@ -241,14 +247,12 @@ function UserBubble({ data }: { data: UserMessageData }) {
 // 与聊天轮次解耦（侧栏点"提交并验证"也会出现在这里）。
 function DryRunNotice({ data }: { data: DryRunNoticeData }) {
   const ev = data.event;
-  const tone =
-    ev.phase === 'rollback'
-      ? 'border-red-500/30 bg-red-500/10 text-red-300'
+  const iconTone =
+    ev.phase === 'rollback' || (ev.phase === 'verify' && !ev.verify?.ok)
+      ? 'text-[var(--danger)]'
       : ev.phase === 'committed' || (ev.phase === 'verify' && ev.verify?.ok)
-        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-        : ev.phase === 'verify'
-          ? 'border-red-500/30 bg-red-500/10 text-red-300'
-          : 'border-sky-500/30 bg-sky-500/10 text-sky-300';
+        ? 'text-[var(--success)]'
+        : 'text-[var(--accent)]';
   const Icon =
     ev.phase === 'rollback' || (ev.phase === 'verify' && !ev.verify?.ok)
       ? ShieldAlert
@@ -270,9 +274,9 @@ function DryRunNotice({ data }: { data: DryRunNoticeData }) {
             : `预演提交完成：${n} 项已写入`;
   return (
     <div className="flex justify-center">
-      <div className={cn('flex max-w-[90%] flex-col gap-1 rounded-lg border px-2.5 py-1.5 text-[11px]', tone)}>
+      <div className="flex max-w-[90%] flex-col gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] text-[var(--text-secondary)]">
         <div className="flex items-center gap-1.5">
-          <Icon className="h-3.5 w-3.5 shrink-0" />
+          <Icon className={cn('h-3.5 w-3.5 shrink-0', iconTone)} />
           <span>{title}</span>
         </div>
         {(ev.rollback_errors?.length ?? 0) > 0 && (
@@ -487,8 +491,9 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
         ) : null}
 
         {data.status === 'error' && data.error && (
-          <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
-            {data.error}
+          <div className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
+            <span>{data.error}</span>
           </div>
         )}
 
@@ -507,7 +512,7 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
                 onClick={handleCopy}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
-                {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                {copied ? <Check className="h-3 w-3 text-[var(--success)]" /> : <Copy className="h-3 w-3" />}
                 <span>复制</span>
               </button>
             )}
@@ -545,6 +550,10 @@ export function ChatPane() {
     liveSteps,
     entries,
     sendMessage,
+    interview,
+    pendingConfirm,
+    pendingPlan,
+    pendingAsk,
   } = useFlintway();
 
   const [stepsOpen, setStepsOpen] = useState(true);
@@ -558,7 +567,7 @@ export function ChatPane() {
 
   useEffect(() => {
     if (autoScroll) scrollToBottom();
-  }, [entries, autoScroll]);
+  }, [entries, autoScroll, interview, pendingConfirm, pendingPlan, pendingAsk]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -568,6 +577,29 @@ export function ChatPane() {
   };
 
   const visibleTabs = sessionTabs.filter((id) => sessions.some((s) => s.id === id));
+
+  // 圆点导航：一问一圆点。状态取该问之后的 assistant 轮次（失败/工具待审批/生成中）；
+  // 审批/计划/提问/反问卡片是全局单例、渲染在对话流尾，归到最后一问标琥珀待处理。
+  const dotQuestions = useMemo<DotQuestion[]>(() => {
+    const qs: DotQuestion[] = [];
+    for (const entry of entries) {
+      if (entry.kind === 'user') {
+        qs.push({ id: entry.data.id, content: entry.data.content, status: 'done' });
+      } else if (entry.kind === 'assistant' && qs.length > 0) {
+        const q = qs[qs.length - 1];
+        if (!q.at && entry.data.startedAt) q.at = entry.data.startedAt;
+        if (entry.data.status === 'error') q.status = 'failed';
+        else if (entry.data.toolGroups.some((g) => g.calls.some((c) => c.phase === 'confirm')))
+          q.status = 'pending';
+        else if (entry.data.status === 'streaming' && q.status === 'done') q.status = 'streaming';
+      }
+    }
+    if (qs.length > 0 && (pendingConfirm || pendingPlan || pendingAsk || interview)) {
+      const last = qs[qs.length - 1];
+      if (last.status !== 'failed') last.status = 'pending';
+    }
+    return qs;
+  }, [entries, pendingConfirm, pendingPlan, pendingAsk, interview]);
 
   return (
     <div className="relative flex flex-1 flex-col overflow-hidden bg-[var(--bg-base)]">
@@ -617,11 +649,11 @@ export function ChatPane() {
               {liveSteps.map((st, idx) => (
                 <div key={idx} className="flex items-center gap-2 text-xs">
                   {st.status === 'done' ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
                   ) : st.status === 'in_progress' ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
                   ) : st.status === 'failed' ? (
-                    <XCircle className="h-3.5 w-3.5 shrink-0 text-red-400" />
+                    <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
                   ) : (
                     <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-[var(--border-strong)]" />
                   )}
@@ -643,15 +675,16 @@ export function ChatPane() {
         </div>
       )}
 
-      {/* Chat Scroll Area */}
+      {/* Chat Scroll Area（外层 relative 供圆点导航轨道绝对定位） */}
+      <div className="relative flex min-h-0 flex-1">
       <div
         ref={scrollRef}
         onScroll={handleScroll}
         className="flex-1 overflow-y-auto px-4 py-6"
       >
         <div className="mx-auto max-w-[760px] space-y-6">
-          {entries.length === 0 ? (
-            <section className="fw-msg-in flex flex-col items-center justify-center py-10 text-center">
+          {entries.length === 0 && !interview && !pendingConfirm && !pendingPlan && !pendingAsk ? (
+            <section className="fw-msg-in fw-hero-glow flex flex-col items-center justify-center rounded-3xl py-10 text-center">
               <div
                 title="悬停触发线性重绘 · 点击擦出火石火花"
                 className="fw-logo-trigger fw-hero-float mb-5 flex h-14 w-14 items-center justify-center text-[var(--text-primary)]"
@@ -668,7 +701,7 @@ export function ChatPane() {
 
               {/* 首次使用极简模型配置引导（未配置模型时展示） */}
               {!currentModel && (
-                <div className="mt-5 flex w-full max-w-lg items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-4 py-3 text-left">
+                <div className="mt-5 flex w-full max-w-lg items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-card)] text-left">
                   <div className="flex items-center gap-2.5">
                     <Cpu className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                     <div>
@@ -699,7 +732,7 @@ export function ChatPane() {
                       key={card.title}
                       type="button"
                       onClick={() => void sendMessage(card.prompt)}
-                      className="fw-card-lift group rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-left hover:border-[var(--accent)]/40 cursor-pointer"
+                      className="fw-card-lift group rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-left hover:border-[var(--border-strong)] cursor-pointer"
                     >
                       <div className="flex items-center justify-between text-[13px] font-medium text-[var(--text-primary)]">
                         <span>{card.title}</span>
@@ -712,18 +745,35 @@ export function ChatPane() {
               </div>
             </section>
           ) : (
-            entries.map((entry) => {
-              if (entry.kind === 'dryrun') {
-                return <DryRunNotice key={entry.data.id} data={entry.data} />;
-              }
-              return entry.kind === 'user' ? (
-                <UserBubble key={entry.data.id} data={entry.data} />
-              ) : (
-                <AssistantBubble key={entry.data.id} data={entry.data} />
-              );
-            })
+            <>
+              {entries.map((entry) => {
+                if (entry.kind === 'dryrun') {
+                  return <DryRunNotice key={entry.data.id} data={entry.data} />;
+                }
+                if (entry.kind === 'proactive') {
+                  return <ProactiveCard key={entry.data.id} data={entry.data} />;
+                }
+                return entry.kind === 'user' ? (
+                  <UserBubble key={entry.data.id} data={entry.data} />
+                ) : (
+                  <AssistantBubble key={entry.data.id} data={entry.data} />
+                );
+              })}
+              {/* 反问/审批/计划/提问/批处理卡片进对话流（与 web 一致） */}
+              <InterviewCard />
+              <ConfirmCard />
+              <PlanApprovalCard />
+              <AskUserCard />
+              <BatchPreviewCard />
+            </>
           )}
         </div>
+      </div>
+      <DotNav
+        questions={dotQuestions}
+        scrollRef={scrollRef}
+        onNavigate={() => setAutoScroll(false)}
+      />
       </div>
 
       {!autoScroll && entries.length > 0 && (

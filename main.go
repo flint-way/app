@@ -64,7 +64,10 @@ func main() {
 			application.NewService(wailsBridge),
 		},
 		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: true,
+			// 主窗口关闭只隐藏、托盘/桌宠常驻（见下方 WindowClosing
+			// hook）：最后一个窗口关闭不退出进程，与 Windows 行为一致；
+			// 真正退出走托盘菜单「退出 Flintway」/ Cmd+Q。
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
 		},
 	})
 	wailsBridge.SetEmitter(func(name string, data any) {
@@ -80,12 +83,12 @@ func main() {
 	}
 
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title:    "Flintway",
-		Width:    width,
-		Height:   height,
-		MinWidth: 960,
+		Title:     "Flintway",
+		Width:     width,
+		Height:    height,
+		MinWidth:  960,
 		MinHeight: 600,
-		Hidden:   silentStart,
+		Hidden:    silentStart,
 		// 无边框：使用页面内的 .titlebar 作为标题栏（含品牌、会话路径与窗控按钮），
 		// 由 ui/assets 里的 --wails-draggable 拖拽区负责移动窗口。
 		Frameless:        true,

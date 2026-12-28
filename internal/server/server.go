@@ -1,15 +1,16 @@
 package server
 
 import (
-	"github.com/flint-way/app/internal/store"
-	"github.com/flint-way/app/internal/tools"
-	"github.com/flint-way/app/internal/ui"
-	agent2 "github.com/flint-way/core/agent"
-	"github.com/flint-way/core/scheduler"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/flint-way/app/internal/store"
+	"github.com/flint-way/app/internal/tools"
+	"github.com/flint-way/app/internal/ui"
+	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/proactive"
+	"github.com/flint-way/core/scheduler"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -173,6 +174,33 @@ type Server struct {
 	assistantDB     *store.AssistantDB
 	assistantDBPath string
 	indexer         *PersonalIndexer
+
+	// 反问+计划（core/interview）：懒初始化，interviewPath 仅测试注入。
+	interviewMu   sync.Mutex
+	interviewSvc  *interviewService
+	interviewPath string
+
+	// 铃铛（运行中任务 + 完成提醒）：bellPath 仅测试注入。
+	bellMu    sync.Mutex
+	bellStore *bellStore
+	bellPath  string
+	startedAt time.Time
+	bellCtx   context.Context
+	bellStop  context.CancelFunc
+
+	// 主动唤醒（core/proactive Engine）：Server 启动即跑，Close 停。
+	proactiveMu        sync.Mutex
+	proactiveEngine    *proactive.Engine
+	proactiveEventTrig *proactive.EventTrigger
+	proactiveTaskTrig  *proactive.TaskDoneTrigger
+	proactiveRunCancel context.CancelFunc
+	proactiveNow       func() time.Time // 仅测试注入时钟
+	completerOverride  modelCompleter   // 仅测试注入模型补全器
+
+	// 当前 chat stream 运行登记（铃铛展示 + 停止/取消）。
+	chatRunMu     sync.Mutex
+	chatRunID     string
+	chatRunCancel context.CancelFunc
 }
 
 // New 创建统一服务实例，mode 通常为 "web" 或 "desktop"。
@@ -226,11 +254,21 @@ func New(ag *agent2.Agent, mode string) *Server {
 		_ = ag.Register(&personalMemoryTool{srv: s})
 		_ = ag.Register(&personalTodoTool{srv: s})
 	}
+	// 主动唤醒常驻后台 + 铃铛后台任务 watcher：Server 启动即跑，Close 停。
+	s.startedAt = time.Now()
+	s.bellCtx, s.bellStop = context.WithCancel(context.Background())
+	s.startBellWatcher(s.bellCtx)
+	s.startProactiveCore()
 	return s
 }
 
 // Close 释放服务持有的后台订阅、数据库与外部 MCP 进程。
 func (s *Server) Close() {
+	s.stopProactiveCore()
+	if s.bellStop != nil {
+		s.bellStop()
+		s.bellStop = nil
+	}
 	s.closeAllMCPServers()
 	if s.sched != nil {
 		s.sched.Stop()
@@ -355,7 +393,7 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 				"body":              "工具 " + call.Function.Name + " 等待确认执行",
 				"only_if_unfocused": true,
 			})
-			s.SetPetState("waiting_approval", "需要你确认："+call.Function.Name, call.Function.Name, "")
+			s.SetPetStateAction("waiting_approval", "需要你确认："+call.Function.Name, call.Function.Name, "", s.agent.CurrentSessionID(), "approval")
 			defer s.callHost("tray.status", map[string]any{"tooltip": "Flintway"})
 
 			cleanup := func() {
@@ -401,7 +439,7 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 				"body":              "请确认实施计划后继续执行",
 				"only_if_unfocused": true,
 			})
-			s.SetPetState("waiting_approval", "计划已就绪，请审批~", "", "")
+			s.SetPetStateAction("waiting_approval", "计划已就绪，请审批~", "", "", s.agent.CurrentSessionID(), "approval")
 			cleanup := func() {
 				s.confirmMu.Lock()
 				delete(s.planApprovals, pid)
@@ -444,7 +482,7 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 				"body":              "请回到窗口选择或输入回答",
 				"only_if_unfocused": true,
 			})
-			s.SetPetState("waiting_approval", "有个问题想问你~", "ask_user", "")
+			s.SetPetStateAction("waiting_approval", "有个问题想问你~", "ask_user", "", s.agent.CurrentSessionID(), "approval")
 			cleanup := func() {
 				s.confirmMu.Lock()
 				delete(s.askUsers, aid)
@@ -489,6 +527,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/chat/stream", s.handleChatStream)
 	mux.HandleFunc("POST /api/chat/queue", s.handleChatQueue)
 	mux.HandleFunc("POST /api/chat/preempt", s.handleChatPreempt)
+	mux.HandleFunc("POST /api/chat/stop", s.handleChatStop)
+	mux.HandleFunc("POST /api/interview/start", s.handleInterviewStart)
+	mux.HandleFunc("POST /api/interview/answer", s.handleInterviewAnswer)
+	mux.HandleFunc("POST /api/interview/just-do-it", s.handleInterviewJustDoIt)
+	mux.HandleFunc("POST /api/interview/confirm", s.handleInterviewConfirm)
+	mux.HandleFunc("GET /api/bell", s.handleBellGet)
+	mux.HandleFunc("POST /api/bell/tasks/{id}/cancel", s.handleBellTaskCancel)
+	mux.HandleFunc("POST /api/bell/notices/read", s.handleBellNoticesRead)
 	mux.HandleFunc("DELETE /api/chat/queue", s.handleChatQueueClear)
 	mux.HandleFunc("GET /api/master", s.handleMasterGet)
 	mux.HandleFunc("POST /api/master", s.handleMasterSet)
@@ -532,6 +578,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/knowledge/sources", s.handleKnowledgeSourceDelete)
 	mux.HandleFunc("POST /api/knowledge/reindex", s.handleKnowledgeReindex)
 	mux.HandleFunc("GET /api/knowledge/search", s.handleKnowledgeSearch)
+	mux.HandleFunc("POST /api/proactive/trigger", s.handleProactiveTrigger)
 	mux.HandleFunc("GET /api/proactive/briefing", s.handleProactiveBriefing)
 	mux.HandleFunc("GET /api/proactive/health", s.handleProactiveHealth)
 	mux.HandleFunc("GET /api/proactive/memory-candidates", s.handleMemoryCandidatesList)
@@ -551,6 +598,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/pet/state", s.handlePetStateGet)
 	mux.HandleFunc("POST /api/pet/config", s.handlePetConfigPost)
 	mux.HandleFunc("POST /api/pet/toggle", s.handlePetToggle)
+	mux.HandleFunc("POST /api/pet/open", s.handlePetOpen)
 	mux.HandleFunc("GET /api/metrics", s.handleMetrics)
 	mux.HandleFunc("GET /api/cost", s.handleCost)
 	mux.HandleFunc("GET /api/tools", s.handleTools)

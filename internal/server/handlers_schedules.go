@@ -54,6 +54,17 @@ func (s *Server) initScheduler() {
 		}
 		runCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
+		// 铃铛运行态（kind=schedule）；取消走 agent 硬中断。
+		unregisterBell := s.registerBellRun(BellRunning{
+			ID:        fmt.Sprintf("schedule_%s_%d", job.ID, time.Now().UnixNano()),
+			Title:     truncateRunes(job.Name, 60),
+			Kind:      "schedule",
+			SessionID: s.agent.CurrentSessionID(),
+		}, func() bool {
+			cancel()
+			return s.agent.Interrupt("铃铛取消定时任务")
+		})
+		defer unregisterBell()
 		out, err := s.agent.Run(runCtx, job.Prompt)
 		summary := strings.TrimSpace(out)
 		if len([]rune(summary)) > 160 {
@@ -71,15 +82,21 @@ func (s *Server) initScheduler() {
 				"summary":  summary,
 			},
 		})
-		if h := s.currentHost(); h != nil && h.Available() {
-			title := "Flintway 定时任务完成: " + job.Name
-			if err != nil {
-				title = "Flintway 定时任务失败: " + job.Name
-			}
-			_, _ = h.Call("notify.send", map[string]any{
-				"title": title,
-				"body":  summary,
-			})
+		// 完成提醒：铃铛 notice + 桌宠气泡 + proactive task_done 触发
+		// （toast 经门控投递，免打扰时段只进铃铛不打扰）。
+		sessionID := s.agent.CurrentSessionID()
+		if err == nil {
+			s.addNotice("schedule_done", "定时任务完成："+job.Name, summary, sessionID)
+			s.SetPetStateActionIfIdle("celebrating", "定时任务完成："+truncateRunes(job.Name, 30), sessionID, "schedule")
+			s.SchedulePetIdleReset(4 * time.Second)
+			s.triggerProactiveTaskDone("schedule:"+job.ID+":"+fmt.Sprint(time.Now().Unix()),
+				"定时任务完成："+job.Name+"。"+summary, nil)
+		} else {
+			s.addNotice("schedule_failed", "定时任务失败："+job.Name, summary, sessionID)
+			s.SetPetStateActionIfIdle("confused", "定时任务失败："+truncateRunes(job.Name, 30), sessionID, "schedule")
+			s.SchedulePetIdleReset(4 * time.Second)
+			s.triggerProactiveTaskDone("schedule:"+job.ID+":"+fmt.Sprint(time.Now().Unix()),
+				"定时任务失败："+job.Name, err)
 		}
 		return out, err
 	}

@@ -30,6 +30,18 @@ type PetState struct {
 	X             int    `json:"x,omitempty"`
 	Y             int    `json:"y,omitempty"`
 	UpdatedAt     int64  `json:"updated_at"`
+	// 气泡点击动作：点气泡/团子时经 POST /api/pet/open 唤起主窗口并
+	// 跳到对应对话。kind: proactive | task | chat | schedule。
+	// 嵌套 action 为前端契约形态，扁平字段为兼容冗余。
+	Action          *PetAction `json:"action,omitempty"`
+	ActionSessionID string     `json:"action_session_id,omitempty"`
+	ActionKind      string     `json:"action_kind,omitempty"`
+}
+
+// PetAction 桌宠气泡点击动作（跳对应对话）。
+type PetAction struct {
+	SessionID string `json:"session_id"`
+	Kind      string `json:"kind"`
 }
 
 func defaultPetState() PetState {
@@ -112,7 +124,17 @@ func (s *Server) listPetSkins() []PetSkin {
 }
 
 // SetPetState 更新桌面动漫伴侣行为状态并推送给前端（带高频防抖）。
+// 普通状态更新会清掉气泡点击动作；带动作的提醒用 SetPetStateAction。
 func (s *Server) SetPetState(state, bubble, toolName, detail string) {
+	s.setPetState(state, bubble, toolName, detail, "", "")
+}
+
+// SetPetStateAction 同 SetPetState，并给气泡挂点击动作（跳对应对话）。
+func (s *Server) SetPetStateAction(state, bubble, toolName, detail, actionSessionID, actionKind string) {
+	s.setPetState(state, bubble, toolName, detail, actionSessionID, actionKind)
+}
+
+func (s *Server) setPetState(state, bubble, toolName, detail, actionSessionID, actionKind string) {
 	now := time.Now()
 	s.petMu.Lock()
 	s.loadPetLocked()
@@ -121,6 +143,7 @@ func (s *Server) SetPetState(state, bubble, toolName, detail string) {
 		nextBubble = ""
 	}
 	if s.petState.State == state && s.petState.Bubble == nextBubble && s.petState.ToolName == toolName &&
+		s.petState.ActionSessionID == actionSessionID && s.petState.ActionKind == actionKind &&
 		now.Sub(s.petLastActive) < 300*time.Millisecond {
 		s.petMu.Unlock()
 		return
@@ -129,6 +152,13 @@ func (s *Server) SetPetState(state, bubble, toolName, detail string) {
 	s.petState.Bubble = nextBubble
 	s.petState.ToolName = toolName
 	s.petState.Detail = detail
+	s.petState.ActionSessionID = actionSessionID
+	s.petState.ActionKind = actionKind
+	if actionSessionID != "" || actionKind != "" {
+		s.petState.Action = &PetAction{SessionID: actionSessionID, Kind: actionKind}
+	} else {
+		s.petState.Action = nil
+	}
 	s.petState.UpdatedAt = now.UnixMilli()
 	s.petLastActive = now
 	snap := s.petState
@@ -162,6 +192,18 @@ func (s *Server) SetPetStateIfIdle(state, bubble string) {
 	}
 }
 
+// SetPetStateActionIfIdle 同 SetPetStateIfIdle，气泡带点击动作
+// （proactive 气泡、后台任务完成提醒等不打断进行中动作的场景）。
+func (s *Server) SetPetStateActionIfIdle(state, bubble, actionSessionID, actionKind string) {
+	s.petMu.Lock()
+	s.loadPetLocked()
+	cur := s.petState.State
+	s.petMu.Unlock()
+	if cur == "idle" || cur == "sleeping" || cur == "celebrating" || cur == "confused" || cur == "talking" {
+		s.SetPetStateAction(state, bubble, "", "", actionSessionID, actionKind)
+	}
+}
+
 // SchedulePetIdleReset 在完成/报错后延时恢复为 idle，避免动作一闪而过。
 func (s *Server) SchedulePetIdleReset(delay time.Duration) {
 	go func() {
@@ -170,7 +212,7 @@ func (s *Server) SchedulePetIdleReset(delay time.Duration) {
 		s.loadPetLocked()
 		cur := s.petState.State
 		s.petMu.Unlock()
-		if cur == "celebrating" || cur == "confused" || cur == "listening" {
+		if cur == "celebrating" || cur == "confused" || cur == "listening" || cur == "talking" {
 			s.SetPetState("idle", "", "", "")
 		}
 	}()
@@ -293,4 +335,39 @@ func (s *Server) handlePetToggle(w http.ResponseWriter, r *http.Request) {
 	s.petMu.Unlock()
 	s.emitWailsEvent("pet:state", snap)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "visible": visible, "state": snap})
+}
+
+// handlePetOpen 点桌宠气泡/团子：唤起主窗口并通知前端跳到对应对话。
+// POST /api/pet/open {session_id, kind}
+// kind: proactive | task | chat | schedule（可空）。无桌面宿主时仍发
+// app:navigate 事件（Web 端前端可据此跳转），ok 恒 true。
+func (s *Server) handlePetOpen(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SessionID string `json:"session_id"`
+		Kind      string `json:"kind"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	sessionID := strings.TrimSpace(req.SessionID)
+	kind := strings.TrimSpace(req.Kind)
+	// 未带参数时回退到当前气泡动作（前端只点团子不传参也能跳）。
+	if sessionID == "" && kind == "" {
+		s.petMu.Lock()
+		s.loadPetLocked()
+		sessionID = s.petState.ActionSessionID
+		kind = s.petState.ActionKind
+		s.petMu.Unlock()
+	}
+	s.callHost("window.showMain", nil)
+	s.emitWailsEvent("app:navigate", map[string]any{
+		"session_id": sessionID,
+		"kind":       kind,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"session_id": sessionID,
+		"kind":       kind,
+	})
 }

@@ -45,9 +45,9 @@ export function FlintLogo({
     >
       <defs>
         <linearGradient id={idSpark} x1="38" y1="10" x2="58" y2="30" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#f59e0b" />
-          <stop offset="55%" stopColor="#d97757" />
-          <stop offset="100%" stopColor="#c96442" />
+          <stop offset="0%" stopColor="#fbbf24" />
+          <stop offset="55%" stopColor="#f59e0b" />
+          <stop offset="100%" stopColor="#d97706" />
         </linearGradient>
       </defs>
 

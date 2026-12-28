@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1280" y2="760" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#09090b"/><stop offset="100%" stop-color="#141210"/></linearGradient></defs>
+<rect width="1280" height="760" fill="url(#bg)"/>
+<text x="640" y="52" text-anchor="middle" font-size="30" font-weight="800" fill="#fafafa">flint-way/app 架构</text>
+<text x="640" y="82" text-anchor="middle" font-size="15" fill="#f59e0b">常驻桌面 · 本地优先 · Windows / macOS</text>
+<text x="48" y="106" font-size="14" font-weight="700" fill="#71717a">你看到的</text>
+<rect x="48.0" y="118" width="278.0" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="187.0" y="152" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">主窗口 + 铃铛</text>
+<text x="187.0" y="178" text-anchor="middle" font-size="14" fill="#a1a1aa">对话 · 计划清单</text>
+<text x="187.0" y="200" text-anchor="middle" font-size="14" fill="#a1a1aa">运行中任务/完成提醒</text>
+<rect x="350.0" y="118" width="278.0" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="489.0" y="152" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">Alt+Space Quick-Ask</text>
+<text x="489.0" y="178" text-anchor="middle" font-size="14" fill="#a1a1aa">悬浮速问条</text>
+<text x="489.0" y="200" text-anchor="middle" font-size="14" fill="#a1a1aa">随叫随到</text>
+<rect x="652.0" y="118" width="278.0" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="791.0" y="152" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">火花团子桌宠</text>
+<text x="791.0" y="178" text-anchor="middle" font-size="14" fill="#a1a1aa">agent 本体化身</text>
+<text x="791.0" y="200" text-anchor="middle" font-size="14" fill="#a1a1aa">气泡主动冒泡</text>
+<rect x="954.0" y="118" width="278.0" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="1093.0" y="152" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">托盘 + 原生 Toast</text>
+<text x="1093.0" y="178" text-anchor="middle" font-size="14" fill="#a1a1aa">关窗不退出</text>
+<text x="1093.0" y="200" text-anchor="middle" font-size="14" fill="#a1a1aa">系统通知投递</text>
+<text x="48" y="296" font-size="14" font-weight="700" fill="#71717a">桌面外壳（Wails v3）</text>
+<rect x="48.0" y="308" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="237.33333333333334" y="342" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">Wails IPC 桥</text>
+<text x="237.33333333333334" y="368" text-anchor="middle" font-size="14" fill="#a1a1aa">零本地 HTTP 端口</text>
+<text x="237.33333333333334" y="390" text-anchor="middle" font-size="14" fill="#a1a1aa">Service + Events</text>
+<rect x="450.6666666666667" y="308" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="640.0" y="342" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">本地个人中枢</text>
+<text x="640.0" y="368" text-anchor="middle" font-size="14" fill="#a1a1aa">记忆 · 待办 · cron</text>
+<text x="640.0" y="390" text-anchor="middle" font-size="14" fill="#a1a1aa">剪贴板监听 · 晨报巡检</text>
+<rect x="853.3333333333334" y="308" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="1042.6666666666667" y="342" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">MCP 管理 + PC 工具</text>
+<text x="1042.6666666666667" y="368" text-anchor="middle" font-size="14" fill="#a1a1aa">stdio / Streamable HTTP</text>
+<text x="1042.6666666666667" y="390" text-anchor="middle" font-size="14" fill="#a1a1aa">截屏 · 搜索 · 文档读取</text>
+<text x="48" y="466" font-size="14" font-weight="700" fill="#71717a">内核 flint-way/core</text>
+<rect x="48.0" y="478" width="378.6666666666667" height="100" rx="14" fill="#1c1917" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="237.33333333333334" y="512" text-anchor="middle" font-size="19" font-weight="700" fill="#fbbf24">反问 interview</text>
+<text x="237.33333333333334" y="538" text-anchor="middle" font-size="14" fill="#a1a1aa">先问清 · 计划清单</text>
+<text x="237.33333333333334" y="560" text-anchor="middle" font-size="14" fill="#a1a1aa">你点头才执行</text>
+<rect x="450.6666666666667" y="478" width="378.6666666666667" height="100" rx="14" fill="#1c1917" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="640.0" y="512" text-anchor="middle" font-size="19" font-weight="700" fill="#fbbf24">主动唤醒 proactive</text>
+<text x="640.0" y="538" text-anchor="middle" font-size="14" fill="#a1a1aa">cron/事件/任务完成</text>
+<text x="640.0" y="560" text-anchor="middle" font-size="14" fill="#a1a1aa">打扰门控后投递</text>
+<rect x="853.3333333333334" y="478" width="378.6666666666667" height="100" rx="14" fill="#1c1917" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="1042.6666666666667" y="512" text-anchor="middle" font-size="19" font-weight="700" fill="#fbbf24">抢占 + 风控</text>
+<text x="1042.6666666666667" y="538" text-anchor="middle" font-size="14" fill="#a1a1aa">随时插话改向</text>
+<text x="1042.6666666666667" y="560" text-anchor="middle" font-size="14" fill="#a1a1aa">审批人话化 · 可回滚</text>
+<text x="48" y="636" font-size="14" font-weight="700" fill="#71717a">外部与本地数据</text>
+<rect x="48.0" y="648" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="237.33333333333334" y="682" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">模型 API（直连）</text>
+<text x="237.33333333333334" y="708" text-anchor="middle" font-size="14" fill="#a1a1aa">OpenAI / Anthropic / Gemini</text>
+<text x="237.33333333333334" y="730" text-anchor="middle" font-size="14" fill="#a1a1aa">或任意兼容网关</text>
+<rect x="450.6666666666667" y="648" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="640.0" y="682" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">MCP Servers</text>
+<text x="640.0" y="708" text-anchor="middle" font-size="14" fill="#a1a1aa">你接入的工具进程</text>
+<text x="640.0" y="730" text-anchor="middle" font-size="14" fill="#a1a1aa">热插拔</text>
+<rect x="853.3333333333334" y="648" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="1042.6666666666667" y="682" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">本地数据</text>
+<text x="1042.6666666666667" y="708" text-anchor="middle" font-size="14" fill="#a1a1aa">SQLite · 记忆/会话</text>
+<text x="1042.6666666666667" y="730" text-anchor="middle" font-size="14" fill="#a1a1aa">不出本机</text>
+<line x1="640" y1="218" x2="640" y2="300" stroke="#f59e0b" stroke-width="2"/><path d="M634 298 L646 298 L640 308 Z" fill="#f59e0b"/><text x="652" y="268.0" font-size="13" fill="#fbbf24">IPC / 事件</text>
+<line x1="640" y1="408" x2="640" y2="470" stroke="#f59e0b" stroke-width="2"/><path d="M634 468 L646 468 L640 478 Z" fill="#f59e0b"/><text x="652" y="448.0" font-size="13" fill="#fbbf24">import core 内核</text>
+<line x1="640" y1="578" x2="640" y2="640" stroke="#f59e0b" stroke-width="2"/><path d="M634 638 L646 638 L640 648 Z" fill="#f59e0b"/><text x="652" y="618.0" font-size="13" fill="#fbbf24">直连 / 本地</text>
+</svg>

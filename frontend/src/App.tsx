@@ -22,8 +22,11 @@ import {
 } from '@/components/Modals';
 
 function WorkspaceShell() {
-  const { theme, caps, activeView, entries, proMode, sendMessage, setActiveView } = useFlintway();
-  const hasMessages = entries.some((e) => e.kind === 'user' || e.kind === 'assistant');
+  const { theme, caps, activeView, entries, proMode, sendMessage, setActiveView, interview, pendingConfirm, pendingPlan, pendingAsk } =
+    useFlintway();
+  const hasMessages =
+    entries.some((e) => e.kind === 'user' || e.kind === 'assistant' || e.kind === 'proactive') ||
+    Boolean(interview || pendingConfirm || pendingPlan || pendingAsk);
 
   useEffect(() => {
     return onWailsEvent<ClipboardEntry>('desktop:clipboard_suggest', (entry) => {

@@ -1,14 +1,24 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import hljs from 'highlight.js';
-import { AtSign, ExternalLink, FileCode2, GitCompare } from 'lucide-react';
+import { AtSign, Code2, ExternalLink, Eye, FileCode2, GitCompare } from 'lucide-react';
 import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { Button } from '@/components/ui/button';
+import { MarkdownRenderer } from '@/components/MarkdownRenderer';
+import { SandboxedPreviewFrame, previewKindForLang } from '@/components/PreviewCard';
 import { cn, guessLangFromPath } from '@/lib/utils';
 
 export function PreviewPane() {
   const { insertIntoComposer } = useUIStore();
   const { preview, caps, openInEditor } = useWorkbenchStore();
   const targetRef = useRef<HTMLDivElement | null>(null);
+  const [renderMode, setRenderMode] = useState<'preview' | 'code'>('preview');
+
+  // md/html/svg 文件可在右侧面板渲染预览（沙箱 iframe + CSP），也可切回源码
+  const filePreviewKind =
+    preview.kind === 'file'
+      ? previewKindForLang(preview.path.split('.').pop() || '')
+      : null;
+  const showRendered = Boolean(filePreviewKind) && renderMode === 'preview' && !preview.startLine;
 
   const lines = useMemo(() => {
     if (preview.kind === 'empty') return [];
@@ -51,7 +61,7 @@ export function PreviewPane() {
       <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5">
         <div className="flex min-w-0 items-center gap-1.5 text-xs">
           {preview.kind === 'diff' ? (
-            <GitCompare className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <GitCompare className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
           ) : (
             <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
           )}
@@ -66,6 +76,34 @@ export function PreviewPane() {
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {filePreviewKind && (
+            <div className="flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5">
+              <button
+                type="button"
+                onClick={() => setRenderMode('preview')}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] cursor-pointer',
+                  renderMode === 'preview'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-hover)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                <Eye className="h-3 w-3" /> 预览
+              </button>
+              <button
+                type="button"
+                onClick={() => setRenderMode('code')}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] cursor-pointer',
+                  renderMode === 'code'
+                    ? 'bg-[var(--accent-soft)] text-[var(--accent-hover)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                <Code2 className="h-3 w-3" /> 源码
+              </button>
+            </div>
+          )}
           {caps.desktopShell && (
             <Button
               variant="ghost"
@@ -86,13 +124,30 @@ export function PreviewPane() {
         </div>
       </div>
 
+      {showRendered && filePreviewKind ? (
+        filePreviewKind === 'markdown' ? (
+          <div className="flex-1 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+            <MarkdownRenderer content={preview.content} disablePreviewCards />
+          </div>
+        ) : (
+          <SandboxedPreviewFrame
+            kind={filePreviewKind}
+            code={preview.content}
+            title={preview.path}
+            className={cn(
+              'min-h-[320px] w-full flex-1 rounded-lg border border-[var(--border-subtle)]',
+              filePreviewKind === 'html' ? 'bg-white' : 'bg-[var(--bg-base)]'
+            )}
+          />
+        )
+      ) : (
       <div className="flex-1 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 font-mono text-[11px] leading-relaxed">
         {preview.kind === 'diff' ? (
           lines.map((line, i) => {
             const cls = line.startsWith('+') && !line.startsWith('+++')
-              ? 'bg-emerald-500/12 text-emerald-300'
+              ? 'bg-[var(--success)]/10 text-[var(--success)]'
               : line.startsWith('-') && !line.startsWith('---')
-              ? 'bg-red-500/12 text-red-300'
+              ? 'bg-[var(--danger)]/10 text-[var(--danger)]'
               : line.startsWith('@@')
               ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
               : 'text-[var(--text-secondary)]';
@@ -131,6 +186,7 @@ export function PreviewPane() {
           })
         )}
       </div>
+      )}
     </div>
   );
 }

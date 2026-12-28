@@ -45,12 +45,15 @@ export interface UIContextValue {
   setDeleteSessionTarget: React.Dispatch<React.SetStateAction<SessionItem | null>>;
   composerDraftInsert: { text: string; seq: number } | null;
   insertIntoComposer: (text: string) => void;
+  /** 对话流预览卡片「在右侧面板打开」时请求 ArtifactPane 定位的代码块 */
+  requestedArtifact: { content: string; seq: number } | null;
+  previewArtifactCode: (code: string) => void;
 }
 
 const UIContext = createContext<UIContextValue | null>(null);
 
 export function UIProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeMode>('light');
+  const [theme, setThemeState] = useState<ThemeMode>('dark');
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [leftView, setLeftView] = useState<LeftView>('sessions');
   const [rightOpen, setRightOpen] = useState(false);
@@ -170,6 +173,14 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
     setComposerDraftInsert((prev) => ({ text, seq: (prev?.seq || 0) + 1 }));
   }, []);
 
+  const [requestedArtifact, setRequestedArtifact] = useState<{ content: string; seq: number } | null>(null);
+  const previewArtifactCode = useCallback((code: string) => {
+    setRequestedArtifact((prev) => ({ content: code, seq: (prev?.seq || 0) + 1 }));
+    setActiveView('chat');
+    setWorkbenchTab('artifact');
+    setRightOpen(true);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
@@ -224,6 +235,8 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
       setDeleteSessionTarget,
       composerDraftInsert,
       insertIntoComposer,
+      requestedArtifact,
+      previewArtifactCode,
     }),
     [
       theme,
@@ -249,6 +262,8 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
       deleteSessionTarget,
       composerDraftInsert,
       insertIntoComposer,
+      requestedArtifact,
+      previewArtifactCode,
     ]
   );
 

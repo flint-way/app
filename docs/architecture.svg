@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" font-family="'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif">
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1280" y2="760" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#09090b"/><stop offset="100%" stop-color="#141210"/></linearGradient></defs>
+<rect width="1280" height="760" fill="url(#bg)"/>
+<text x="640" y="52" text-anchor="middle" font-size="30" font-weight="800" fill="#fafafa">flint-way/app Architecture</text>
+<text x="640" y="82" text-anchor="middle" font-size="15" fill="#f59e0b">Always-on desktop · Local-first · Windows / macOS</text>
+<text x="48" y="106" font-size="14" font-weight="700" fill="#71717a">What you see</text>
+<rect x="48.0" y="118" width="278.0" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="187.0" y="152" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">Main window + bell</text>
+<text x="187.0" y="178" text-anchor="middle" font-size="14" fill="#a1a1aa">Chat · plan checklist</text>
+<text x="187.0" y="200" text-anchor="middle" font-size="14" fill="#a1a1aa">Running tasks / done alerts</text>
+<rect x="350.0" y="118" width="278.0" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="489.0" y="152" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">Alt+Space Quick-Ask</text>
+<text x="489.0" y="178" text-anchor="middle" font-size="14" fill="#a1a1aa">Floating ask bar</text>
+<text x="489.0" y="200" text-anchor="middle" font-size="14" fill="#a1a1aa">One keystroke away</text>
+<rect x="652.0" y="118" width="278.0" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="791.0" y="152" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">Spark-blob pet</text>
+<text x="791.0" y="178" text-anchor="middle" font-size="14" fill="#a1a1aa">The agent itself, on desktop</text>
+<text x="791.0" y="200" text-anchor="middle" font-size="14" fill="#a1a1aa">Proactive speech bubbles</text>
+<rect x="954.0" y="118" width="278.0" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="1093.0" y="152" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">Tray + native toast</text>
+<text x="1093.0" y="178" text-anchor="middle" font-size="14" fill="#a1a1aa">Close ≠ quit</text>
+<text x="1093.0" y="200" text-anchor="middle" font-size="14" fill="#a1a1aa">OS notification delivery</text>
+<text x="48" y="296" font-size="14" font-weight="700" fill="#71717a">Desktop shell (Wails v3)</text>
+<rect x="48.0" y="308" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="237.33333333333334" y="342" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">Wails IPC bridge</text>
+<text x="237.33333333333334" y="368" text-anchor="middle" font-size="14" fill="#a1a1aa">Zero local HTTP port</text>
+<text x="237.33333333333334" y="390" text-anchor="middle" font-size="14" fill="#a1a1aa">Service + Events</text>
+<rect x="450.6666666666667" y="308" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="640.0" y="342" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">Local personal hub</text>
+<text x="640.0" y="368" text-anchor="middle" font-size="14" fill="#a1a1aa">Memory · todos · cron</text>
+<text x="640.0" y="390" text-anchor="middle" font-size="14" fill="#a1a1aa">Clipboard watch · morning brief</text>
+<rect x="853.3333333333334" y="308" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="1042.6666666666667" y="342" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">MCP manager + PC tools</text>
+<text x="1042.6666666666667" y="368" text-anchor="middle" font-size="14" fill="#a1a1aa">stdio / Streamable HTTP</text>
+<text x="1042.6666666666667" y="390" text-anchor="middle" font-size="14" fill="#a1a1aa">Screenshot · search · docs</text>
+<text x="48" y="466" font-size="14" font-weight="700" fill="#71717a">Kernel: flint-way/core</text>
+<rect x="48.0" y="478" width="378.6666666666667" height="100" rx="14" fill="#1c1917" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="237.33333333333334" y="512" text-anchor="middle" font-size="19" font-weight="700" fill="#fbbf24">Interview</text>
+<text x="237.33333333333334" y="538" text-anchor="middle" font-size="14" fill="#a1a1aa">Ask first · plan checklist</text>
+<text x="237.33333333333334" y="560" text-anchor="middle" font-size="14" fill="#a1a1aa">Runs after your OK</text>
+<rect x="450.6666666666667" y="478" width="378.6666666666667" height="100" rx="14" fill="#1c1917" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="640.0" y="512" text-anchor="middle" font-size="19" font-weight="700" fill="#fbbf24">Proactive</text>
+<text x="640.0" y="538" text-anchor="middle" font-size="14" fill="#a1a1aa">cron / events / task done</text>
+<text x="640.0" y="560" text-anchor="middle" font-size="14" fill="#a1a1aa">Gated, then delivered</text>
+<rect x="853.3333333333334" y="478" width="378.6666666666667" height="100" rx="14" fill="#1c1917" stroke="#f59e0b" stroke-width="1.5"/>
+<text x="1042.6666666666667" y="512" text-anchor="middle" font-size="19" font-weight="700" fill="#fbbf24">Preemption + policy</text>
+<text x="1042.6666666666667" y="538" text-anchor="middle" font-size="14" fill="#a1a1aa">Interrupt &amp; redirect anytime</text>
+<text x="1042.6666666666667" y="560" text-anchor="middle" font-size="14" fill="#a1a1aa">Plain-language approvals</text>
+<text x="48" y="636" font-size="14" font-weight="700" fill="#71717a">External &amp; local data</text>
+<rect x="48.0" y="648" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="237.33333333333334" y="682" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">Model APIs (direct)</text>
+<text x="237.33333333333334" y="708" text-anchor="middle" font-size="14" fill="#a1a1aa">OpenAI / Anthropic / Gemini</text>
+<text x="237.33333333333334" y="730" text-anchor="middle" font-size="14" fill="#a1a1aa">or any compatible gateway</text>
+<rect x="450.6666666666667" y="648" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="640.0" y="682" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">MCP servers</text>
+<text x="640.0" y="708" text-anchor="middle" font-size="14" fill="#a1a1aa">Your tool processes</text>
+<text x="640.0" y="730" text-anchor="middle" font-size="14" fill="#a1a1aa">Hot-pluggable</text>
+<rect x="853.3333333333334" y="648" width="378.6666666666667" height="100" rx="14" fill="#18181b" stroke="#3f3f46" stroke-width="1.5"/>
+<text x="1042.6666666666667" y="682" text-anchor="middle" font-size="19" font-weight="700" fill="#f4f4f5">Local data</text>
+<text x="1042.6666666666667" y="708" text-anchor="middle" font-size="14" fill="#a1a1aa">SQLite · memory/sessions</text>
+<text x="1042.6666666666667" y="730" text-anchor="middle" font-size="14" fill="#a1a1aa">Never leaves your machine</text>
+<line x1="640" y1="218" x2="640" y2="300" stroke="#f59e0b" stroke-width="2"/><path d="M634 298 L646 298 L640 308 Z" fill="#f59e0b"/><text x="652" y="268.0" font-size="13" fill="#fbbf24">IPC / Events</text>
+<line x1="640" y1="408" x2="640" y2="470" stroke="#f59e0b" stroke-width="2"/><path d="M634 468 L646 468 L640 478 Z" fill="#f59e0b"/><text x="652" y="448.0" font-size="13" fill="#fbbf24">import core</text>
+<line x1="640" y1="578" x2="640" y2="640" stroke="#f59e0b" stroke-width="2"/><path d="M634 638 L646 638 L640 648 Z" fill="#f59e0b"/><text x="652" y="618.0" font-size="13" fill="#fbbf24">direct / local</text>
+</svg>

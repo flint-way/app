@@ -9,9 +9,9 @@ const badgeVariants = cva(
       variant: {
         default: 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]',
         accent: 'border-[var(--accent)]/30 bg-[var(--accent-soft)] text-[var(--accent-hover)]',
-        success: 'border-emerald-500/30 bg-emerald-500/12 text-emerald-400',
-        warning: 'border-amber-500/30 bg-amber-500/12 text-amber-400',
-        danger: 'border-red-500/30 bg-red-500/12 text-red-400',
+        success: 'border-[var(--success)]/30 bg-[var(--success)]/12 text-[var(--success)]',
+        warning: 'border-[var(--warning)]/30 bg-[var(--warning)]/12 text-[var(--warning)]',
+        danger: 'border-[var(--danger)]/30 bg-[var(--danger)]/12 text-[var(--danger)]',
       },
     },
     defaultVariants: {

@@ -19,7 +19,7 @@ export function TasksPane() {
                 className="flex items-center gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1.5 text-xs"
               >
                 {s.status === 'done' ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
                 ) : (
                   <Circle className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                 )}

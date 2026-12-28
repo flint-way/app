@@ -348,7 +348,7 @@ function ModelHealthSection() {
                 className={cn(
                   'shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium',
                   ok
-                    ? 'bg-emerald-500/15 text-emerald-400'
+                    ? 'bg-[var(--success)]/15 text-[var(--success)]'
                     : 'bg-[var(--danger)]/15 text-[var(--danger)]'
                 )}
               >
@@ -449,7 +449,7 @@ function PlatformCapabilitiesCard() {
               className={cn(
                 'rounded px-1.5 py-0.5 text-[10px] font-medium',
                 cap.enabled
-                  ? 'bg-emerald-500/15 text-emerald-400'
+                  ? 'bg-[var(--success)]/15 text-[var(--success)]'
                   : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
               )}
             >

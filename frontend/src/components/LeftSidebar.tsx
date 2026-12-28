@@ -86,9 +86,9 @@ function FileTreeItem({ node, depth }: { node: FSNode; depth: number }) {
               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
             )}
             {open ? (
-              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-400/90" />
+              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]/90" />
             ) : (
-              <Folder className="h-3.5 w-3.5 shrink-0 text-amber-400/80" />
+              <Folder className="h-3.5 w-3.5 shrink-0 text-[var(--warning)]/80" />
             )}
           </>
         ) : (
@@ -323,7 +323,7 @@ export function LeftSidebar() {
   };
 
   return (
-    <aside className="flex h-full w-64 shrink-0 flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+    <aside className="flex h-full w-64 shrink-0 flex-col overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
       {isDesktop && hasActiveProject && (
         <div className="grid grid-cols-3 gap-1 border-b border-[var(--border-subtle)] p-1.5">
           <button
@@ -573,7 +573,7 @@ export function LeftSidebar() {
                                 type="button"
                                 onClick={() => setDeleteSessionTarget(s)}
                                 title="删除"
-                                className="rounded p-0.5 text-[var(--danger)] hover:bg-red-500/10 cursor-pointer"
+                                className="rounded p-0.5 text-[var(--danger)] hover:bg-[var(--danger)]/10 cursor-pointer"
                               >
                                 <Trash2 className="h-3 w-3" />
                               </button>
@@ -682,7 +682,7 @@ export function LeftSidebar() {
                       className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                     >
                       <span className="truncate">{c.path}</span>
-                      <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-400">
+                      <span className="shrink-0 rounded bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--warning)]">
                         {c.status}
                       </span>
                     </button>

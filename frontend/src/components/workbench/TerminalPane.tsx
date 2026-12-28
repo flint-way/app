@@ -109,7 +109,7 @@ export function TerminalPane() {
               key={r.id}
               className={cn(
                 'rounded-lg border bg-[var(--bg-base)] p-2.5 space-y-1.5',
-                r.ok ? 'border-[var(--border-subtle)]' : 'border-red-500/35'
+                r.ok ? 'border-[var(--border-subtle)]' : 'border-[var(--danger)]/35'
               )}
             >
               <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -120,7 +120,7 @@ export function TerminalPane() {
                   <span
                     className={cn(
                       'font-mono text-[10px]',
-                      r.ok ? 'text-emerald-400' : 'text-red-400'
+                      r.ok ? 'text-[var(--success)]' : 'text-[var(--danger)]'
                     )}
                   >
                     exit {r.exit_code} · {r.duration_ms}ms
@@ -141,7 +141,7 @@ export function TerminalPane() {
                 </pre>
               )}
               {r.stderr && (
-                <pre className="max-h-36 overflow-auto rounded bg-red-500/10 p-2 font-mono text-[11px] text-red-300 whitespace-pre-wrap">
+                <pre className="max-h-36 overflow-auto rounded bg-[var(--danger)]/10 p-2 font-mono text-[11px] text-[var(--danger)] whitespace-pre-wrap">
                   {r.stderr}
                 </pre>
               )}

@@ -283,7 +283,7 @@ export function QuickBar() {
                 className={cn(
                   'inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer',
                   masterMode
-                    ? 'bg-amber-500/20 text-amber-400'
+                    ? 'bg-[var(--warning)]/20 text-[var(--warning)]'
                     : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                 )}
               >

@@ -231,7 +231,7 @@ export function LocalKnowledgeSection() {
                   type="button"
                   onClick={() => void handleDeleteSource(src.id)}
                   title="移除知识源"
-                  className="rounded p-1.5 text-[var(--text-muted)] hover:bg-red-500/10 hover:text-red-400 cursor-pointer"
+                  className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--danger)]/10 hover:text-[var(--danger)] cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>

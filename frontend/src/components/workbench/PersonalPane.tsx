@@ -181,7 +181,7 @@ export function PersonalPane() {
                 className={cn(
                   'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px]',
                   morningBriefing.health.status === 'warn'
-                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                    ? 'border-[var(--warning)]/40 bg-[var(--warning)]/10 text-[var(--warning)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)]'
                 )}
               >
@@ -192,7 +192,7 @@ export function PersonalPane() {
                 className={cn(
                   'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px]',
                   morningBriefing.mail_mcp_connected
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                    ? 'border-[var(--success)]/40 bg-[var(--success)]/10 text-[var(--success)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)]'
                 )}
               >
@@ -248,7 +248,7 @@ export function PersonalPane() {
           </div>
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
             <div className="text-[11px] text-[var(--text-muted)]">已完成</div>
-            <div className="mt-1 text-lg font-semibold text-emerald-400">{briefing.done_todos}</div>
+            <div className="mt-1 text-lg font-semibold text-[var(--success)]">{briefing.done_todos}</div>
           </div>
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
             <div className="text-[11px] text-[var(--text-muted)]">长期记忆</div>
@@ -332,7 +332,7 @@ export function PersonalPane() {
                         className={cn(
                           'flex h-4 w-4 shrink-0 items-center justify-center rounded border',
                           done
-                            ? 'border-emerald-500 bg-emerald-500 text-white'
+                            ? 'border-[var(--success)] bg-[var(--success)] text-white'
                             : 'border-[var(--border-strong)]'
                         )}
                       >

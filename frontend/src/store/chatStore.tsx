@@ -14,12 +14,61 @@ import type {
   ConfirmPayload,
   CostEventData,
   DryRunEventData,
+  InterviewPlan,
+  InterviewResponse,
+  InterviewState,
   LiveStep,
   MetricsData,
   PlanApprovalPayload,
+  ProactiveMessageData,
+  RequirementSheet,
   ToolCallItem,
   ToolGroup,
 } from '@/lib/types';
+
+
+const INTERVIEW_MODE_STORAGE_KEY = 'flintway_interview_mode';
+const PROACTIVE_SEEN_STORAGE_KEY = 'flintway_proactive_seen_ids';
+
+/** confirm 未返回 execution_prompt 时，按计划/需求单在前端合成执行指令（与 web 一致）。 */
+function synthesizeExecutionPrompt(
+  goal: string,
+  plan?: InterviewPlan | null,
+  sheet?: RequirementSheet | null
+): string {
+  const lines: string[] = [`请按以下已确认的实施计划执行：${plan?.goal || sheet?.goal || goal}`];
+  if (sheet?.decisions?.length) {
+    lines.push('', '需求单（已确认的决策）：');
+    for (const d of sheet.decisions) lines.push(`- ${d.label || d.value}`);
+  }
+  if (sheet?.undecided?.length) {
+    lines.push(`- 以下为默认值假设，如不合适可调整：${sheet.undecided.join('、')}`);
+  }
+  if (plan?.in_scope?.length) lines.push('', '范围（做）：', ...plan.in_scope.map((x) => `- ${x}`));
+  if (plan?.out_of_scope?.length) lines.push('', '范围（不做）：', ...plan.out_of_scope.map((x) => `- ${x}`));
+  if (plan?.steps?.length) {
+    lines.push('', '步骤：');
+    plan.steps.forEach((st, i) => {
+      lines.push(`${i + 1}. ${st.title}${st.detail ? `：${st.detail}` : ''}${st.acceptance ? `（验收：${st.acceptance}）` : ''}`);
+    });
+  }
+  if (plan?.tradeoffs?.length) lines.push('', '取舍：', ...plan.tradeoffs.map((x) => `- ${x}`));
+  if (plan?.acceptance?.length) lines.push('', '验收方式：', ...plan.acceptance.map((x) => `- ${x}`));
+  if (plan?.risks?.length) lines.push('', '风险：', ...plan.risks.map((x) => `- ${x}`));
+  return lines.join('\n');
+}
+
+/** 事件时间归一化：ISO 字符串 / epoch 秒 / epoch 毫秒 -> 毫秒。 */
+function normalizeTsMs(value: unknown): number {
+  if (typeof value === 'number' && value > 0) return value < 1e12 ? value * 1000 : value;
+  if (typeof value === 'string' && value) {
+    const t = Date.parse(value);
+    if (!Number.isNaN(t)) return t;
+    const n = Number(value);
+    if (n > 0) return n < 1e12 ? n * 1000 : n;
+  }
+  return Date.now();
+}
 
 export interface ChatContextValue {
   entries: ChatEntry[];
@@ -47,12 +96,22 @@ export interface ChatContextValue {
   pendingPlan: PlanApprovalPayload | null;
   submitPlan: (approved: boolean, feedback: string) => Promise<void>;
   approvalHistory: ApprovalRecord[];
+
+  /** 「先问清再做」开关：开启后发送走 interview/start 而非普通 chat */
+  interviewMode: boolean;
+  setInterviewMode: (enabled: boolean) => void;
+  interview: InterviewState | null;
+  startInterview: (goal: string) => Promise<void>;
+  answerInterview: (value: string) => Promise<void>;
+  justDoItInterview: () => Promise<void>;
+  confirmInterviewPlan: (approved: boolean, feedback?: string) => Promise<void>;
+  dismissInterview: () => void;
 }
 
 const ChatContext = createContext<ChatContextValue | null>(null);
 
 export function ChatProvider({ children }: { children: React.ReactNode }) {
-  const { insertIntoComposer } = useUIStore();
+  const { insertIntoComposer, setActiveView } = useUIStore();
   const {
     caps,
     callNative,
@@ -72,6 +131,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     setFastL1Granted,
     setSessionAllowed,
     registerChatBridge,
+    switchSession,
   } = useWorkbenchStore();
 
   const [entries, setEntries] = useState<ChatEntry[]>([]);
@@ -88,6 +148,39 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const [pendingPlan, setPendingPlan] = useState<PlanApprovalPayload | null>(null);
   const [approvalHistory, setApprovalHistory] = useState<ApprovalRecord[]>([]);
 
+  const [interviewMode, setInterviewModeState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(INTERVIEW_MODE_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [interview, setInterview] = useState<InterviewState | null>(null);
+  const interviewRef = useRef<InterviewState | null>(null);
+  interviewRef.current = interview;
+  const setInterviewMode = useCallback((enabled: boolean) => {
+    setInterviewModeState(enabled);
+    try {
+      localStorage.setItem(INTERVIEW_MODE_STORAGE_KEY, enabled ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const currentSessionIdRef = useRef('');
+  currentSessionIdRef.current = currentSessionId;
+  const proactiveSeenRef = useRef<Set<string>>(
+    (() => {
+      try {
+        return new Set(JSON.parse(localStorage.getItem(PROACTIVE_SEEN_STORAGE_KEY) || '[]') as string[]);
+      } catch {
+        return new Set<string>();
+      }
+    })()
+  );
+  /** 非当前会话的主动消息先缓冲，切到该会话时并入对话流（按 id 去重）。 */
+  const proactiveBufferRef = useRef<Map<string, ProactiveMessageData[]>>(new Map());
+
   const activeTurnIdRef = useRef<string | null>(null);
   const turnIdxRef = useRef(0);
   const busyRef = useRef(false);
@@ -96,7 +189,12 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const loadSessionMessages = useCallback(async (id: string) => {
     try {
       const data = await api.getSessionMessages(id);
-      setEntries(data.entries || []);
+      const history = data.entries || [];
+      const buffered = proactiveBufferRef.current.get(id) || [];
+      const fresh = buffered.filter(
+        (m) => !history.some((e) => e.kind === 'proactive' && e.data.id === m.id)
+      );
+      setEntries([...history, ...fresh.map((m) => ({ kind: 'proactive' as const, data: m }))]);
     } catch {
       setEntries([]);
     }
@@ -236,6 +334,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     setPendingConfirm(null);
     setPendingAsk(null);
     setPendingPlan(null);
+    setQueuedCount(0);
+    setSteered(false);
   }, []);
 
   useEffect(() => {
@@ -514,7 +614,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     setPermissionModeState,
   ]);
 
-  const sendMessage = useCallback(
+  const dispatchSend = useCallback(
     async (overrideText?: string) => {
       const text = (overrideText ?? '').trim();
       if (!text) return;
@@ -593,6 +693,201 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     },
     [attachments, busy, entries, masterMode]
   );
+
+
+  /* ---------- 反问式需求摸底（interview） ---------- */
+
+  /** 把后端访谈响应落到卡片状态；已就绪且带执行指令时直接发出执行。 */
+  const applyInterviewResponse = useCallback(
+    (goal: string, res: InterviewResponse) => {
+      if (res.stage === 'aborted') {
+        setInterview(null);
+        toast.info('访谈已结束');
+        return;
+      }
+      if (res.stage === 'ready' && res.execution_prompt) {
+        setInterview(null);
+        void dispatchSend(res.execution_prompt);
+        return;
+      }
+      setInterview({
+        interviewId: res.interview_id,
+        goal,
+        stage: res.stage,
+        question: res.question || null,
+        sheet: res.sheet || null,
+        plan: res.plan || null,
+        degraded: Boolean(res.degraded),
+        busy: false,
+      });
+    },
+    [dispatchSend]
+  );
+
+  const startInterview = useCallback(
+    async (goal: string) => {
+      const text = goal.trim();
+      if (!text) return;
+      setInterview({ interviewId: '', goal: text, stage: 'decompose', busy: true });
+      try {
+        const res = await api.interviewStart(text, currentSessionIdRef.current || undefined);
+        applyInterviewResponse(text, res);
+      } catch (e) {
+        // 优雅降级：反问后端不可用时不丢消息，改按普通对话发送
+        setInterview(null);
+        toast.warning(`「先问清再做」暂不可用（${(e as Error).message}），已按普通消息发送`);
+        await dispatchSend(text);
+      }
+    },
+    [applyInterviewResponse, dispatchSend]
+  );
+
+  const runInterviewStep = useCallback(
+    async (fn: (id: string) => Promise<InterviewResponse>, failLabel: string) => {
+      const cur = interviewRef.current;
+      if (!cur || !cur.interviewId || cur.busy) return;
+      setInterview({ ...cur, busy: true, error: undefined });
+      try {
+        const res = await fn(cur.interviewId);
+        applyInterviewResponse(cur.goal, res);
+      } catch (e) {
+        setInterview({ ...cur, busy: false, error: `${failLabel}失败：${(e as Error).message}` });
+      }
+    },
+    [applyInterviewResponse]
+  );
+
+  const answerInterview = useCallback(
+    (value: string) => runInterviewStep((id) => api.interviewAnswer(id, value), '提交回答'),
+    [runInterviewStep]
+  );
+  const justDoItInterview = useCallback(
+    () => runInterviewStep((id) => api.interviewJustDoIt(id), '跳过提问'),
+    [runInterviewStep]
+  );
+
+  const confirmInterviewPlan = useCallback(
+    async (approved: boolean, feedback = '') => {
+      const cur = interviewRef.current;
+      if (!cur || !cur.interviewId || cur.busy) return;
+      setInterview({ ...cur, busy: true, error: undefined });
+      try {
+        const res = await api.interviewConfirm(cur.interviewId, approved, feedback);
+        if (approved) {
+          const prompt =
+            res.execution_prompt ||
+            synthesizeExecutionPrompt(cur.goal, res.plan || cur.plan, res.sheet || cur.sheet);
+          setInterview(null);
+          toast.success('计划已确认，开始执行');
+          await dispatchSend(prompt);
+          return;
+        }
+        // 提修改意见：后端应返回修订后的计划（stage 仍为 confirming）
+        applyInterviewResponse(cur.goal, res);
+        if (res.stage !== 'aborted') toast.info('已按修改意见更新计划，请再次确认');
+      } catch (e) {
+        if (approved) {
+          // 确认接口不可用时仍按当前卡片上的计划执行，不让已确认的计划卡死
+          const prompt = synthesizeExecutionPrompt(cur.goal, cur.plan, cur.sheet);
+          setInterview(null);
+          toast.warning(`确认接口暂不可用（${(e as Error).message}），已按当前计划直接执行`);
+          await dispatchSend(prompt);
+          return;
+        }
+        setInterview({ ...cur, busy: false, error: `提交修改意见失败：${(e as Error).message}` });
+      }
+    },
+    [applyInterviewResponse, dispatchSend]
+  );
+
+  const dismissInterview = useCallback(() => setInterview(null), []);
+
+  const sendMessage = useCallback(
+    async (overrideText?: string) => {
+      const text = (overrideText ?? '').trim();
+      // 「先问清再做」开启且空闲时走访谈；生成中的插话/排队、带附件发送仍走普通 chat
+      if (interviewMode && text && attachments.length === 0 && !busy && !interviewRef.current) {
+        await startInterview(text);
+        return;
+      }
+      await dispatchSend(overrideText);
+    },
+    [attachments.length, busy, dispatchSend, interviewMode, startInterview]
+  );
+
+  /* ---------- 主动消息进对话流 + 桌宠唤起定位 ---------- */
+  useEffect(() => {
+    const insertProactive = (msg: ProactiveMessageData) => {
+      if (!msg.id || proactiveSeenRef.current.has(msg.id)) return;
+      proactiveSeenRef.current.add(msg.id);
+      try {
+        localStorage.setItem(
+          PROACTIVE_SEEN_STORAGE_KEY,
+          JSON.stringify(Array.from(proactiveSeenRef.current).slice(-200))
+        );
+      } catch {
+        // ignore storage errors
+      }
+      const target = msg.session_id || '';
+      if (target) {
+        const list = proactiveBufferRef.current.get(target) || [];
+        proactiveBufferRef.current.set(target, [...list, msg].slice(-50));
+      }
+      if (!target || !currentSessionIdRef.current || target === currentSessionIdRef.current) {
+        setEntries((prev) =>
+          prev.some((e) => e.kind === 'proactive' && e.data.id === msg.id)
+            ? prev
+            : [...prev, { kind: 'proactive' as const, data: msg }]
+        );
+      }
+    };
+
+    const focusApprovalCard = () => {
+      // 会话切换/渲染是异步的，分几次重试定位审批卡并闪烁高亮
+      [80, 300, 700].forEach((delay) => {
+        window.setTimeout(() => {
+          const el = document.querySelector('[data-approval-card]');
+          if (!el) return;
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          el.classList.remove('fw-approval-flash');
+          // 强制 reflow 以重启动画
+          void (el as HTMLElement).offsetWidth;
+          el.classList.add('fw-approval-flash');
+          window.setTimeout(() => el.classList.remove('fw-approval-flash'), 2600);
+        }, delay);
+      });
+    };
+
+    const unsubs = [
+      onWailsEvent<{
+        id?: string;
+        title?: string;
+        body?: string;
+        session_id?: string;
+        created_at?: string | number;
+      }>('proactive:message', (payload) => {
+        const at = normalizeTsMs(payload.created_at);
+        insertProactive({
+          id: String(payload.id || `proactive_${at}_${payload.title || ''}`),
+          title: payload.title || '',
+          body: payload.body || '',
+          session_id: payload.session_id || undefined,
+          at,
+        });
+      }),
+      onWailsEvent<{ session_id?: string; kind?: string }>('app:navigate', (payload) => {
+        setActiveView('chat');
+        const sid = payload.session_id || '';
+        if (sid && sid !== currentSessionIdRef.current) {
+          void switchSession(sid);
+        }
+        if (payload.kind === 'approval') focusApprovalCard();
+      }),
+    ];
+    return () => {
+      unsubs.forEach((off) => off());
+    };
+  }, [setActiveView, switchSession]);
 
   const submitConfirm = useCallback(
     async (approved: boolean, alwaysAllow = false, fastAllow = false, reason = '') => {
@@ -757,6 +1052,14 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       pendingPlan,
       submitPlan,
       approvalHistory,
+      interviewMode,
+      setInterviewMode,
+      interview,
+      startInterview,
+      answerInterview,
+      justDoItInterview,
+      confirmInterviewPlan,
+      dismissInterview,
     }),
     [
       entries,
@@ -782,6 +1085,14 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       pendingPlan,
       submitPlan,
       approvalHistory,
+      interviewMode,
+      setInterviewMode,
+      interview,
+      startInterview,
+      answerInterview,
+      justDoItInterview,
+      confirmInterviewPlan,
+      dismissInterview,
     ]
   );
 

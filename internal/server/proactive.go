@@ -22,17 +22,17 @@ type SystemHealthSnapshot struct {
 
 // MorningBriefing 聚合每日晨报看板数据。
 type MorningBriefing struct {
-	Date              string                 `json:"date"`
-	Nickname          string                 `json:"nickname"`
-	PendingTodos      int                    `json:"pending_todos"`
-	DoneTodos         int                    `json:"done_todos"`
-	MemoriesCount     int                    `json:"memories_count"`
-	PendingCandidates int                    `json:"pending_candidates"`
-	Schedules         int                    `json:"schedules"`
-	TopTodos          []PersonalTodo         `json:"top_todos"`
-	RecentArchive     string                 `json:"recent_archive,omitempty"`
-	MailMCPConnected  bool                   `json:"mail_mcp_connected"`
-	Health            SystemHealthSnapshot   `json:"health"`
+	Date              string               `json:"date"`
+	Nickname          string               `json:"nickname"`
+	PendingTodos      int                  `json:"pending_todos"`
+	DoneTodos         int                  `json:"done_todos"`
+	MemoriesCount     int                  `json:"memories_count"`
+	PendingCandidates int                  `json:"pending_candidates"`
+	Schedules         int                  `json:"schedules"`
+	TopTodos          []PersonalTodo       `json:"top_todos"`
+	RecentArchive     string               `json:"recent_archive,omitempty"`
+	MailMCPConnected  bool                 `json:"mail_mcp_connected"`
+	Health            SystemHealthSnapshot `json:"health"`
 }
 
 // MemoryCandidateDraft 表示从对话中抽取的待审核记忆草稿。
@@ -181,6 +181,11 @@ func (s *Server) BuildMorningBriefing() MorningBriefing {
 }
 
 // StartProactiveEngine 启动每日开机晨报推送与后台低频系统健康预警。
+// 通知投递统一走 core proactive Engine（proactive_engine.go）的门控
+// 管线（免打扰/去重/频控 + toast/托盘/桌宠/铃铛），本函数只负责
+// 触发时机与 desktop:briefing_ready / desktop:proactive_alert 事件；
+// 每日定点晨报另有 Engine 内的 morning-briefing cron 触发源，
+// 两者同文案会被 24h 内容去重合并，不会重复打扰。
 func (s *Server) StartProactiveEngine(ctx context.Context) {
 	go func() {
 		lastBriefingDay := ""
@@ -199,11 +204,9 @@ func (s *Server) StartProactiveEngine(ctx context.Context) {
 				lastBriefingDay = today
 				brief := s.BuildMorningBriefing()
 				s.emitWailsEvent("desktop:briefing_ready", brief)
-				if !s.IsQuietNow() && (brief.PendingTodos > 0 || brief.Health.Status == "warn") {
-					s.callHost("notify.send", map[string]any{
-						"title": "Flintway 今日晨报",
-						"body":  fmt.Sprintf("待办 %d 项 · %s", brief.PendingTodos, brief.Health.Summary),
-					})
+				if brief.PendingTodos > 0 || brief.Health.Status == "warn" {
+					s.TriggerProactive("cron", "生成今日晨报", "",
+						morningBriefingBody(brief), "Flintway 今日晨报", "")
 				}
 			}
 
@@ -211,12 +214,8 @@ func (s *Server) StartProactiveEngine(ctx context.Context) {
 			if health.Status == "warn" && time.Since(lastAlertAt) >= 30*time.Minute {
 				lastAlertAt = time.Now()
 				s.emitWailsEvent("desktop:proactive_alert", health)
-				if !s.IsQuietNow() {
-					s.callHost("notify.send", map[string]any{
-						"title": "Flintway 系统健康预警",
-						"body":  health.Summary,
-					})
-				}
+				s.TriggerProactive("event", "系统健康预警", "",
+					health.Summary, "Flintway 系统健康预警", "")
 			}
 		}
 
