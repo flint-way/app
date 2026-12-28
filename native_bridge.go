@@ -453,6 +453,16 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 			tray.SetTooltip(tip)
 		}
 		return map[string]any{"ok": true}, nil
+	case "perception.foreground":
+		// 前台应用+窗口标题感知（Win 原生 / Mac osascript 需辅助功能权限 /
+		// 其他平台 supported=false 明示降级）。黑名单过滤在 server 层。
+		title, proc, supported, err := foregroundWindowInfo()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok": true, "supported": supported, "title": title, "process": proc,
+		}, nil
 	case "clipboard.read":
 		if app.Clipboard == nil {
 			return nil, fmt.Errorf("剪贴板服务不可用")

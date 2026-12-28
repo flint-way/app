@@ -31,9 +31,12 @@ import type {
   IndexStatsItem,
   FSNode,
   InterviewResponse,
+  MCPHealthResponse,
+  MCPMarketResponse,
   MCPPresetSpec,
   MCPServerStatus,
   MCPServersResponse,
+  MCPToolPerm,
   MemoryCandidateItem,
   MetaResponse,
   MetricsData,
@@ -42,6 +45,8 @@ import type {
   MorningBriefingData,
   PermissionMode,
   PersonalBriefing,
+  PerceptionSettings,
+  PerceptionStatus,
   PersonalMemory,
   PersonalProfile,
   PersonalTodo,
@@ -52,6 +57,10 @@ import type {
   ReplayResult,
   ReplaySummary,
   RAGStatus,
+  AutomationRecipe,
+  AutomationRun,
+  AutomationTask,
+  NLParseResult,
   ScheduleJob,
   SessionItem,
   TaskHistoryItem,
@@ -158,6 +167,67 @@ export const api = {
       `/api/mcp/servers/${encodeURIComponent(id)}/stop`,
       { method: 'POST' }
     ),
+
+  // MCP 生态：市场 / OAuth / 工具权限 / 健康重连
+  getMCPMarket: (refresh = false) =>
+    apiJSON<MCPMarketResponse>(`/api/mcp/market${refresh ? '?refresh=1' : ''}`),
+  setMCPMarketRegistry: (url: string) =>
+    apiJSON<{ ok: boolean; registry_url: string }>('/api/mcp/market/registry', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }),
+  installMCPMarketEntry: (id: string, env?: Record<string, string>) =>
+    apiJSON<{ ok: boolean; installed: boolean; already?: boolean; error?: string; hint?: string; server?: MCPServerStatus }>(
+      `/api/mcp/market/${encodeURIComponent(id)}/install`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ env: env || {}, auto_start: true }),
+      }
+    ),
+  getMCPHealth: () => apiJSON<MCPHealthResponse>('/api/mcp/health'),
+  reconnectMCPServer: (id: string) =>
+    apiJSON<{ ok: boolean; server: MCPServerStatus }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}/reconnect`,
+      { method: 'POST' }
+    ),
+  setMCPToolPermission: (serverId: string, tool: string, perm: MCPToolPerm) =>
+    apiJSON<{ ok: boolean; perm: MCPToolPerm; exposed_to_model: boolean; note?: string }>(
+      `/api/mcp/servers/${encodeURIComponent(serverId)}/tools/${encodeURIComponent(tool)}/permission`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ perm }),
+      }
+    ),
+  startMCPOAuth: (id: string) =>
+    apiJSON<{ ok: boolean; auth_url: string; redirect_uri: string; open_error?: string; error?: string }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}/oauth/start`,
+      { method: 'POST' }
+    ),
+  completeMCPOAuth: (id: string, code: string) =>
+    apiJSON<{ ok: boolean; connected: boolean; started: boolean; error?: string }>(
+      `/api/mcp/servers/${encodeURIComponent(id)}/oauth/complete`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      }
+    ),
+  setMCPOAuthConfig: (
+    id: string,
+    cfg: { client_id: string; auth_url: string; token_url: string; scopes: string[] }
+  ) =>
+    apiJSON<{ ok: boolean }>(`/api/mcp/servers/${encodeURIComponent(id)}/oauth/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(cfg),
+    }),
+  disconnectMCPOAuth: (id: string) =>
+    apiJSON<{ ok: boolean; note?: string }>(`/api/mcp/servers/${encodeURIComponent(id)}/oauth`, {
+      method: 'DELETE',
+    }),
 
   // Personal Profile, Memories & Todos
   getPersonalProfile: () => apiJSON<PersonalProfile>('/api/personal/profile'),
@@ -819,6 +889,105 @@ export const api = {
   runScheduleNow: (id: string) =>
     apiJSON<{ ok: boolean; id: string; started: boolean }>(
       `/api/schedules/${encodeURIComponent(id)}/run`,
+      { method: 'POST' }
+    ),
+
+  // Automation tasks (feat/automation)
+  listAutomationTasks: () =>
+    apiJSON<{ tasks: AutomationTask[]; recipes: AutomationRecipe[]; model_configured: boolean }>(
+      '/api/automation/tasks'
+    ),
+  parseAutomationNL: (text: string) =>
+    apiJSON<{ ok: boolean; parsed: NLParseResult }>('/api/automation/parse', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    }),
+  createAutomationTaskNL: (payload: {
+    text: string;
+    name?: string;
+    schedule?: string;
+    once_at?: string;
+    prompt?: string;
+  }) =>
+    apiJSON<{ ok: boolean; task: AutomationTask; parsed: NLParseResult }>(
+      '/api/automation/tasks/nl',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  // Perception + Memory （感知默认全关，逐项授权）
+  getPerceptionStatus: () => apiJSON<PerceptionStatus>('/api/perception/status'),
+  updatePerceptionSettings: (settings: PerceptionSettings) =>
+    apiJSON<{ ok: boolean; settings: PerceptionSettings }>('/api/perception/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    }),
+  pausePerception: (paused: boolean) =>
+    apiJSON<{ ok: boolean; paused: boolean }>('/api/perception/pause', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paused }),
+    }),
+  screenLook: (explicit: boolean, question?: string) =>
+    apiJSON<{
+      ok: boolean;
+      question: string;
+      attachment: { url: string; name: string; mime: string; type: string };
+      error?: string;
+    }>('/api/perception/screen-look', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ explicit, question }),
+    }),
+  updatePersonalMemory: (id: string, payload: { category: string; content: string }) =>
+    apiJSON<{ ok: boolean; memory: PersonalMemory }>(
+      `/api/personal/memories/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  upsertAutomationTask: (payload: Partial<AutomationTask>) =>
+    apiJSON<{ ok: boolean; task: AutomationTask }>(
+      payload.id
+        ? `/api/automation/tasks/${encodeURIComponent(payload.id)}`
+        : '/api/automation/tasks',
+      {
+        method: payload.id ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  deleteAutomationTask: (id: string) =>
+    apiJSON<{ ok: boolean; id: string }>(`/api/automation/tasks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  toggleAutomationTask: (id: string, enabled: boolean) =>
+    apiJSON<{ ok: boolean; task: AutomationTask }>(
+      `/api/automation/tasks/${encodeURIComponent(id)}/toggle`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      }
+    ),
+  runAutomationTask: (id: string) =>
+    apiJSON<{ ok: boolean; id: string; started: boolean }>(
+      `/api/automation/tasks/${encodeURIComponent(id)}/run`,
+      { method: 'POST' }
+    ),
+  listAutomationRuns: (taskId?: string) =>
+    apiJSON<{ runs: AutomationRun[] }>(
+      taskId ? `/api/automation/runs?task_id=${encodeURIComponent(taskId)}` : '/api/automation/runs'
+    ),
+  enableAutomationRecipe: (id: string) =>
+    apiJSON<{ ok: boolean; task: AutomationTask; existing?: boolean }>(
+      `/api/automation/recipes/${encodeURIComponent(id)}/enable`,
       { method: 'POST' }
     ),
 };

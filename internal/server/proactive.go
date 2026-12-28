@@ -288,7 +288,17 @@ func (s *Server) handleMemoryCandidateResolve(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if action == "accept" && cand != nil {
-		s.upsertPersonalMemory(cand.Category, cand.Content, []string{"auto"}, "auto")
+		mem := s.upsertPersonalMemory(cand.Category, cand.Content, []string{"auto"}, "auto")
+		// 回填沉淀来源明细（chat / chat-model / perception），面板可溯源。
+		s.personalMu.Lock()
+		for i := range s.memories {
+			if s.memories[i].ID == mem.ID {
+				s.memories[i].SourceDetail = memoryCandidateSource(cand.SessionID)
+				break
+			}
+		}
+		s.saveMemoriesLocked()
+		s.personalMu.Unlock()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "candidate": cand})
 }

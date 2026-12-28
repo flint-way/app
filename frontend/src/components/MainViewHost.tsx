@@ -37,8 +37,10 @@ import { ConfigPane } from '@/components/workbench/ConfigPane';
 import { ExtensionsPane } from '@/components/workbench/ExtensionsPane';
 import { TasksPane } from '@/components/workbench/TasksPane';
 import { SchedulesPane } from '@/components/workbench/SchedulesPane';
+import { AutomationPane } from '@/components/workbench/AutomationPane';
 import { SettingsPane } from '@/components/workbench/SettingsPane';
 import { PersonalPane } from '@/components/workbench/PersonalPane';
+import { PerceptionPane } from '@/components/workbench/PerceptionPane';
 import { ClipboardPane } from '@/components/workbench/ClipboardPane';
 import { LocalKnowledgeSection } from '@/components/workbench/LocalKnowledgeSection';
 import { cn } from '@/lib/utils';
@@ -55,6 +57,11 @@ const VIEW_META: Record<
   personal: {
     title: '今日待办与个人记忆中枢',
     desc: '管理日常待办、定时提醒、个人画像与长期记忆（100% 本地隐私存储）。',
+    icon: <Sparkles className="h-4 w-4 text-[var(--accent)]" />,
+  },
+  perception: {
+    title: '感知与记忆',
+    desc: '逐项授权感知（默认全关）：前台应用、剪贴板、屏幕理解、记忆沉淀与主动提议，黑名单与一键暂停保隐私。',
     icon: <Sparkles className="h-4 w-4 text-[var(--accent)]" />,
   },
   clipboard: {
@@ -502,9 +509,16 @@ export function MainViewHost() {
 
           {activeView === 'personal' && <PersonalPane />}
 
+          {activeView === 'perception' && <PerceptionPane />}
+
           {activeView === 'clipboard' && <ClipboardPane />}
 
-          {activeView === 'schedules' && <SchedulesPane />}
+          {activeView === 'schedules' && (
+            <>
+              <AutomationPane />
+              <SchedulesPane />
+            </>
+          )}
 
           {activeView === 'knowledge' && (
             <>

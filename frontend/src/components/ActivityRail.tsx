@@ -7,6 +7,7 @@ import {
   Clock,
   Command,
   Cpu,
+  Eye,
   ListChecks,
   MessageSquare,
   Settings,
@@ -25,6 +26,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: 'chat', label: '对话工作区', icon: <MessageSquare className="h-4 w-4" /> },
   { id: 'personal', label: '今日待办与个人记忆', icon: <Sparkles className="h-4 w-4" /> },
+  { id: 'perception', label: '感知与记忆', icon: <Eye className="h-4 w-4" /> },
   { id: 'clipboard', label: '剪贴板历史库', icon: <ClipboardList className="h-4 w-4" /> },
   { id: 'schedules', label: '定时任务与自动化', icon: <Clock className="h-4 w-4" /> },
   { id: 'knowledge', label: '知识库、经验与提示词', icon: <BookOpen className="h-4 w-4" /> },

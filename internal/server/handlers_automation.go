@@ -282,6 +282,8 @@ func (s *Server) ProcessClipboardTextWithSource(text, sourceApp string) (Clipboa
 		s.emitWailsEvent("desktop:clipboard_suggest", entry)
 		s.SetPetStateIfIdle("listening", "发现"+actions[0].Label+"内容，点我可以处理~")
 	}
+	// 自动化剪贴板触发（类型过滤/去重/门控在 onClipboardAutomation 内）。
+	s.onClipboardAutomation(entry)
 	return entry, true
 }
 

@@ -5,6 +5,7 @@ export type LeftView = 'sessions' | 'explorer' | 'changes';
 export type ActiveView =
   | 'chat'
   | 'personal'
+  | 'perception'
   | 'clipboard'
   | 'schedules'
   | 'tasks'
@@ -455,6 +456,64 @@ export interface ScheduleJob {
   last_error?: string;
 }
 
+/** 自动化任务（feat/automation）：定时/事件/配方统一模型，legacy 为旧 schedules。 */
+export interface AutomationTask {
+  id: string;
+  name: string;
+  source: 'nl' | 'recipe' | 'manual' | 'legacy';
+  kind: 'schedule' | 'file' | 'clipboard' | 'app_start';
+  prompt: string;
+  schedule?: string;
+  once_at?: string;
+  watch_dir?: string;
+  debounce_sec?: number;
+  clipboard_kinds?: string[];
+  cooldown_sec?: number;
+  recipe_id?: string;
+  direct_kind?: string;
+  parse_note?: string;
+  enabled: boolean;
+  legacy?: boolean;
+  human: string;
+  next_run_at?: string;
+  last_run_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AutomationRun {
+  id: string;
+  task_id: string;
+  task_name: string;
+  trigger: string;
+  status: 'ok' | 'error' | 'suppressed';
+  summary: string;
+  output?: string;
+  session_id?: string;
+  started_at: string;
+  finished_at: string;
+}
+
+export interface AutomationRecipe {
+  id: string;
+  name: string;
+  description: string;
+  kind: string;
+  human: string;
+  needs_model: boolean;
+  enabled_task_id?: string;
+}
+
+export interface NLParseResult {
+  name: string;
+  schedule?: string;
+  once_at?: string;
+  prompt: string;
+  parse_source: 'model' | 'rule';
+  parse_note?: string;
+  human: string;
+}
+
 export interface TaskHistoryItem {
   name: string;
   at: string;
@@ -794,6 +853,84 @@ export interface MCPServersResponse {
   presets: MCPPresetSpec[];
 }
 
+// --- MCP 生态：市场 / OAuth / 工具权限 / 健康（feat/mcp-ecosystem） ---
+
+export type MCPToolPerm = 'enabled' | 'approval' | 'disabled';
+
+export interface MCPMarketEntry {
+  id: string;
+  name: string;
+  desc: string;
+  category: string;
+  tags?: string[];
+  transport: 'stdio' | 'http' | string;
+  command?: string;
+  args?: string[];
+  env_keys?: string[];
+  url?: string;
+  homepage?: string;
+  source?: string;
+  risk?: 'low' | 'medium' | 'high' | string;
+  guide?: string;
+  oauth?: { client_id?: string; auth_url?: string; token_url?: string; scopes?: string[] };
+  installed: boolean;
+  running: boolean;
+  server_id?: string;
+}
+
+export interface MCPMarketResponse {
+  entries: MCPMarketEntry[];
+  categories: string[];
+  source: 'registry' | 'cache' | 'builtin' | string;
+  source_note: string;
+  catalog_name?: string;
+  registry_url: string;
+  warning?: string;
+  total: number;
+}
+
+export interface MCPToolPermView {
+  name: string;
+  perm: MCPToolPerm;
+  exposed_to_model: boolean;
+}
+
+export interface MCPHealthView {
+  id: string;
+  name: string;
+  transport: string;
+  url?: string;
+  status: 'connected' | 'connecting' | 'disconnected' | 'error' | string;
+  error?: string;
+  health: {
+    desired: boolean;
+    ever_connected: boolean;
+    reconnect_attempts: number;
+    next_retry_at?: string;
+    connected_at?: string;
+    last_error?: string;
+    note?: string;
+  };
+  oauth: {
+    configured: boolean;
+    connected: boolean;
+    expires_at?: string;
+    scope?: string;
+    client_id?: string;
+    has_static_token: boolean;
+    storage_note: string;
+  };
+  tools: MCPToolPermView[];
+  tools_count: number;
+  exposed_count: number;
+}
+
+export interface MCPHealthResponse {
+  servers: MCPHealthView[];
+  storage_note: string;
+  max_reconnect: number;
+}
+
 export interface PersonalProfile {
   nickname: string;
   language: string;
@@ -812,6 +949,8 @@ export interface PersonalMemory {
   tags?: string[];
   weight: number;
   source: string;
+  source_detail?: string;
+  created_at?: string;
   updated_at: string;
 }
 
@@ -949,4 +1088,34 @@ export interface PetSkin {
   name: string;
   renderer: string;
   author?: string;
+}
+
+/* ---------- 感知 + 记忆人格（feat/perception-memory） ---------- */
+
+export interface PerceptionSettings {
+  foreground_enabled: boolean;
+  clipboard_enabled: boolean;
+  screen_enabled: boolean;
+  memory_extract_enabled: boolean;
+  proactive_enabled: boolean;
+  paused: boolean;
+  blacklist_extra?: string[];
+  dwell_minutes?: number;
+}
+
+export interface PerceptionStatus {
+  settings: PerceptionSettings;
+  collecting: string[];
+  blocked: boolean;
+  capabilities: {
+    platform: string;
+    host: boolean;
+    foreground: string;
+    screen: string;
+    clipboard: string;
+  };
+  blacklist: string[];
+  foreground?: { app: string; title: string; since: string; dwell_minutes: number };
+  clipboard?: { kind: string; preview: string; at: string };
+  last_screen_look_at?: string;
 }

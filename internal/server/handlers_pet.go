@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// PetSkin 描述一个桌面动漫伴侣皮肤。
+// PetSkin 描述一个桌面伴侣皮肤。
 type PetSkin struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
@@ -18,9 +18,9 @@ type PetSkin struct {
 	Author   string `json:"author,omitempty"`
 }
 
-// PetState 描述桌面动漫伴侣的当前动作与配置状态。
+// PetState 描述桌面伴侣（极简余烬球）的当前状态与配置。
 type PetState struct {
-	State         string `json:"state"` // idle | sleeping | listening | thinking | reading | working | waiting_approval | celebrating | confused
+	State         string `json:"state"` // idle | sleeping | listening | thinking | reading | working | talking | waiting_approval | celebrating | confused
 	Bubble        string `json:"bubble,omitempty"`
 	ToolName      string `json:"tool_name,omitempty"`
 	Detail        string `json:"detail,omitempty"`
@@ -30,7 +30,7 @@ type PetState struct {
 	X             int    `json:"x,omitempty"`
 	Y             int    `json:"y,omitempty"`
 	UpdatedAt     int64  `json:"updated_at"`
-	// 气泡点击动作：点气泡/团子时经 POST /api/pet/open 唤起主窗口并
+	// 气泡点击动作：点气泡/余烬球时经 POST /api/pet/open 唤起主窗口并
 	// 跳到对应对话。kind: proactive | task | chat | schedule。
 	// 嵌套 action 为前端契约形态，扁平字段为兼容冗余。
 	Action          *PetAction `json:"action,omitempty"`
@@ -47,7 +47,7 @@ type PetAction struct {
 func defaultPetState() PetState {
 	return PetState{
 		State:         "idle",
-		SkinID:        "flint-chibi",
+		SkinID:        "flint-ember",
 		BubbleEnabled: true,
 		Visible:       false,
 		UpdatedAt:     time.Now().UnixMilli(),
@@ -103,7 +103,7 @@ func (s *Server) savePetLocked() {
 
 func (s *Server) listPetSkins() []PetSkin {
 	skins := []PetSkin{
-		{ID: "flint-chibi", Name: "Flint 酱（内置 Q 版）", Renderer: "svg", Author: "Flintway"},
+		{ID: "flint-ember", Name: "Flint 余烬球（内置）", Renderer: "canvas", Author: "Flintway"},
 	}
 	dir := filepath.Join(filepath.Dir(s.resolvePetPath()), "skins")
 	if entries, err := os.ReadDir(dir); err == nil {
@@ -123,7 +123,7 @@ func (s *Server) listPetSkins() []PetSkin {
 	return skins
 }
 
-// SetPetState 更新桌面动漫伴侣行为状态并推送给前端（带高频防抖）。
+// SetPetState 更新桌面伴侣行为状态并推送给前端（带高频防抖）。
 // 普通状态更新会清掉气泡点击动作；带动作的提醒用 SetPetStateAction。
 func (s *Server) SetPetState(state, bubble, toolName, detail string) {
 	s.setPetState(state, bubble, toolName, detail, "", "")
@@ -181,7 +181,7 @@ func (s *Server) SetPetVisible(visible bool) {
 	s.petMu.Unlock()
 }
 
-// SetPetStateIfIdle 仅在当前处于待机或打盹时触发提示动作，不打断进行中的任务动作。
+// SetPetStateIfIdle 仅在当前处于待机或打盹时触发提示状态，不打断进行中的任务状态。
 func (s *Server) SetPetStateIfIdle(state, bubble string) {
 	s.petMu.Lock()
 	s.loadPetLocked()
@@ -204,7 +204,7 @@ func (s *Server) SetPetStateActionIfIdle(state, bubble, actionSessionID, actionK
 	}
 }
 
-// SchedulePetIdleReset 在完成/报错后延时恢复为 idle，避免动作一闪而过。
+// SchedulePetIdleReset 在完成/报错后延时恢复为 idle，避免状态一闪而过。
 func (s *Server) SchedulePetIdleReset(delay time.Duration) {
 	go func() {
 		time.Sleep(delay)
@@ -218,7 +218,7 @@ func (s *Server) SchedulePetIdleReset(delay time.Duration) {
 	}()
 }
 
-// PetStateForTool 把工具调用映射到桌面动漫伴侣的行为状态与气泡文案。
+// PetStateForTool 把工具调用映射到桌面伴侣的行为状态与气泡文案。
 func PetStateForTool(name, brief string) (string, string) {
 	low := strings.ToLower(strings.TrimSpace(name))
 	target := strings.TrimSpace(brief)
@@ -245,7 +245,7 @@ func PetStateForTool(name, brief string) (string, string) {
 	return "working", "正在执行 " + name + "…"
 }
 
-// StartPetIdleWatcher 监听空闲时长，超过 5 分钟无活动自动进入打盹状态。
+// StartPetIdleWatcher 监听空闲时长，超过 5 分钟无活动自动进入打盹（余烬微光）状态。
 func (s *Server) StartPetIdleWatcher(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(30 * time.Second)
@@ -337,7 +337,7 @@ func (s *Server) handlePetToggle(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "visible": visible, "state": snap})
 }
 
-// handlePetOpen 点桌宠气泡/团子：唤起主窗口并通知前端跳到对应对话。
+// handlePetOpen 点桌宠气泡/余烬球：唤起主窗口并通知前端跳到对应对话。
 // POST /api/pet/open {session_id, kind}
 // kind: proactive | task | chat | schedule（可空）。无桌面宿主时仍发
 // app:navigate 事件（Web 端前端可据此跳转），ok 恒 true。
@@ -352,7 +352,7 @@ func (s *Server) handlePetOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := strings.TrimSpace(req.SessionID)
 	kind := strings.TrimSpace(req.Kind)
-	// 未带参数时回退到当前气泡动作（前端只点团子不传参也能跳）。
+	// 未带参数时回退到当前气泡动作（前端只点球不传参也能跳）。
 	if sessionID == "" && kind == "" {
 		s.petMu.Lock()
 		s.loadPetLocked()

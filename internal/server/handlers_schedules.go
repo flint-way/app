@@ -49,23 +49,42 @@ func (s *Server) initScheduler() {
 		s.schedPath = defaultSchedulesPath()
 	}
 	runner := func(ctx context.Context, job scheduler.JobSpec) (string, error) {
+		// direct 配方（自动化晨报/下载建议）无 agent 也能跑；其余需要 agent。
 		if s.agent == nil {
-			return "", errors.New("agent not initialized")
+			if _, isDirect := s.automationDirectOutput(job); !isDirect {
+				s.recordAutomationScheduleRun(job, "", errors.New("agent not initialized"), time.Now())
+				return "", errors.New("agent not initialized")
+			}
 		}
 		runCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 		defer cancel()
+		sessionID := ""
+		if s.agent != nil {
+			sessionID = s.agent.CurrentSessionID()
+		}
 		// 铃铛运行态（kind=schedule）；取消走 agent 硬中断。
 		unregisterBell := s.registerBellRun(BellRunning{
 			ID:        fmt.Sprintf("schedule_%s_%d", job.ID, time.Now().UnixNano()),
 			Title:     truncateRunes(job.Name, 60),
 			Kind:      "schedule",
-			SessionID: s.agent.CurrentSessionID(),
+			SessionID: sessionID,
 		}, func() bool {
 			cancel()
-			return s.agent.Interrupt("铃铛取消定时任务")
+			if s.agent != nil {
+				return s.agent.Interrupt("铃铛取消定时任务")
+			}
+			return true
 		})
 		defer unregisterBell()
-		out, err := s.agent.Run(runCtx, job.Prompt)
+		started := time.Now()
+		// 自动化 direct 配方（晨报/下载建议）本地聚合，无需模型；
+		// 其余任务 agent 带当前会话记忆后台跑。
+		out, isDirect := s.automationDirectOutput(job)
+		var err error
+		if !isDirect {
+			out, err = s.agent.Run(runCtx, job.Prompt)
+		}
+		s.recordAutomationScheduleRun(job, out, err, started)
 		summary := strings.TrimSpace(out)
 		if len([]rune(summary)) > 160 {
 			summary = string([]rune(summary)[:160]) + "..."
@@ -84,7 +103,9 @@ func (s *Server) initScheduler() {
 		})
 		// 完成提醒：铃铛 notice + 桌宠气泡 + proactive task_done 触发
 		// （toast 经门控投递，免打扰时段只进铃铛不打扰）。
-		sessionID := s.agent.CurrentSessionID()
+		if s.agent != nil {
+			sessionID = s.agent.CurrentSessionID()
+		}
 		if err == nil {
 			s.addNotice("schedule_done", "定时任务完成："+job.Name, summary, sessionID)
 			s.SetPetStateActionIfIdle("celebrating", "定时任务完成："+truncateRunes(job.Name, 30), sessionID, "schedule")

@@ -107,8 +107,12 @@ func TestPersonalHubProfileMemoriesTodosAndTools(t *testing.T) {
 	if err != nil || !strings.Contains(out, "已记住") {
 		t.Fatalf("personalMemoryTool failed: %v %s", err, out)
 	}
-	if !strings.Contains(srv.agent.SystemPrompt, "周报分三段写") {
-		t.Fatalf("expected memory in SystemPrompt")
+	// 记忆不再进 SystemPrompt（稳定前缀），改走尾注相关性召回（perception.go）。
+	if strings.Contains(srv.agent.SystemPrompt, "周报分三段写") {
+		t.Fatalf("memory must not pollute stable prefix SystemPrompt, got: %s", srv.agent.SystemPrompt)
+	}
+	if note := srv.buildTailNote("帮我写周报"); !strings.Contains(note, "周报分三段写") {
+		t.Fatalf("expected memory recalled into tail note, got: %s", note)
 	}
 
 	// 3. 通过内置工具创建绑定 Cron 的待办 -> 验证 scheduler 自动注册任务

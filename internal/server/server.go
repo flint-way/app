@@ -126,6 +126,16 @@ type Server struct {
 	schedPath string
 	host      atomic.Value
 
+	// 自动化任务中枢（feat/automation）：统一任务/历史/配方/事件触发，
+	// 见 automation_tasks.go。automationPath/…Override 仅测试注入。
+	automationMu                sync.Mutex
+	automationStore             *automationStore
+	automationPath              string
+	automationCtx               context.Context
+	automationStop              context.CancelFunc
+	automationBootDelayOverride time.Duration
+	automationPollOverride      time.Duration
+
 	// 统一应用状态持久化（主题、字号、扩展开关、审批与任务历史、会话标签）
 	appStateMu     sync.Mutex
 	appStateLoaded bool
@@ -142,6 +152,8 @@ type Server struct {
 	mcpConfigPath string
 	mcpSpecs      map[string]MCPServerSpec
 	mcpClients    map[string]*mcpRuntimeEntry
+	mcpEco        *mcpEcoState // MCP 生态层（市场/OAuth/工具权限/健康，见 mcp_eco.go）
+	mcpEcoOnce    sync.Once
 
 	// 个人画像、长期记忆与待办中枢
 	personalMu                sync.Mutex
@@ -201,6 +213,14 @@ type Server struct {
 	chatRunMu     sync.Mutex
 	chatRunID     string
 	chatRunCancel context.CancelFunc
+
+	// 感知+记忆（perception.go）：默认全关，逐项授权；尾注注入不进前缀。
+	percMu           sync.Mutex
+	perc             perceptionState
+	percCancel       context.CancelFunc
+	percNow          func() time.Time // 仅测试注入时钟
+	percForegroundFn func() (app, title string, supported bool, err error)
+	percClipboardFn  func() (string, error)
 }
 
 // New 创建统一服务实例，mode 通常为 "web" 或 "desktop"。
@@ -259,16 +279,21 @@ func New(ag *agent2.Agent, mode string) *Server {
 	s.bellCtx, s.bellStop = context.WithCancel(context.Background())
 	s.startBellWatcher(s.bellCtx)
 	s.startProactiveCore()
+	s.startAutomation()
+	s.startPerception()
 	return s
 }
 
 // Close 释放服务持有的后台订阅、数据库与外部 MCP 进程。
 func (s *Server) Close() {
+	s.stopAutomation()
+	s.stopPerception()
 	s.stopProactiveCore()
 	if s.bellStop != nil {
 		s.bellStop()
 		s.bellStop = nil
 	}
+	s.eco().close() // 停健康监督与 OAuth 回调监听
 	s.closeAllMCPServers()
 	if s.sched != nil {
 		s.sched.Stop()
@@ -556,6 +581,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/mcp/servers/{id}/start", s.handleMCPServerStart)
 	mux.HandleFunc("POST /api/mcp/servers/{id}/stop", s.handleMCPServerStop)
 	mux.HandleFunc("POST /api/mcp/presets/{id}/install", s.handleMCPPresetInstall)
+	s.registerMCPEcoRoutes(mux) // MCP 生态：市场 / OAuth / 工具权限 / 健康重连
 	mux.HandleFunc("GET /api/personal/profile", s.handlePersonalProfileGet)
 	mux.HandleFunc("PUT /api/personal/profile", s.handlePersonalProfilePut)
 	mux.HandleFunc("GET /api/personal/memories", s.handlePersonalMemoriesList)
@@ -638,6 +664,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/schedules/{id}", s.handleScheduleDelete)
 	mux.HandleFunc("POST /api/schedules/{id}/toggle", s.handleScheduleToggle)
 	mux.HandleFunc("POST /api/schedules/{id}/run", s.handleScheduleRun)
+	s.registerAutomationRoutes(mux)
 	mux.HandleFunc("GET /api/prompt", s.handlePromptGet)
 	mux.HandleFunc("POST /api/prompt", s.handlePromptSet)
 	mux.HandleFunc("GET /api/fs/tree", s.handleFSTree)
@@ -674,6 +701,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/plan/approve", s.handlePlanApprove)
 	mux.HandleFunc("POST /api/ask_user", s.handleAskUserSubmit)
 	mux.HandleFunc("GET /api/policy/replay", s.handlePolicyReplay)
+	s.registerPerceptionRoutes(mux)
 
 	return mux
 }

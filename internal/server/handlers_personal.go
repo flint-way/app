@@ -32,13 +32,16 @@ type PersonalProfile struct {
 
 // PersonalMemory 表示一条长期个人记忆。
 type PersonalMemory struct {
-	ID        string   `json:"id"`
-	Category  string   `json:"category"` // 偏好 | 事实 | 工作 | 生活
-	Content   string   `json:"content"`
-	Tags      []string `json:"tags,omitempty"`
-	Weight    int      `json:"weight"`
-	Source    string   `json:"source"` // manual | auto
-	UpdatedAt string   `json:"updated_at"`
+	ID       string   `json:"id"`
+	Category string   `json:"category"` // 偏好 | 事实 | 工作 | 生活
+	Content  string   `json:"content"`
+	Tags     []string `json:"tags,omitempty"`
+	Weight   int      `json:"weight"`
+	Source   string   `json:"source"` // manual | auto
+	// SourceDetail 沉淀来源明细：chat | chat-model | perception | manual-correct。
+	SourceDetail string `json:"source_detail,omitempty"`
+	CreatedAt    string `json:"created_at,omitempty"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 // PersonalTodo 表示个人待办与提醒事项。
@@ -143,7 +146,9 @@ func (s *Server) saveTodosLocked() {
 	writeJSONAtomically(filepath.Join(s.resolvePersonalDir(), "todos.json"), map[string]any{"todos": s.todos})
 }
 
-// syncPersonalPromptLocked 将个人画像与高优先级记忆拼入 Agent SystemPrompt。
+// syncPersonalPromptLocked 将个人画像拼入 Agent SystemPrompt。
+// 长期记忆不再进 SystemPrompt（稳定前缀）：改为对话时按相关性召回进
+// 上下文尾注（perception.go buildTailNote），记忆增删不击穿 Prompt Cache。
 func (s *Server) syncPersonalPromptLocked() {
 	if s.agent == nil {
 		return
@@ -161,19 +166,9 @@ func (s *Server) syncPersonalPromptLocked() {
 	if s.profile.Bio != "" {
 		parts = append(parts, "个人背景："+s.profile.Bio)
 	}
-	if len(s.memories) > 0 {
-		limit := len(s.memories)
-		if limit > 20 {
-			limit = 20
-		}
-		for i := 0; i < limit; i++ {
-			m := s.memories[i]
-			parts = append(parts, fmt.Sprintf("- [%s] %s", m.Category, m.Content))
-		}
-	}
 	prompt := s.baseSystemPrompt
 	if len(parts) > 0 {
-		prompt += "\n\n【个人画像与长期记忆（100% 本地隐私）】\n" + strings.Join(parts, "\n")
+		prompt += "\n\n【个人画像（100% 本地隐私）】\n" + strings.Join(parts, "\n")
 	}
 	if s.activeProjectInstructions != "" {
 		prompt += "\n\n【当前项目专属指令】\n" + s.activeProjectInstructions
@@ -225,6 +220,7 @@ func (s *Server) upsertPersonalMemory(category, content string, tags []string, s
 	s.personalMu.Lock()
 	defer s.personalMu.Unlock()
 	s.loadPersonalLocked()
+	now := time.Now().Format("2006-01-02 15:04")
 	mem := PersonalMemory{
 		ID:        newPersonalID("mem"),
 		Category:  category,
@@ -232,7 +228,8 @@ func (s *Server) upsertPersonalMemory(category, content string, tags []string, s
 		Tags:      tags,
 		Weight:    1,
 		Source:    source,
-		UpdatedAt: time.Now().Format("2006-01-02 15:04"),
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	s.memories = append([]PersonalMemory{mem}, s.memories...)
 	s.saveMemoriesLocked()

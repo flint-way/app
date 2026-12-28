@@ -23,7 +23,8 @@ type MCPServerSpec struct {
 	ID        string            `json:"id"`
 	Name      string            `json:"name"`
 	PresetID  string            `json:"preset_id,omitempty"`
-	Transport string            `json:"transport"` // stdio | http
+	MarketID  string            `json:"market_id,omitempty"` // 市场目录项 id（生态层）
+	Transport string            `json:"transport"`           // stdio | http
 	Command   string            `json:"command,omitempty"`
 	Args      []string          `json:"args,omitempty"`
 	Env       map[string]string `json:"env,omitempty"`
@@ -31,6 +32,11 @@ type MCPServerSpec struct {
 	Token     string            `json:"token,omitempty"`
 	AutoStart bool              `json:"auto_start"`
 	Enabled   bool              `json:"enabled"`
+	// 远程 OAuth 配置（生态层，见 mcp_oauth.go）；端点为空时自动发现。
+	OAuthClientID string   `json:"oauth_client_id,omitempty"`
+	OAuthAuthURL  string   `json:"oauth_auth_url,omitempty"`
+	OAuthTokenURL string   `json:"oauth_token_url,omitempty"`
+	OAuthScopes   []string `json:"oauth_scopes,omitempty"`
 }
 
 // MCPServerStatus 描述运行中的 MCP 服务状态。
@@ -412,9 +418,11 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 	var cli coremcp.Client
 	var err error
 	if strings.EqualFold(sp.Transport, "http") {
+		// Bearer 经 mcpBearerTransport 每请求注入（OAuth token 过期自动
+		// 刷新，静态 token 兜底），不再把 token 固定在连接配置里。
 		cli, err = coremcp.NewHTTPClient(ctx, coremcp.HTTPConfig{
-			Endpoint:    sp.URL,
-			BearerToken: sp.Token,
+			Endpoint:   sp.URL,
+			HTTPClient: s.mcpHTTPClient(sp),
 		})
 	} else {
 		resolvedCmd, ok := resolveCommandPath(sp.Command)
@@ -453,6 +461,7 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 		servers, _ := s.listMCPStatusLocked()
 		s.mcpMu.Unlock()
 		s.emitMCPStatus(sp.ID, sp.Name, "error", err.Error(), 0)
+		s.eco().onStartFailure(id, err)
 		for _, item := range servers {
 			if item.ID == id {
 				return item, err
@@ -465,10 +474,9 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 	toolNames := make([]string, 0, len(specs))
 	for _, ts := range specs {
 		toolNames = append(toolNames, ts.Name)
-		if s.agent != nil {
-			_ = s.agent.Register(coremcp.NewToolWrapper(cli, ts))
-		}
 	}
+	// 按工具级权限注册代理（禁用不注册/不暴露，见 mcp_eco.go）。
+	s.registerMCPTools(sp, specs)
 	info := cli.ServerInfo()
 
 	s.mcpMu.Lock()
@@ -484,6 +492,7 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 	servers, _ := s.listMCPStatusLocked()
 	s.mcpMu.Unlock()
 
+	s.eco().onStartSuccess(id)
 	s.emitMCPStatus(sp.ID, sp.Name, "running", "", len(toolNames))
 	for _, item := range servers {
 		if item.ID == id {
@@ -510,6 +519,7 @@ func (s *Server) stopMCPServer(id string) error {
 	s.saveMCPLocked()
 	s.mcpMu.Unlock()
 
+	s.eco().onStop(id) // 手动停止后不再自动重连
 	s.emitMCPStatus(sp.ID, sp.Name, "stopped", "", 0)
 	return nil
 }
@@ -597,6 +607,27 @@ func (s *Server) handleMCPServerUpsert(w http.ResponseWriter, r *http.Request) {
 
 	s.mcpMu.Lock()
 	s.loadMCPLocked()
+	// 编辑既有服务时保留生态层字段（市场来源 / OAuth 配置），前端表单不回传它们。
+	if prev, ok := s.mcpSpecs[sp.ID]; ok {
+		if sp.MarketID == "" {
+			sp.MarketID = prev.MarketID
+		}
+		if sp.OAuthClientID == "" {
+			sp.OAuthClientID = prev.OAuthClientID
+		}
+		if sp.OAuthAuthURL == "" {
+			sp.OAuthAuthURL = prev.OAuthAuthURL
+		}
+		if sp.OAuthTokenURL == "" {
+			sp.OAuthTokenURL = prev.OAuthTokenURL
+		}
+		if len(sp.OAuthScopes) == 0 {
+			sp.OAuthScopes = prev.OAuthScopes
+		}
+		if sp.Token == "" {
+			sp.Token = prev.Token
+		}
+	}
 	s.mcpSpecs[sp.ID] = sp
 	s.saveMCPLocked()
 	servers, _ := s.listMCPStatusLocked()
@@ -627,6 +658,7 @@ func (s *Server) handleMCPServerDelete(w http.ResponseWriter, r *http.Request) {
 	delete(s.mcpSpecs, id)
 	s.saveMCPLocked()
 	s.mcpMu.Unlock()
+	s.eco().onDelete(id) // 清权限记录与 OAuth token
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 

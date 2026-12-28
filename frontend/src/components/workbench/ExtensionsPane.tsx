@@ -10,6 +10,7 @@ import type {
   RuntimeCheckResult,
 } from '@/lib/types';
 import { useUIStore } from '@/store/useFlintwayStore';
+import { McpEcoSection } from '@/components/workbench/McpEcoSection';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -241,6 +242,9 @@ export function ExtensionsPane() {
           })}
         </div>
       </div>
+
+      {/* MCP 生态：市场 / OAuth / 工具权限 / 健康重连 */}
+      <McpEcoSection />
 
       <div className="space-y-2">
         <div className="flex items-center justify-between">

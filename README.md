@@ -37,9 +37,9 @@ Closing the main window doesn't quit the app — it stays resident in the tray. 
 
 What's running in the background, for how long, and what just finished — one click on the bell shows it. Running tasks can be cancelled; clicking jumps to the conversation. No bloated notification center — just the two questions you actually ask: **is it still running? Is it done?**
 
-### 🔥 The spark-blob pet: the agent itself, on your desktop
+### 🔥 The ember-orb pet: the agent itself, on your desktop
 
-A round little spark blob lives on your desktop — not a decorative skin, but **the agent's own avatar**: thinking, working, waiting for your approval, done or failed, its face and flame sync in real time. Proactive messages pop up as its speech bubbles; click a bubble (or the blob) to open the main window at the right conversation. Close the window — it stays. Draggable, edge-snapping, peeking.
+A single floating amber ember lives on your desktop — no face, no limbs, not a decorative skin but **the agent's own avatar**: a glowing core, fire-grain slowly flowing across its surface, breathing light. Thinking stretches its flame, working throws rising sparks, waiting for your approval flares it tall with an amber blink, done bursts a ring of sparks, failure cools it to dark red. Proactive messages pop up as glass speech bubbles; click a bubble (or the orb) to open the main window at the right conversation. Close the window — it stays. Draggable with squash-and-rebound physics, edge-snapping, peeking.
 
 ### 🖐️ Interrupt anytime: master-mode preemption
 
@@ -53,9 +53,17 @@ It can genuinely operate your computer: PC tools (system health, app/system cont
 
 Long-term memory, profile, todos, sessions, and audit logs live locally (SQLite + your config directory); model APIs are called directly from your machine to the endpoint you configure. Clipboard watching and undoable folder archiving happen locally too. No account, no relay server touching your conversations.
 
-### 🧩 MCP manager: plug in tools as you go
+### 🧩 MCP ecosystem: market, OAuth, per-tool permissions
 
-Standard MCP process management over stdio and Streamable HTTP, with automatic `node`/`npx`/`python`/`uvx` detection, one-click presets, and hot-pluggable tools. Want a new capability? Plug in an MCP server.
+Standard MCP process management over stdio and Streamable HTTP, with automatic `node`/`npx`/`python`/`uvx` detection and hot-pluggable tools — plus a market (search, categories, risk labels, one-click install), remote-server OAuth (PKCE, tokens encrypted locally), per-tool permissions (allow / ask-first / disabled, enforced before the model ever sees a disabled tool), and health checks with auto-reconnect. Services arrive through community MCP servers; the slot is the ecosystem.
+
+### ⏰ Automation: say it once, it runs itself
+
+"Every day at 9, summarize my GitHub activity" — natural-language schedules with an editable parse preview, event triggers (file changes, clipboard, app launch), and one-click recipes (morning brief, downloads cleanup suggestions, clipboard digest, GitHub digest). Tasks run in the background with your memory in tow; results land in the bell and the pet bubble, gated by quiet hours.
+
+### 👁️ Perception + memory: it knows what you're doing — only if you let it
+
+Opt-in, off by default, per-signal switches: foreground app, clipboard context, and screen-look on explicit request, with a sensitive-app blacklist (password managers, banking) and one-tap pause. What it learns goes through a review queue you can inspect, correct, or delete; recalled memory rides the message tail, never the stable prefix, so editing memory doesn't break prompt cache.
 
 ## vs. chat-only agents
 
@@ -66,7 +74,7 @@ Standard MCP process management over stdio and Streamable HTTP, with automatic `
 | Unclear requests | Starts immediately, redo if wrong | ✅ Interview + plan checklist, runs after your OK |
 | Goes off track | Wait it out or kill & restart | ✅ Interrupt, redirect, or stop anytime |
 | Background task visibility | No idea where it stands | ✅ Top-right bell: running + completion alerts |
-| Desktop presence | A browser tab | ✅ Spark-blob pet avatar, live status sync |
+| Desktop presence | A browser tab | ✅ Ember-orb pet avatar, live status sync |
 | Ability to act | Mostly read-only Q&A | ✅ PC tools + MCP, plain-language approvals, rollback |
 | Where data lives | The provider's servers | ✅ Local SQLite + config dir, direct model calls |
 
@@ -131,7 +139,10 @@ After launch: `Alt+Space` for Quick-Ask; closing the main window leaves it in th
 - [ ] macOS tray, toast, and global-hotkey polish on real hardware (parity with Windows)
 - [ ] Resume interrupted interviews; browse proactive-message history
 - [ ] Visual config for proactive triggers/gates (quiet hours, rate limits)
-- [ ] More pet expressions and interactions (state-machine interface is ready)
+- [ ] Automation: foreground-app triggers, visual file-watch picker, per-task gate overrides
+- [ ] More pet interactions (ember-orb state machine is ready: 10 states in flame & light)
+- [ ] MCP ecosystem polish: macOS Keychain for OAuth tokens (today: 0600 file; Windows uses DPAPI), provider revoke on disconnect, core tool-registry unregister so disabled tools vanish without restart
+- [ ] Perception + memory: verify macOS foreground/screen permissions on real hardware; pet-menu / global-hotkey screen-look trigger (panel button ships first)
 
 ### Candidate features (unscheduled directions)
 
