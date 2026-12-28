@@ -61,9 +61,10 @@ func (c agentCompleter) Complete(ctx context.Context, system, user string) (stri
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	resp, err := prov.Complete(ctx, &provider.Request{
-		Model:        c.agent.Model,
-		SystemBlocks: []provider.SystemBlock{{Text: system}},
-		Messages:     []types.Message{{Role: "user", Message: user}},
+		Model:             c.agent.Model,
+		SystemBlocks:      []provider.SystemBlock{{Text: system}},
+		Messages:          []types.Message{{Role: "user", Message: user}},
+		HistoryCacheIndex: -1, // 单轮补全无滚动缓存断点（零值 0 会打在首条消息）
 	})
 	if err != nil {
 		return "", err

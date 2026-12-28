@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { onWailsEvent } from '@/lib/wails';
 import { describeDryRunPhase } from './helpers';
+import { acceptOnce, shouldHandleInjected } from './injectDedup';
 import { useUIStore } from './uiStore';
 import { useWorkbenchStore } from './workbenchStore';
 import type {
@@ -182,6 +183,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const proactiveBufferRef = useRef<Map<string, ProactiveMessageData[]>>(new Map());
 
   const activeTurnIdRef = useRef<string | null>(null);
+  /** injected/preempt 建条目去重（内容 -> 首次接受时间），防双事件重复提问。 */
+  const injectSeenRef = useRef<Map<string, number>>(new Map());
   const turnIdxRef = useRef(0);
   const busyRef = useRef(false);
   busyRef.current = busy;
@@ -470,8 +473,12 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         void loadFileTree();
         void loadWorkspaceFiles();
       }),
-      onWailsEvent<{ message?: string; attachments?: Attachment[] }>('chat:injected', (payload) => {
+      onWailsEvent<{ message?: string; mode?: string; attachments?: Attachment[] }>('chat:injected', (payload) => {
+        // 主人模式打断时 core 对同一新消息还会发 chat:preempt，
+        // mode=preempt 的 injected 忽略，由 preempt handler 建条目并标记旧回答。
+        if (!shouldHandleInjected(payload.mode)) return;
         const msg = typeof payload.message === 'string' ? payload.message : '';
+        if (msg && !acceptOnce(injectSeenRef.current, msg, Date.now())) return;
         const injAtts = payload.attachments || [];
         const finishedId = activeTurnIdRef.current;
         const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -514,6 +521,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       onWailsEvent<{ new_message?: string }>('chat:preempt', (payload) => {
         const msg = typeof payload.new_message === 'string' ? payload.new_message : '';
         if (!msg) return;
+        if (!acceptOnce(injectSeenRef.current, msg, Date.now())) return;
         const finishedId = activeTurnIdRef.current;
         const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         activeTurnIdRef.current = nextTurnId;

@@ -319,10 +319,7 @@ func (s *Server) runChatStream(
 			sendEvent("steps", map[string]interface{}{"steps": ev.Data})
 		case agent2.EventInputInjected:
 			if in, ok := ev.Data.(agent2.QueuedInput); ok {
-				sendEvent("injected", map[string]interface{}{
-					"message":     in.Message,
-					"attachments": in.Attachments,
-				})
+				sendEvent("injected", injectedEventPayload(in))
 			}
 		case agent2.EventFailover:
 			setNotTalking()
@@ -534,4 +531,16 @@ func (s *Server) handleAskUserSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	ch <- agent2.AskUserResponse{Answers: req.Answers}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// injectedEventPayload 构造 chat:injected 事件载荷。必须带 mode：主人模式
+// 打断时 core 对同一新消息还会发 EventPreempt，前端据 mode=preempt 忽略
+// 本事件、只由 preempt handler 建条目，避免新提问重复出现两次。
+func injectedEventPayload(in agent2.QueuedInput) map[string]interface{} {
+	return map[string]interface{}{
+		"id":          in.ID,
+		"mode":        string(in.Mode),
+		"message":     in.Message,
+		"attachments": in.Attachments,
+	}
 }
