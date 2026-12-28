@@ -25,7 +25,7 @@ export function CommandPalette() {
     toggleTheme,
     setPermissionMode,
     grantFastL1,
-    setLeftView,
+    setActiveView,
     setLeftCollapsed,
     openWorkbenchTab,
     loadFileTree,
@@ -85,42 +85,23 @@ export function CommandPalette() {
         run: () => void grantFastL1(),
       },
       {
-        name: '左栏：项目与对话',
-        hint: 'View',
-        run: () => {
-          setLeftView('sessions');
-          setLeftCollapsed(false);
-        },
+        name: '去今天主页',
+        hint: '今天',
+        run: () => setActiveView('today'),
       },
-      {
-        name: '左栏：资源管理器',
-        hint: 'View',
-        run: () => {
-          setLeftView('explorer');
-          setLeftCollapsed(false);
-        },
-      },
-      {
-        name: '左栏：源码变更',
-        hint: 'View',
-        run: () => {
-          setLeftView('changes');
-          setLeftCollapsed(false);
-        },
-      },
-      { name: '工作台：代码 / Diff', hint: 'Workbench', run: () => openWorkbenchTab('preview') },
-      { name: '工作台：工具', hint: 'Workbench', run: () => openWorkbenchTab('tools') },
-      { name: '工作台：模型配置', hint: 'Workbench', run: () => openWorkbenchTab('models') },
-      { name: '工作台：权限', hint: 'Workbench', run: () => openWorkbenchTab('permissions') },
-      { name: '工作台：指标', hint: 'Workbench', run: () => openWorkbenchTab('metrics') },
-      { name: '工作台：知识库与提示词', hint: 'Workbench', run: () => openWorkbenchTab('config') },
-      { name: '工作台：扩展', hint: 'Workbench', run: () => openWorkbenchTab('extensions') },
-      { name: '工作台：任务中心', hint: 'Workbench', run: () => openWorkbenchTab('tasks') },
-      { name: '工作台：本地终端', hint: '桌面', cap: 'desktop-shell', run: () => openWorkbenchTab('terminal') },
-      { name: '工作台：设置', hint: 'Workbench', run: () => openWorkbenchTab('settings') },
-      { name: '刷新文件树', hint: 'Explorer', run: () => void loadFileTree() },
-      { name: '刷新 Git 变更', hint: 'Changes', run: () => void loadChanges() },
-      { name: '刷新运行指标', hint: 'Metrics', run: () => void refreshMetrics() },
+      { name: '右栏：预览', hint: '功能区', run: () => openWorkbenchTab('preview') },
+      { name: '右栏：任务步骤', hint: '功能区', run: () => openWorkbenchTab('tasks') },
+      { name: '右栏：资料', hint: '功能区', run: () => openWorkbenchTab('files') },
+      { name: '设置：模型', hint: '设置', run: () => openWorkbenchTab('models') },
+      { name: '设置：助理行为与安全', hint: '设置', run: () => openWorkbenchTab('permissions') },
+      { name: '设置：感知与记忆 / 知识库', hint: '设置', run: () => openWorkbenchTab('config') },
+      { name: '设置：扩展 / MCP', hint: '设置', run: () => openWorkbenchTab('extensions') },
+      { name: '设置：自动化', hint: '设置', run: () => openWorkbenchTab('schedules') },
+      { name: '设置：高级（指标/观测）', hint: '设置', run: () => openWorkbenchTab('metrics') },
+      { name: '打开设置', hint: '设置', run: () => openWorkbenchTab('settings') },
+      { name: '刷新资料列表', hint: '资料', run: () => void loadFileTree() },
+      { name: '刷新最近改动', hint: '资料', run: () => void loadChanges() },
+      { name: '刷新运行指标', hint: '高级', run: () => void refreshMetrics() },
       { name: '清空插队队列', hint: 'Queue', run: () => void clearQueue() },
       {
         name: '扩展：生成一个新插件方案',
@@ -138,7 +119,7 @@ export function CommandPalette() {
         run: () => void pickAttachments(),
       },
       {
-        name: '切换工作区目录',
+        name: '切换助理干活的文件夹',
         hint: '工作区',
         run: async () => {
           if (platformMode === 'desktop' && caps.hostBridge) {
@@ -152,7 +133,7 @@ export function CommandPalette() {
         },
       },
       {
-        name: '工作区：在文件管理器中显示',
+        name: '打开当前文件夹',
         hint: '桌面',
         cap: 'desktop-shell',
         run: () => void callNative('shell.reveal', { path: workdir }),
@@ -196,7 +177,7 @@ export function CommandPalette() {
       {
         name: '关于 Flintway',
         hint: '品牌',
-        run: () => toast.info('Flintway · 自主推演、沙盒执行与多智能体编排工作台'),
+        run: () => toast.info('Flintway · 给所有人用的个人助理，生活和工作都能搭把手'),
       },
     ],
     [
@@ -204,7 +185,7 @@ export function CommandPalette() {
       toggleTheme,
       setPermissionMode,
       grantFastL1,
-      setLeftView,
+      setActiveView,
       setLeftCollapsed,
       openWorkbenchTab,
       loadFileTree,

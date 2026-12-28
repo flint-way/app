@@ -49,7 +49,7 @@ function summarize(content: string): string {
 }
 
 const STATUS_TAG: Partial<Record<DotStatus, { label: string; cls: string }>> = {
-  pending: { label: '待处理 · 审批/反问', cls: 'bg-[var(--accent-soft)] text-[var(--accent)]' },
+  pending: { label: '待处理 · 审批/反问', cls: 'bg-[var(--warning)]/12 text-[var(--warning)]' },
   failed: { label: '本轮失败', cls: 'bg-[color-mix(in_srgb,var(--danger)_14%,transparent)] text-[var(--danger)]' },
   streaming: { label: '生成中', cls: 'bg-[var(--bg-elevated)] text-[var(--text-secondary)]' },
 };
@@ -385,11 +385,11 @@ export function DotNav({
                 q.status === 'failed'
                   ? 'bg-[var(--danger)]'
                   : q.status === 'pending'
-                    ? 'fw-dotnav-pending bg-[var(--accent)]'
+                    ? 'fw-dotnav-pending bg-[var(--warning)]'
                     : isCurrent
                       ? 'bg-[var(--accent)]'
                       : 'bg-[var(--text-muted)]',
-                // 当前问：描边环 + 光晕，与状态色（琥珀呼吸/红）可区分
+                // 当前问：雾蓝描边环 + 光晕，与状态色（琥珀待处理/红失败）可区分
                 isCurrent &&
                   'shadow-[0_0_0_2px_var(--bg-base),0_0_0_3.5px_color-mix(in_srgb,var(--accent)_75%,transparent),0_0_10px_color-mix(in_srgb,var(--accent)_45%,transparent)]'
               )}

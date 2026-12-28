@@ -142,6 +142,13 @@ type Server struct {
 	appState       AppState
 	appStatePath   string
 
+	// 完整本地设置 settings.json（见 settings.go）
+	settingsMu     sync.Mutex
+	settingsLoaded bool
+	settings       Settings
+	settingsPath   string
+	settingsMtime  time.Time
+
 	// Wails v3 事件推送槽位（Zero Local HTTP/SSE 模式）
 	eventSinkMu sync.RWMutex
 	eventSink   func(name string, data any)
@@ -570,6 +577,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/app/state", s.handleAppStatePatch)
 	mux.HandleFunc("POST /api/app/state", s.handleAppStatePatch)
 	mux.HandleFunc("POST /api/app/task-history", s.handleTaskHistoryAdd)
+	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
+	mux.HandleFunc("PATCH /api/settings", s.handleSettingsPatch)
+	mux.HandleFunc("POST /api/settings", s.handleSettingsPatch)
 	mux.HandleFunc("GET /api/extensions", s.handleExtensionsGet)
 	mux.HandleFunc("POST /api/extensions/presets/{id}/toggle", s.handleExtensionPresetToggle)
 	mux.HandleFunc("POST /api/extensions/tools/{name}/toggle", s.handleExtensionToolToggle)

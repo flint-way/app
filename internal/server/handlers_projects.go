@@ -9,11 +9,12 @@ import (
 	"time"
 )
 
-// ProjectSpec 描述一个显式导入的本地项目工作区及其专属上下文。
+// ProjectSpec 描述「一件事」：如一次旅行、一场装修、一份季度汇报。
+// Path 可选：绑定本地文件夹后该文件夹即默认工作区；不绑则只是把对话与说明收拢在一起。
 type ProjectSpec struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
-	Path         string `json:"path"`
+	Path         string `json:"path,omitempty"`
 	Icon         string `json:"icon,omitempty"`
 	Instructions string `json:"instructions,omitempty"`
 	CreatedAt    int64  `json:"created_at"`
@@ -85,26 +86,36 @@ func (s *Server) loadProjectsLocked() {
 		}
 
 		var spec ProjectSpec
-		if json.Unmarshal(itemRaw, &spec) == nil && strings.TrimSpace(spec.Path) != "" {
-			p := filepath.Clean(strings.TrimSpace(spec.Path))
-			if abs, err := filepath.Abs(p); err == nil {
-				p = abs
+		if json.Unmarshal(itemRaw, &spec) == nil {
+			// 旧数据兼容：只有 path 的记录照常迁移；无 path 的新项目（不绑文件夹）也保留。
+			// 绑定的文件夹暂时不存在（移动硬盘未挂载等）时保留项目但不进工作区视图，
+			// 避免用户以为项目和其下对话丢了。
+			if strings.TrimSpace(spec.Path) != "" {
+				p := filepath.Clean(strings.TrimSpace(spec.Path))
+				if abs, err := filepath.Abs(p); err == nil {
+					p = abs
+				}
+				key := "path:" + strings.ToLower(p)
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				spec.Path = p
+				if strings.TrimSpace(spec.Name) == "" {
+					spec.Name = filepath.Base(p)
+				}
 			}
-			key := strings.ToLower(p)
-			if seen[key] {
-				continue
-			}
-			if info, err := os.Stat(p); err != nil || !info.IsDir() {
-				continue
-			}
-			seen[key] = true
-			spec.Path = p
 			if strings.TrimSpace(spec.ID) == "" {
 				spec.ID = newPersonalID("proj")
 				migrated = true
 			}
+			if seen["id:"+spec.ID] {
+				continue
+			}
+			seen["id:"+spec.ID] = true
 			if strings.TrimSpace(spec.Name) == "" {
-				spec.Name = filepath.Base(p)
+				spec.Name = "未命名项目"
+				migrated = true
 			}
 			if spec.CreatedAt == 0 {
 				spec.CreatedAt = now
@@ -121,7 +132,12 @@ func (s *Server) loadProjectsLocked() {
 	s.wsLoaded = true
 	s.wsProjects = make([]string, 0, len(list))
 	for _, item := range list {
-		s.wsProjects = append(s.wsProjects, item.Path)
+		if item.Path == "" {
+			continue
+		}
+		if info, err := os.Stat(item.Path); err == nil && info.IsDir() {
+			s.wsProjects = append(s.wsProjects, item.Path)
+		}
 	}
 	s.wsMu.Unlock()
 
@@ -176,9 +192,16 @@ func (s *Server) applyProjectContext(projectID string) {
 	s.loadProjectsLocked()
 	if projectID != "" {
 		if p := s.findProjectLocked(projectID); p != nil {
+			// 绑了文件夹：默认工作区就是该文件夹；没绑：工作区回落到用户主目录，
+			// 但项目归属保留（对话仍收拢在该项目下）。
 			targetDir = p.Path
 			instructions = p.Instructions
 			s.activeProjectID = p.ID
+			if targetDir == "" {
+				if home, err := os.UserHomeDir(); err == nil {
+					targetDir = home
+				}
+			}
 		} else {
 			projectID = ""
 		}
@@ -241,44 +264,54 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	abs, err := resolveUserPath(req.Path)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	info, err := os.Stat(abs)
-	if err != nil || !info.IsDir() {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "目录不存在或不可访问"})
-		return
+	// path 可选：不给就是建一个不绑文件夹的项目（只收拢对话与说明）。
+	abs := ""
+	if strings.TrimSpace(req.Path) != "" {
+		resolved, err := resolveUserPath(req.Path)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.IsDir() {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "文件夹不存在或不可访问"})
+			return
+		}
+		abs = resolved
 	}
 
 	now := time.Now().Unix()
 	s.projMu.Lock()
 	s.loadProjectsLocked()
-	if existing := s.findProjectByPathLocked(abs); existing != nil {
-		if strings.TrimSpace(req.Name) != "" {
-			existing.Name = strings.TrimSpace(req.Name)
+	if abs != "" {
+		if existing := s.findProjectByPathLocked(abs); existing != nil {
+			if strings.TrimSpace(req.Name) != "" {
+				existing.Name = strings.TrimSpace(req.Name)
+			}
+			if strings.TrimSpace(req.Icon) != "" {
+				existing.Icon = strings.TrimSpace(req.Icon)
+			}
+			if req.Instructions != "" {
+				existing.Instructions = req.Instructions
+			}
+			existing.UpdatedAt = now
+			spec := *existing
+			s.saveProjectsLocked()
+			s.projMu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": spec})
+			return
 		}
-		if strings.TrimSpace(req.Icon) != "" {
-			existing.Icon = strings.TrimSpace(req.Icon)
-		}
-		if req.Instructions != "" {
-			existing.Instructions = req.Instructions
-		}
-		existing.UpdatedAt = now
-		spec := *existing
-		s.saveProjectsLocked()
-		s.projMu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": spec})
-		return
 	}
 
 	name := strings.TrimSpace(req.Name)
-	if name == "" {
+	if name == "" && abs != "" {
 		name = filepath.Base(abs)
 		if name == "." || name == string(filepath.Separator) || name == "" {
 			name = abs
 		}
+	}
+	if name == "" {
+		name = "新项目"
 	}
 	spec := ProjectSpec{
 		ID:           newPersonalID("proj"),
@@ -293,10 +326,12 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 	s.saveProjectsLocked()
 	s.projMu.Unlock()
 
-	s.wsMu.Lock()
-	s.wsLoaded = true
-	s.wsProjects = append([]string{abs}, s.wsProjects...)
-	s.wsMu.Unlock()
+	if abs != "" {
+		s.wsMu.Lock()
+		s.wsLoaded = true
+		s.wsProjects = append([]string{abs}, s.wsProjects...)
+		s.wsMu.Unlock()
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": spec})
 }
@@ -307,6 +342,8 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		Name         *string `json:"name"`
 		Icon         *string `json:"icon"`
 		Instructions *string `json:"instructions"`
+		// Path 非 nil 时绑定/解绑文件夹：空字符串 = 解绑（项目与对话保留）。
+		Path *string `json:"path"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -335,6 +372,30 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.Instructions != nil {
 		p.Instructions = *req.Instructions
 	}
+	if req.Path != nil {
+		next := strings.TrimSpace(*req.Path)
+		if next == "" {
+			p.Path = ""
+		} else {
+			abs, err := resolveUserPath(next)
+			if err != nil {
+				s.projMu.Unlock()
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+				return
+			}
+			if info, err := os.Stat(abs); err != nil || !info.IsDir() {
+				s.projMu.Unlock()
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "文件夹不存在或不可访问"})
+				return
+			}
+			if other := s.findProjectByPathLocked(abs); other != nil && other.ID != id {
+				s.projMu.Unlock()
+				writeJSON(w, http.StatusConflict, map[string]any{"error": "这个文件夹已经绑在项目「" + other.Name + "」上了"})
+				return
+			}
+			p.Path = abs
+		}
+	}
 	p.UpdatedAt = time.Now().Unix()
 	spec := *p
 	isActive := s.activeProjectID == id
@@ -342,12 +403,24 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	s.projMu.Unlock()
 
 	if isActive {
-		s.personalMu.Lock()
-		s.loadPersonalLocked()
-		s.activeProjectInstructions = strings.TrimSpace(spec.Instructions)
-		s.syncPersonalPromptLocked()
-		s.personalMu.Unlock()
+		// 绑定/解绑文件夹后默认工作区随之切换；说明同步注入。
+		s.applyProjectContext(id)
 	}
+	// 同步旧工作区视图（仅含已绑定且存在的文件夹）
+	s.projMu.Lock()
+	bound := make([]string, 0, len(s.projects))
+	for _, item := range s.projects {
+		if item.Path != "" {
+			if info, err := os.Stat(item.Path); err == nil && info.IsDir() {
+				bound = append(bound, item.Path)
+			}
+		}
+	}
+	s.projMu.Unlock()
+	s.wsMu.Lock()
+	s.wsLoaded = true
+	s.wsProjects = bound
+	s.wsMu.Unlock()
 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": spec})
 }

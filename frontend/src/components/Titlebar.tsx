@@ -4,7 +4,6 @@ import {
   Copy,
   Minus,
   Moon,
-  PanelLeft,
   PanelRight,
   Pin,
   PinOff,
@@ -21,8 +20,6 @@ export function Titlebar() {
   const {
     theme,
     toggleTheme,
-    leftCollapsed,
-    setLeftCollapsed,
     rightOpen,
     setRightOpen,
     proMode,
@@ -61,18 +58,6 @@ export function Titlebar() {
       className="titlebar flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 select-none"
     >
       <div className="flex min-w-0 items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setLeftCollapsed((v) => !v)}
-          title="切换左侧栏 (Ctrl+B)"
-          className={cn(
-            'no-drag inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer',
-            !leftCollapsed && 'text-[var(--text-primary)]'
-          )}
-        >
-          <PanelLeft className="h-4 w-4" />
-        </button>
-
         <button
           type="button"
           onClick={() => setActiveView('chat')}
@@ -127,7 +112,7 @@ export function Titlebar() {
         <button
           type="button"
           onClick={() => setRightOpen((v) => !v)}
-          title="切换右侧工作台面板"
+          title="切换右侧功能区（预览 / 任务 / 资料）"
           className={cn(
             'no-drag inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors cursor-pointer',
             rightOpen
@@ -136,7 +121,7 @@ export function Titlebar() {
           )}
         >
           <PanelRight className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">工作台</span>
+          <span className="hidden sm:inline">功能区</span>
         </button>
 
         <button

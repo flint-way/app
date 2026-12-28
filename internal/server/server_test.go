@@ -796,7 +796,8 @@ func TestChatQueueSteersImmediatelyDuringStream(t *testing.T) {
 		t.Fatal("timed out waiting for first LLM stream")
 	}
 
-	qResp, err := http.Post(apiSrv.URL+"/api/chat/queue", "application/json", strings.NewReader(`{"message":"立刻改用新方案"}`))
+	// 显式 mode=steer 才立即转向；不带 mode 的普通发送是排队（主人模式关的已修复语义）
+	qResp, err := http.Post(apiSrv.URL+"/api/chat/queue", "application/json", strings.NewReader(`{"message":"立刻改用新方案","mode":"steer"}`))
 	if err != nil {
 		t.Fatalf("POST /api/chat/queue failed: %v", err)
 	}

@@ -141,6 +141,9 @@ After launch: `Alt+Space` for Quick-Ask; closing the main window leaves it in th
 - [ ] Visual config for proactive triggers/gates (quiet hours, rate limits)
 - [ ] Automation: foreground-app triggers, visual file-watch picker, per-task gate overrides
 - [ ] More pet interactions (ember-orb state machine is ready: 10 states in flame & light)
+- [ ] Scenario templates: one-click project templates (trip / renovation / quarterly report / moving) with instructions, todos and automations ready to go
+- [ ] Data export & privacy page: export all local data (chats/memory/todos/settings) in one click, see exactly what is stored and delete any of it
+- [ ] Auto-update + crash recovery: background update checks; restore unfinished tasks and chat state after a crash
 - [ ] MCP ecosystem polish: macOS Keychain for OAuth tokens (today: 0600 file; Windows uses DPAPI), provider revoke on disconnect, core tool-registry unregister so disabled tools vanish without restart
 - [ ] Perception + memory: verify macOS foreground/screen permissions on real hardware; pet-menu / global-hotkey screen-look trigger (panel button ships first)
 

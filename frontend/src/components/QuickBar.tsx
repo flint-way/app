@@ -21,6 +21,7 @@ import { onWailsEvent } from '@/lib/wails';
 import type { ClipboardDBItem, ClipboardEntry, DocSearchHitItem, SceneSpecItem } from '@/lib/types';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
+import { MasterModeRadio } from '@/components/MasterModeRadio';
 
 type QuickBarMode = 'ask' | 'clipboard' | 'docs' | 'scenes';
 
@@ -34,7 +35,6 @@ export function QuickBar() {
     sendMessage,
     busy,
     masterMode,
-    toggleMasterMode,
     captureScreenshot,
     attachments,
     setAttachments,
@@ -276,19 +276,7 @@ export function QuickBar() {
         <div className="no-drag flex items-center gap-1">
           {mode === 'ask' && (
             <>
-              <button
-                type="button"
-                onClick={() => void toggleMasterMode()}
-                title={masterMode ? '主人模式已开启（随时打断）' : '开启主人模式'}
-                className={cn(
-                  'inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors cursor-pointer',
-                  masterMode
-                    ? 'bg-[var(--warning)]/20 text-[var(--warning)]'
-                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                )}
-              >
-                <Flame className="h-3.5 w-3.5" />
-              </button>
+              <MasterModeRadio compact />
 
               {caps.hostBridge && (
                 <>

@@ -48,8 +48,8 @@ export interface WorkbenchContextValue {
   projectItems: ProjectItem[];
   activeProjectId: string;
   loadProjects: () => Promise<void>;
-  importProject: (payload: { path: string; name?: string; icon?: string; instructions?: string }) => Promise<ProjectItem | null>;
-  updateProject: (payload: { id: string; name?: string; icon?: string; instructions?: string }) => Promise<boolean>;
+  importProject: (payload: { path?: string; name?: string; icon?: string; instructions?: string }) => Promise<ProjectItem | null>;
+  updateProject: (payload: { id: string; name?: string; icon?: string; instructions?: string; path?: string }) => Promise<boolean>;
   deleteProject: (id: string) => Promise<void>;
   changeWorkspace: (path: string) => Promise<boolean>;
   removeProject: (path: string) => Promise<void>;
@@ -323,7 +323,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const d = await api.listProjects();
       const items = d.projects || [];
       setProjectItems(items);
-      setProjects(items.map((p) => ({ name: p.name, path: p.path })));
+      setProjects(items.filter((p) => p.path).map((p) => ({ name: p.name, path: p.path as string })));
       setActiveProjectId(d.active_project_id || '');
       if (d.workdir) setWorkdir(d.workdir);
     } catch {
@@ -338,14 +338,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const importProject = useCallback(
-    async (payload: { path: string; name?: string; icon?: string; instructions?: string }) => {
+    async (payload: { path?: string; name?: string; icon?: string; instructions?: string }) => {
       try {
         const res = await api.importProject(payload);
         await loadProjects();
-        toast.success('已导入项目：' + res.project.name);
+        toast.success('已建好项目：' + res.project.name);
         return res.project;
       } catch (e) {
-        toast.error('导入项目失败: ' + (e as Error).message);
+        toast.error('建项目失败: ' + (e as Error).message);
         return null;
       }
     },
@@ -353,7 +353,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateProject = useCallback(
-    async (payload: { id: string; name?: string; icon?: string; instructions?: string }) => {
+    async (payload: { id: string; name?: string; icon?: string; instructions?: string; path?: string }) => {
       try {
         await api.updateProject(payload);
         await loadProjects();
@@ -376,7 +376,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           setActiveProjectId('');
           setLeftView('sessions');
         }
-        toast.success('已移除项目（历史对话已保留为独立对话）');
+        toast.success('已删除项目（里面的对话已保留，归到「未归属」）');
       } catch (e) {
         toast.error('移除项目失败: ' + (e as Error).message);
       }
@@ -479,7 +479,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         if (nextPid) {
           void Promise.all([loadFileTree(), loadChanges(), loadWorkspaceFiles()]);
         }
-        toast.success(nextPid ? '已创建项目对话' : '已创建独立对话');
+        toast.success(nextPid ? '已在项目里新建对话' : '已新建对话');
       } catch (e) {
         toast.error('创建会话失败: ' + (e as Error).message);
       }
@@ -500,7 +500,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
             void Promise.all([loadFileTree(), loadChanges(), loadWorkspaceFiles()]);
           }
         }
-        toast.success(projectId ? '已移入项目' : '已移出为独立对话');
+        toast.success(projectId ? '已移入项目' : '已移出项目');
       } catch (e) {
         toast.error('移动会话失败: ' + (e as Error).message);
       }

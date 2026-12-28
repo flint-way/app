@@ -70,6 +70,7 @@ import type {
   WorkspaceBrowseData,
   WorkspaceProject,
   SceneSpecItem,
+  SettingsResponse,
 } from './types';
 
 export async function apiJSON<T = Record<string, unknown>>(
@@ -105,6 +106,13 @@ export const api = {
   getAppState: () => apiJSON<AppStateResponse>('/api/app/state'),
   patchAppState: (patch: Partial<AppStateResponse>) =>
     apiJSON<AppStateResponse>('/api/app/state', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  getSettings: () => apiJSON<SettingsResponse>('/api/settings'),
+  patchSettings: (patch: Record<string, unknown>) =>
+    apiJSON<SettingsResponse>('/api/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(patch),
@@ -651,13 +659,13 @@ export const api = {
   getFSDiff: () => apiJSON<{ files: DiffFile[]; diff?: string }>('/api/fs/diff'),
   listProjects: () =>
     apiJSON<{ projects: ProjectItem[]; active_project_id: string; workdir: string }>('/api/projects'),
-  importProject: (payload: { path: string; name?: string; icon?: string; instructions?: string }) =>
+  importProject: (payload: { path?: string; name?: string; icon?: string; instructions?: string }) =>
     apiJSON<{ ok: boolean; project: ProjectItem }>('/api/projects', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  updateProject: (payload: { id: string; name?: string; icon?: string; instructions?: string }) =>
+  updateProject: (payload: { id: string; name?: string; icon?: string; instructions?: string; path?: string }) =>
     apiJSON<{ ok: boolean; project: ProjectItem }>('/api/projects', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

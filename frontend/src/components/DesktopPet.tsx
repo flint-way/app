@@ -375,7 +375,7 @@ export function DesktopPet() {
       )}
 
       {menuOpen && (
-        <div className="absolute top-2 right-2 z-20 w-32 rounded-xl border border-white/10 bg-zinc-900/95 p-1 text-[11px] text-zinc-100 shadow-xl backdrop-blur-md">
+        <div className="absolute top-2 right-2 z-20 w-32 rounded-xl border border-white/10 bg-[#1f242d]/95 p-1 text-[11px] text-[#e6eaf0] shadow-xl backdrop-blur-md">
           <button
             type="button"
             onClick={() => {

@@ -1,55 +1,84 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Code2,
+  Eye,
+  FolderOpen,
   GitCompareArrows,
   History,
-  Sparkles,
+  ListChecks,
   Terminal as TerminalIcon,
   X,
 } from 'lucide-react';
-import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
+import { useUIStore } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
 import type { WorkbenchTab } from '@/lib/types';
 import { PreviewPane } from '@/components/workbench/PreviewPane';
 import { ArtifactPane } from '@/components/workbench/ArtifactPane';
+import { FilesPane } from '@/components/workbench/FilesPane';
+import { TaskStepsPane } from '@/components/workbench/TaskStepsPane';
 import { TimeTravelPane } from '@/components/workbench/TimeTravelPane';
 import { ReplayPane } from '@/components/workbench/ReplayPane';
 import { TerminalPane } from '@/components/workbench/TerminalPane';
 
+/**
+ * 右栏功能区：普通人只需要三个标签——预览 / 任务 / 资料。
+ * 时间旅行、轨迹回放、终端是高级调试工具，只在设置里开启高级模式后出现，
+ * 不占一级界面。可拖宽、可收起，宽度/开合/当前标签持久化。
+ */
 const TABS: Array<{
   id: WorkbenchTab;
   label: string;
   icon: React.ReactNode;
-  desktopOnly?: boolean;
-  requiresTerminal?: boolean;
   proOnly?: boolean;
 }> = [
-  { id: 'preview', label: '代码 / Diff', icon: <Code2 className="h-3.5 w-3.5" />, desktopOnly: true, proOnly: true },
-  { id: 'artifact', label: 'Artifact 画布', icon: <Sparkles className="h-3.5 w-3.5" /> },
-  { id: 'timetravel', label: '时间旅行 & 预演', icon: <History className="h-3.5 w-3.5" />, proOnly: true },
+  { id: 'preview', label: '预览', icon: <Eye className="h-3.5 w-3.5" /> },
+  { id: 'tasks', label: '任务', icon: <ListChecks className="h-3.5 w-3.5" /> },
+  { id: 'files', label: '资料', icon: <FolderOpen className="h-3.5 w-3.5" /> },
+  { id: 'timetravel', label: '时间旅行', icon: <History className="h-3.5 w-3.5" />, proOnly: true },
   { id: 'replay', label: '轨迹回放', icon: <GitCompareArrows className="h-3.5 w-3.5" />, proOnly: true },
-  {
-    id: 'terminal',
-    label: '终端',
-    icon: <TerminalIcon className="h-3.5 w-3.5" />,
-    desktopOnly: true,
-    requiresTerminal: true,
-    proOnly: true,
-  },
+  { id: 'terminal', label: '终端', icon: <TerminalIcon className="h-3.5 w-3.5" />, proOnly: true },
 ];
 
+function PreviewTab() {
+  const [seg, setSeg] = useState<'artifact' | 'file'>('artifact');
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="mb-2 flex shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5">
+        {(
+          [
+            ['artifact', '助理做出的东西'],
+            ['file', '文件内容'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setSeg(id)}
+            className={cn(
+              'flex-1 cursor-pointer rounded px-2 py-1 text-[11px] transition-colors',
+              seg === id
+                ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-hover)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div key={seg} className="fw-tab-in flex min-h-0 flex-1 flex-col overflow-y-auto">
+        {seg === 'artifact' ? <ArtifactPane /> : <PreviewPane />}
+      </div>
+    </div>
+  );
+}
+
 export function RightWorkbench() {
-  const { activeView, rightOpen, setRightOpen, workbenchTab, openWorkbenchTab, proMode } = useUIStore();
-  const { caps, platformMode } = useWorkbenchStore();
-  const [width, setWidth] = useState(440);
+  const { activeView, rightOpen, setRightOpen, workbenchTab, openWorkbenchTab, proMode, rightWidth, setRightWidth } =
+    useUIStore();
   const [dragging, setDragging] = useState(false);
 
   useEffect(() => {
     if (!dragging) return;
-    const onMove = (e: MouseEvent) => {
-      const next = Math.min(760, Math.max(320, window.innerWidth - e.clientX));
-      setWidth(next);
-    };
+    const onMove = (e: MouseEvent) => setRightWidth(window.innerWidth - e.clientX);
     const onUp = () => setDragging(false);
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -57,35 +86,29 @@ export function RightWorkbench() {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [dragging]);
+  }, [dragging, setRightWidth]);
 
   if (activeView !== 'chat' || !rightOpen) return null;
 
-  const isDesktop = platformMode === 'desktop';
-  const visibleTabs = TABS.filter(
-    (tab) =>
-      (!tab.proOnly || proMode) &&
-      (!tab.desktopOnly || isDesktop) &&
-      (!tab.requiresTerminal || caps.desktopShell)
-  );
-  const currentTab = visibleTabs.some((t) => t.id === workbenchTab)
-    ? workbenchTab
-    : visibleTabs[0]?.id || 'artifact';
+  const visibleTabs = TABS.filter((tab) => !tab.proOnly || proMode);
+  const currentTab = visibleTabs.some((t) => t.id === workbenchTab) ? workbenchTab : 'tasks';
 
   return (
     <aside
-      style={{ width: `${width}px` }}
-      className="relative flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+      style={{ width: `${rightWidth}px` }}
+      aria-label="功能区"
+      className="fw-rail-in relative flex h-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]"
     >
-      {/* Resize Handle */}
       <div
         onMouseDown={() => setDragging(true)}
-        className="absolute left-0 top-0 bottom-0 z-10 w-1 cursor-col-resize hover:bg-[var(--accent)]/60"
+        title="拖动调整宽度"
+        className={cn(
+          'absolute bottom-0 left-0 top-0 z-10 w-1 cursor-col-resize hover:bg-[var(--accent)]/60',
+          dragging && 'bg-[var(--accent)]/60'
+        )}
       />
-
-      {/* Tabs Header */}
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-2 gap-1">
-        <div className="flex flex-1 items-center gap-0.5 overflow-x-auto no-scrollbar">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-1 border-b border-[var(--border-subtle)] px-2">
+        <div className="no-scrollbar flex flex-1 items-center gap-0.5 overflow-x-auto">
           {visibleTabs.map((tab) => {
             const active = currentTab === tab.id;
             return (
@@ -93,8 +116,9 @@ export function RightWorkbench() {
                 key={tab.id}
                 type="button"
                 onClick={() => openWorkbenchTab(tab.id)}
+                aria-pressed={active}
                 className={cn(
-                  'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer',
+                  'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-hover)]'
                     : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -109,20 +133,33 @@ export function RightWorkbench() {
         <button
           type="button"
           onClick={() => setRightOpen(false)}
-          title="收起工作台"
-          className="shrink-0 rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+          title="收起功能区"
+          aria-label="收起功能区"
+          className="shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      {/* Body */}
-      <div className="flex-1 overflow-y-auto p-3">
-        {currentTab === 'preview' && <PreviewPane />}
-        {currentTab === 'artifact' && <ArtifactPane />}
-        {currentTab === 'timetravel' && <TimeTravelPane />}
-        {currentTab === 'replay' && <ReplayPane />}
-        {currentTab === 'terminal' && <TerminalPane />}
+      <div key={currentTab} className="fw-tab-in flex min-h-0 flex-1 flex-col p-3">
+        {currentTab === 'preview' && <PreviewTab />}
+        {currentTab === 'tasks' && <TaskStepsPane />}
+        {currentTab === 'files' && <FilesPane />}
+        {currentTab === 'timetravel' && (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <TimeTravelPane />
+          </div>
+        )}
+        {currentTab === 'replay' && (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <ReplayPane />
+          </div>
+        )}
+        {currentTab === 'terminal' && (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <TerminalPane />
+          </div>
+        )}
       </div>
     </aside>
   );

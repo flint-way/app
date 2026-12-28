@@ -24,6 +24,8 @@ import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import type { PermissionMode } from '@/lib/types';
+import { MasterModeRadio } from '@/components/MasterModeRadio';
+import { ApprovalDock } from '@/components/ApprovalCards';
 
 const PERM_OPTIONS: Array<{
   mode: PermissionMode;
@@ -40,7 +42,7 @@ const PERM_OPTIONS: Array<{
   {
     mode: 'ask',
     label: '审批模式',
-    desc: '高风险操作执行前先弹窗确认',
+    desc: '高风险操作执行前先在输入框上方确认',
     icon: <Shield className="h-3.5 w-3.5" />,
   },
   {
@@ -65,7 +67,6 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
     pickAttachments,
     busy,
     masterMode,
-    toggleMasterMode,
     captureScreenshot,
     queuedCount,
     steered,
@@ -217,6 +218,8 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
       }
     >
       <div className={centered ? 'relative w-full' : 'relative mx-auto max-w-[760px]'}>
+        {/* 审批停靠卡：浮在输入区正上方，不遮罩，对话可滚动、输入可继续打字 */}
+        <ApprovalDock />
         {/* Steer Queue Strip */}
         {queuedCount > 0 && (
           <div className="fw-msg-in mb-2 flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-[var(--shadow-card)]">
@@ -394,20 +397,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                 </>
               )}
 
-              <button
-                type="button"
-                onClick={() => void toggleMasterMode()}
-                title={masterMode ? '主人模式已开启：输入可立即打断当前回答' : '开启主人模式（随时打断重答）'}
-                className={cn(
-                  'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
-                  masterMode
-                    ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-hover)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                )}
-              >
-                <Flame className={cn('h-3 w-3', masterMode && 'text-[var(--accent)]')} />
-                <span>主人模式</span>
-              </button>
+              <MasterModeRadio />
 
               {/* 先问清再做（反问式需求摸底）开关 */}
               <button

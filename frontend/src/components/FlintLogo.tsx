@@ -58,11 +58,11 @@ export function FlintLogo({
             cx="47"
             cy="19"
             r="10"
-            stroke="var(--accent)"
+            stroke="#f59e0b"
             strokeWidth="1.9"
             className="fw-logo-burst-ring"
           />
-          <g className="fw-logo-burst-rays" stroke="var(--accent)" strokeWidth="1.9" strokeLinecap="round">
+          <g className="fw-logo-burst-rays" stroke="#f59e0b" strokeWidth="1.9" strokeLinecap="round">
             <line x1="47" y1="4" x2="47" y2="8" />
             <line x1="58" y1="9" x2="55.2" y2="11.8" />
             <line x1="61" y1="19" x2="57" y2="19" />

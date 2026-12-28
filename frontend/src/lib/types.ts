@@ -2,7 +2,21 @@ export type ThemeMode = 'dark' | 'light';
 export type PlatformMode = 'web' | 'desktop';
 export type PermissionMode = 'readonly' | 'ask' | 'fast' | 'auto';
 export type LeftView = 'sessions' | 'explorer' | 'changes';
+/** 设置分类：不常用功能全部收进这里，一级界面只留今天/项目/对话/右栏/铃铛/设置 */
+export type SettingsSection =
+  | 'general'
+  | 'model'
+  | 'agent'
+  | 'proactive'
+  | 'perception'
+  | 'automation'
+  | 'extensions'
+  | 'pet'
+  | 'appearance'
+  | 'shortcuts'
+  | 'advanced';
 export type ActiveView =
+  | 'today'
   | 'chat'
   | 'personal'
   | 'perception'
@@ -17,6 +31,7 @@ export type ActiveView =
   | 'settings';
 export type WorkbenchTab =
   | 'preview'
+  | 'files'
   | 'artifact'
   | 'timetravel'
   | 'replay'
@@ -140,11 +155,26 @@ export interface CostEventData {
   timestamp?: string;
 }
 
+/** 审批处理完后留在对话流里的记录卡（停靠卡/内嵌卡/右栏三处处理都生成同一条）。 */
+export interface ApprovalNoticeData {
+  id: string;
+  /** tool = 工具审批；plan = 计划确认 */
+  source: 'tool' | 'plan';
+  /** 人话摘要，如「删除文件 旧照片.zip」 */
+  summary: string;
+  approved: boolean;
+  /** 本会话总是允许 / 放行全部非高危 */
+  always?: boolean;
+  reason?: string;
+  at: number;
+}
+
 export type ChatEntry =
   | { kind: 'user'; data: UserMessageData }
   | { kind: 'assistant'; data: AssistantTurnData }
   | { kind: 'dryrun'; data: DryRunNoticeData }
-  | { kind: 'proactive'; data: ProactiveMessageData };
+  | { kind: 'proactive'; data: ProactiveMessageData }
+  | { kind: 'approval'; data: ApprovalNoticeData };
 
 export interface LiveStep {
   title?: string;
@@ -410,7 +440,8 @@ export interface WorkspaceProject {
 export interface ProjectItem {
   id: string;
   name: string;
-  path: string;
+  /** 可选绑定的本地文件夹；不绑时为空，项目只是把一件事的对话收拢在一起 */
+  path?: string;
   icon?: string;
   instructions?: string;
   created_at?: number;
@@ -1118,4 +1149,60 @@ export interface PerceptionStatus {
   foreground?: { app: string; title: string; since: string; dwell_minutes: number };
   clipboard?: { kind: string; preview: string; at: string };
   last_screen_look_at?: string;
+}
+
+/** 完整本地设置（settings.json），与后端 server.Settings 对应。敏感项不在此结构内。 */
+export interface AppSettings {
+  version: number;
+  general: {
+    default_view: 'today' | 'chat';
+    language: string;
+    launch_at_login: boolean;
+    onboarded: boolean;
+    onboarding_purposes?: string[];
+  };
+  model: { default_model?: string };
+  agent: {
+    default_perm: PermissionMode;
+    master_mode_default: boolean;
+    interview_default: boolean;
+    /** 审批提醒（输入框上方停靠卡），默认开；关掉只留对话流内嵌卡 + 右栏步骤树 */
+    approval_reminder: boolean;
+  };
+  proactive: {
+    enabled: boolean;
+    quiet_hours_enabled: boolean;
+    quiet_start: string;
+    quiet_end: string;
+    focus_dnd: boolean;
+    start_on_briefing: boolean;
+  };
+  perception: PerceptionSettings;
+  automation: { enabled: boolean; clipboard_suggest: boolean };
+  extensions: { hidden_extensions: string[]; enabled_presets: string[] };
+  pet: { visible: boolean; bubble_enabled: boolean; skin_id: string };
+  appearance: { theme: ThemeMode; scale: number; reduce_motion: boolean; pro_mode: boolean };
+  shortcuts: {
+    toggle_sidebar: string;
+    new_chat: string;
+    open_settings: string;
+    command_palette: string;
+    quick_ask: string;
+  };
+  layout: {
+    left_collapsed: boolean;
+    right_open: boolean;
+    right_width: number;
+    right_tab: string;
+    projects_open: boolean;
+    chats_open: boolean;
+  };
+  advanced: { log_level: string };
+}
+
+export interface SettingsResponse {
+  settings: AppSettings;
+  path: string;
+  restart_required_fields: string[];
+  ignored_sensitive_keys?: string[];
 }

@@ -3,7 +3,9 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { onWailsEvent } from '@/lib/wails';
 import { describeDryRunPhase } from './helpers';
+import { formatToolIntent } from '@/lib/toolIntent';
 import { acceptOnce, shouldHandleInjected } from './injectDedup';
+import type { StepMeta } from '@/lib/taskSteps';
 import { useUIStore } from './uiStore';
 import { useWorkbenchStore } from './workbenchStore';
 import type {
@@ -80,6 +82,8 @@ export interface ChatContextValue {
   queuedCount: number;
   steered: boolean;
   liveSteps: LiveStep[];
+  /** 每步起止时刻与思考文本归属（app 层聚合，喂给右栏「任务」） */
+  stepMeta: Record<number, StepMeta>;
   lastDryRun: DryRunEventData | null;
   attachments: Attachment[];
   setAttachments: React.Dispatch<React.SetStateAction<Attachment[]>>;
@@ -91,10 +95,13 @@ export interface ChatContextValue {
   rollbackToTurn: (turnIndex: number) => Promise<void>;
 
   pendingConfirm: ConfirmPayload | null;
+  /** 排队中的工具审批总数（含当前这个），停靠卡显示「还有 N 个待确认」 */
+  confirmQueueCount: number;
   submitConfirm: (approved: boolean, alwaysAllow?: boolean, fastAllow?: boolean, reason?: string) => Promise<void>;
   pendingAsk: AskUserPayload | null;
   submitAsk: (answers: Record<string, string>) => Promise<void>;
   pendingPlan: PlanApprovalPayload | null;
+  planQueueCount: number;
   submitPlan: (approved: boolean, feedback: string) => Promise<void>;
   approvalHistory: ApprovalRecord[];
 
@@ -112,7 +119,7 @@ export interface ChatContextValue {
 const ChatContext = createContext<ChatContextValue | null>(null);
 
 export function ChatProvider({ children }: { children: React.ReactNode }) {
-  const { insertIntoComposer, setActiveView } = useUIStore();
+  const { insertIntoComposer, setActiveView, openWorkbenchTab, appSettings } = useUIStore();
   const {
     caps,
     callNative,
@@ -142,11 +149,68 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const [steered, setSteered] = useState(false);
   const [lastDryRun, setLastDryRun] = useState<DryRunEventData | null>(null);
   const [liveSteps, setLiveSteps] = useState<LiveStep[]>([]);
+  const [stepMeta, setStepMeta] = useState<Record<number, StepMeta>>({});
+  const liveStepsRef = useRef<LiveStep[]>([]);
+  const reasoningLenRef = useRef(0);
+  /** 计划步骤状态变化时记录起止时刻与思考偏移，供步骤可视化聚合。 */
+  const applyLiveSteps = useCallback((next: LiveStep[]) => {
+    const prev = liveStepsRef.current;
+    const now = Date.now();
+    setStepMeta((meta) => {
+      const out = { ...meta };
+      next.forEach((step, idx) => {
+        const before = prev[idx]?.status;
+        const cur = { ...(out[idx] || {}) };
+        if (step.status === 'in_progress' && before !== 'in_progress' && cur.startedAt === undefined) {
+          cur.startedAt = now;
+          cur.reasoningStart = reasoningLenRef.current;
+        }
+        if ((step.status === 'done' || step.status === 'failed' || step.status === 'skipped') && cur.finishedAt === undefined) {
+          if (cur.startedAt === undefined) {
+            cur.startedAt = now;
+            cur.reasoningStart = reasoningLenRef.current;
+          }
+          cur.finishedAt = now;
+        }
+        out[idx] = cur;
+      });
+      return out;
+    });
+    liveStepsRef.current = next;
+    setLiveSteps(next);
+  }, []);
+  const resetSteps = useCallback(() => {
+    liveStepsRef.current = [];
+    reasoningLenRef.current = 0;
+    setLiveSteps([]);
+    setStepMeta({});
+  }, []);
+  /** 反问实施计划确认后，先把步骤清单摆到右栏「任务」，执行中再由 chat:steps 更新状态。 */
+  const seedPlanSteps = useCallback(
+    (plan?: InterviewPlan | null) => {
+      if (!plan?.steps?.length) return;
+      resetSteps();
+      applyLiveSteps(
+        plan.steps.map((st, i) => ({
+          title: st.title,
+          text: st.detail || st.acceptance || '',
+          status: i === 0 ? ('in_progress' as const) : ('pending' as const),
+        }))
+      );
+    },
+    [applyLiveSteps, resetSteps]
+  );
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
-  const [pendingConfirm, setPendingConfirm] = useState<ConfirmPayload | null>(null);
+  // 审批排队：并行工具调用可能同时来多个确认，逐个处理不丢单。
+  // pendingConfirm/pendingPlan 永远是队首，停靠卡/内嵌卡/右栏读同一份状态。
+  const [confirmQueue, setConfirmQueue] = useState<ConfirmPayload[]>([]);
   const [pendingAsk, setPendingAsk] = useState<AskUserPayload | null>(null);
-  const [pendingPlan, setPendingPlan] = useState<PlanApprovalPayload | null>(null);
+  const [planQueue, setPlanQueue] = useState<PlanApprovalPayload[]>([]);
+  const pendingConfirm = confirmQueue[0] ?? null;
+  const pendingPlan = planQueue[0] ?? null;
+  /** 已提交的审批 id，防停靠卡/内嵌卡/右栏三处重复处理同一个 */
+  const submittedApprovalIdsRef = useRef<Set<string>>(new Set());
   const [approvalHistory, setApprovalHistory] = useState<ApprovalRecord[]>([]);
 
   const [interviewMode, setInterviewModeState] = useState<boolean>(() => {
@@ -206,11 +270,22 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     registerChatBridge({
       setEntries,
-      clearLiveSteps: () => setLiveSteps([]),
+      clearLiveSteps: resetSteps,
       isBusy: () => busyRef.current,
       loadMessages: loadSessionMessages,
     });
-  }, [registerChatBridge, loadSessionMessages]);
+  }, [registerChatBridge, loadSessionMessages, resetSteps]);
+
+  const defaultsAppliedRef = useRef(false);
+  useEffect(() => {
+    if (!appSettings || defaultsAppliedRef.current) return;
+    defaultsAppliedRef.current = true;
+    // settings.json 里的默认：主人模式默认关（排队），除非用户改过；反问默认同理
+    if (appSettings.agent.master_mode_default) {
+      void api.setMasterMode(true).then((res) => setMasterMode(Boolean(res.master_mode))).catch(() => {});
+    }
+    if (appSettings.agent.interview_default) setInterviewMode(true);
+  }, [appSettings, setInterviewMode]);
 
   useEffect(() => {
     void api
@@ -334,9 +409,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       );
     }
     setBusy(false);
-    setPendingConfirm(null);
+    setConfirmQueue([]);
     setPendingAsk(null);
-    setPendingPlan(null);
+    setPlanQueue([]);
     setQueuedCount(0);
     setSteered(false);
   }, []);
@@ -355,9 +430,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     const finishStream = () => {
       activeTurnIdRef.current = null;
       setBusy(false);
-      setPendingConfirm(null);
+      setConfirmQueue([]);
       setPendingAsk(null);
-      setPendingPlan(null);
+      setPlanQueue([]);
       setQueuedCount(0);
       setSteered(false);
       void loadSessions();
@@ -367,6 +442,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       onWailsEvent<{ text?: string }>('chat:reasoning', (payload) => {
         const turnId = activeTurnIdRef.current;
         if (turnId && typeof payload.text === 'string' && payload.text) {
+          reasoningLenRef.current += payload.text.length;
           updateTurn(turnId, (t) => ({ ...t, reasoning: t.reasoning + payload.text }));
         }
       }),
@@ -465,7 +541,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       }),
       onWailsEvent<{ steps?: LiveStep[] }>('chat:steps', (payload) => {
         if (Array.isArray(payload.steps)) {
-          setLiveSteps(payload.steps);
+          applyLiveSteps(payload.steps);
         }
       }),
       onWailsEvent('chat:fs_changed', () => {
@@ -567,14 +643,18 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       onWailsEvent<ConfirmPayload>('chat:confirm', (cp) => {
         if (cp.permission_mode) setPermissionModeState(cp.permission_mode);
         if (typeof cp.fast_l1_granted === 'boolean') setFastL1Granted(cp.fast_l1_granted);
-        setPendingConfirm(cp);
+        setConfirmQueue((prev) =>
+          prev.some((x) => x.confirm_id === cp.confirm_id) ? prev : [...prev, cp]
+        );
       }),
       onWailsEvent<AskUserPayload>('chat:ask_user', (payload) => {
         setPendingAsk(payload);
       }),
       onWailsEvent<PlanApprovalPayload>('chat:plan', (payload) => {
         if (payload.phase === 'approval_required' && payload.plan_id) {
-          setPendingPlan(payload);
+          setPlanQueue((prev) =>
+            prev.some((x) => x.plan_id === payload.plan_id) ? prev : [...prev, payload]
+          );
         }
       }),
       onWailsEvent<MetricsData>('chat:metrics', (payload) => {
@@ -670,6 +750,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         },
       ]);
 
+      // 任务开始就出步骤清单：右栏切到「任务」。反问计划已播种的步骤保留。
+      if (liveStepsRef.current.length === 0) resetSteps();
+      openWorkbenchTab('tasks');
       setBusy(true);
       try {
         await api.startChatStream(text, atts);
@@ -692,14 +775,14 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           )
         );
         setBusy(false);
-        setPendingConfirm(null);
+        setConfirmQueue([]);
         setPendingAsk(null);
-        setPendingPlan(null);
+        setPlanQueue([]);
         setQueuedCount(0);
         setSteered(false);
       }
     },
-    [attachments, busy, entries, masterMode]
+    [attachments, busy, entries, masterMode, openWorkbenchTab, resetSteps]
   );
 
 
@@ -786,6 +869,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
             res.execution_prompt ||
             synthesizeExecutionPrompt(cur.goal, res.plan || cur.plan, res.sheet || cur.sheet);
           setInterview(null);
+          seedPlanSteps(res.plan || cur.plan);
           toast.success('计划已确认，开始执行');
           await dispatchSend(prompt);
           return;
@@ -798,6 +882,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           // 确认接口不可用时仍按当前卡片上的计划执行，不让已确认的计划卡死
           const prompt = synthesizeExecutionPrompt(cur.goal, cur.plan, cur.sheet);
           setInterview(null);
+          seedPlanSteps(cur.plan);
           toast.warning(`确认接口暂不可用（${(e as Error).message}），已按当前计划直接执行`);
           await dispatchSend(prompt);
           return;
@@ -805,7 +890,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         setInterview({ ...cur, busy: false, error: `提交修改意见失败：${(e as Error).message}` });
       }
     },
-    [applyInterviewResponse, dispatchSend]
+    [applyInterviewResponse, dispatchSend, seedPlanSteps]
   );
 
   const dismissInterview = useCallback(() => setInterview(null), []);
@@ -851,12 +936,14 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     };
 
     const focusApprovalCard = () => {
-      // 会话切换/渲染是异步的，分几次重试定位审批卡并闪烁高亮
+      // 会话切换/渲染是异步的，分几次重试定位审批卡并闪烁高亮。
+      // 优先停靠卡（常驻输入框上方，无需滚动）；没有时再滚到对话流内嵌卡。
       [80, 300, 700].forEach((delay) => {
         window.setTimeout(() => {
-          const el = document.querySelector('[data-approval-card]');
+          const dock = document.querySelector('[data-approval-dock]');
+          const el = dock ?? document.querySelector('[data-approval-card]');
           if (!el) return;
-          el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          if (!dock) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
           el.classList.remove('fw-approval-flash');
           // 强制 reflow 以重启动画
           void (el as HTMLElement).offsetWidth;
@@ -902,7 +989,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       if (!pendingConfirm) return;
       const toolName = pendingConfirm.name;
       const confirmId = pendingConfirm.confirm_id;
-      setPendingConfirm(null);
+      if (submittedApprovalIdsRef.current.has(confirmId)) return;
+      submittedApprovalIdsRef.current.add(confirmId);
+      const intentSummary = formatToolIntent(toolName, pendingConfirm.arguments || '{}').summary;
+      setConfirmQueue((prev) => prev.filter((x) => x.confirm_id !== confirmId));
       try {
         const res = await api.submitConfirm({
           confirm_id: confirmId,
@@ -930,6 +1020,22 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
             ...prev,
           ].slice(0, 20));
         }
+        // 对话流里留一条审批记录卡（无论从停靠卡/内嵌卡/右栏哪处处理的）
+        setEntries((prev) => [
+          ...prev,
+          {
+            kind: 'approval' as const,
+            data: {
+              id: `appr_${confirmId}`,
+              source: 'tool' as const,
+              summary: intentSummary,
+              approved,
+              always: alwaysAllow || fastAllow,
+              reason,
+              at: Date.now(),
+            },
+          },
+        ]);
       } catch (e) {
         toast.error('审批提交失败: ' + (e as Error).message);
       }
@@ -955,9 +1061,25 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     async (approved: boolean, feedback: string) => {
       if (!pendingPlan) return;
       const planId = pendingPlan.plan_id;
-      setPendingPlan(null);
+      if (submittedApprovalIdsRef.current.has(planId)) return;
+      submittedApprovalIdsRef.current.add(planId);
+      setPlanQueue((prev) => prev.filter((x) => x.plan_id !== planId));
       try {
         await api.submitPlanApproval(planId, approved, feedback);
+        setEntries((prev) => [
+          ...prev,
+          {
+            kind: 'approval' as const,
+            data: {
+              id: `appr_${planId}`,
+              source: 'plan' as const,
+              summary: approved ? '实施计划已批准' : '实施计划已打回',
+              approved,
+              reason: feedback,
+              at: Date.now(),
+            },
+          },
+        ]);
       } catch (e) {
         toast.error('提交规划审批失败: ' + (e as Error).message);
       }
@@ -1044,6 +1166,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       queuedCount,
       steered,
       liveSteps,
+      stepMeta,
       lastDryRun,
       attachments,
       setAttachments,
@@ -1054,10 +1177,12 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       clearQueue,
       rollbackToTurn,
       pendingConfirm,
+      confirmQueueCount: confirmQueue.length,
       submitConfirm,
       pendingAsk,
       submitAsk,
       pendingPlan,
+      planQueueCount: planQueue.length,
       submitPlan,
       approvalHistory,
       interviewMode,
@@ -1078,6 +1203,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       queuedCount,
       steered,
       liveSteps,
+      stepMeta,
       lastDryRun,
       attachments,
       uploadFiles,
@@ -1087,10 +1213,12 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       clearQueue,
       rollbackToTurn,
       pendingConfirm,
+      confirmQueue,
       submitConfirm,
       pendingAsk,
       submitAsk,
       pendingPlan,
+      planQueue,
       submitPlan,
       approvalHistory,
       interviewMode,

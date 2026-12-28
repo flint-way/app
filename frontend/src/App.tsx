@@ -4,8 +4,7 @@ import { onWailsEvent } from '@/lib/wails';
 import type { ClipboardEntry } from '@/lib/types';
 import { FlintwayProvider, useFlintway } from '@/store/useFlintwayStore';
 import { Titlebar } from '@/components/Titlebar';
-import { ActivityRail } from '@/components/ActivityRail';
-import { LeftSidebar } from '@/components/LeftSidebar';
+import { Sidebar } from '@/components/Sidebar';
 import { ChatPane } from '@/components/ChatPane';
 import { ComposerDock } from '@/components/ComposerDock';
 import { MainViewHost } from '@/components/MainViewHost';
@@ -13,6 +12,8 @@ import { RightWorkbench } from '@/components/RightWorkbench';
 import { Statusbar } from '@/components/Statusbar';
 import { QuickBar } from '@/components/QuickBar';
 import { DesktopPet } from '@/components/DesktopPet';
+import { Onboarding } from '@/components/Onboarding';
+import { ApprovalDock } from '@/components/ApprovalCards';
 import {
   CommandPalette,
   DeleteSessionModal,
@@ -52,15 +53,22 @@ function WorkspaceShell() {
     >
       <Titlebar />
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <ActivityRail />
-        {activeView === 'chat' && <LeftSidebar />}
+        <Sidebar />
         {activeView === 'chat' ? (
-          <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <main key="chat" className="fw-view-in flex min-w-0 flex-1 flex-col overflow-hidden">
             <ChatPane />
             {hasMessages && <ComposerDock />}
           </main>
         ) : (
-          <MainViewHost />
+          <div key={activeView} className="fw-view-in relative flex min-w-0 flex-1 flex-col overflow-hidden">
+            <MainViewHost />
+            {/* 非对话视图没有输入区，审批卡停靠在主区域底部居中，同样不遮罩 */}
+            <div className="pointer-events-none absolute inset-x-0 bottom-4 z-40 mx-auto w-[min(760px,calc(100%-32px))]">
+              <div className="pointer-events-auto">
+                <ApprovalDock />
+              </div>
+            </div>
+          </div>
         )}
         <RightWorkbench />
       </div>
@@ -71,6 +79,7 @@ function WorkspaceShell() {
       <NewSessionModal />
       <DeleteSessionModal />
       <DragDropOverlay />
+      <Onboarding />
       <Toaster theme={theme} position="bottom-right" richColors closeButton />
     </div>
   );

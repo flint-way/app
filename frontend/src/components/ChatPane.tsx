@@ -36,6 +36,7 @@ import {
   ConfirmCard,
   PlanApprovalCard,
   ProactiveCard,
+  ApprovalRecordCard,
 } from '@/components/ApprovalCards';
 import { InterviewCard } from '@/components/InterviewCard';
 import { DotNav } from '@/components/DotNav';
@@ -160,7 +161,7 @@ function ToolGroupRow({ group }: { group: ToolGroup }) {
               : fmtStepDur(totalMs)}
           </span>
           {isFilePreview ? (
-            <FileText className="h-3 w-3 text-[var(--accent)]" />
+            <FileText className="h-3 w-3 text-[var(--text-muted)]" />
           ) : expanded ? (
             <ChevronDown className="h-3 w-3" />
           ) : (
@@ -545,7 +546,8 @@ export function ChatPane() {
     sessionTabs,
     currentSessionId,
     currentModel,
-    setActiveView,
+    openSettings,
+    openWorkbenchTab,
     switchSession,
     liveSteps,
     entries,
@@ -556,7 +558,6 @@ export function ChatPane() {
     pendingAsk,
   } = useFlintway();
 
-  const [stepsOpen, setStepsOpen] = useState(true);
   const [autoScroll, setAutoScroll] = useState(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -628,50 +629,30 @@ export function ChatPane() {
         </div>
       )}
 
-      {/* Live Steps Bar */}
+      {/* 步骤进度入口：完整步骤清单在右栏「任务」 */}
       {liveSteps.length > 0 && (
         <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-1.5">
           <button
             type="button"
-            onClick={() => setStepsOpen((v) => !v)}
-            className="flex w-full items-center justify-between text-xs font-medium text-[var(--text-secondary)] cursor-pointer"
+            onClick={() => openWorkbenchTab('tasks')}
+            className="flex w-full cursor-pointer items-center justify-between text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             <span className="flex items-center gap-1.5">
               <ListTodo className="h-3.5 w-3.5 text-[var(--accent)]" />
               <span>
-                任务进度 ({liveSteps.filter((s) => s.status === 'done').length}/{liveSteps.length})
+                正在做：第{' '}
+                {Math.min(
+                  liveSteps.filter((x) => x.status === 'done').length + 1,
+                  liveSteps.length
+                )}
+                /{liveSteps.length} 步
+                {liveSteps.find((x) => x.status === 'in_progress')?.title
+                  ? ` · ${liveSteps.find((x) => x.status === 'in_progress')?.title}`
+                  : ''}
               </span>
             </span>
-            {stepsOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            <span className="text-[11px] text-[var(--accent-hover)]">看步骤 →</span>
           </button>
-          {stepsOpen && (
-            <div className="mt-1.5 grid gap-1 pb-1">
-              {liveSteps.map((st, idx) => (
-                <div key={idx} className="flex items-center gap-2 text-xs">
-                  {st.status === 'done' ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
-                  ) : st.status === 'in_progress' ? (
-                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent)]" />
-                  ) : st.status === 'failed' ? (
-                    <XCircle className="h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
-                  ) : (
-                    <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-[var(--border-strong)]" />
-                  )}
-                  <span
-                    className={cn(
-                      st.status === 'done'
-                        ? 'text-[var(--text-muted)] line-through'
-                        : st.status === 'in_progress'
-                        ? 'font-medium text-[var(--text-primary)]'
-                        : 'text-[var(--text-secondary)]'
-                    )}
-                  >
-                    {st.title || st.text || `步骤 ${idx + 1}`}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
         </div>
       )}
 
@@ -703,7 +684,7 @@ export function ChatPane() {
               {!currentModel && (
                 <div className="mt-5 flex w-full max-w-lg items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 shadow-[var(--shadow-card)] text-left">
                   <div className="flex items-center gap-2.5">
-                    <Cpu className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+                    <Cpu className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
                     <div>
                       <div className="text-xs font-medium text-[var(--text-primary)]">欢迎使用 Flintway 个人全能助手</div>
                       <div className="text-[11px] text-[var(--text-secondary)]">先配置一个模型服务商和 API Key，即可开始对话</div>
@@ -711,7 +692,7 @@ export function ChatPane() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveView('models')}
+                    onClick={() => openSettings('model')}
                     className="shrink-0 rounded-full bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-90 cursor-pointer"
                   >
                     去配置
@@ -752,6 +733,9 @@ export function ChatPane() {
                 }
                 if (entry.kind === 'proactive') {
                   return <ProactiveCard key={entry.data.id} data={entry.data} />;
+                }
+                if (entry.kind === 'approval') {
+                  return <ApprovalRecordCard key={entry.data.id} data={entry.data} />;
                 }
                 return entry.kind === 'user' ? (
                   <UserBubble key={entry.data.id} data={entry.data} />

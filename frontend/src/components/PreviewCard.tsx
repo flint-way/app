@@ -116,8 +116,8 @@ function injectCsp(html: string, csp: string): string {
 
 function buildMermaidSrcDoc(code: string, dark: boolean): string {
   const safeCode = JSON.stringify(code);
-  const bg = dark ? '#111115' : '#fafafa';
-  const fg = dark ? '#f4f4f5' : '#18181b';
+  const bg = dark ? '#14171c' : '#f4f6f9';
+  const fg = dark ? '#e6eaf0' : '#1b2432';
   const theme = dark ? 'dark' : 'default';
   return `<!doctype html>
 <html>
@@ -151,7 +151,7 @@ ${cspMeta(MERMAID_CSP)}
 export function buildPreviewSrcDoc(kind: Exclude<PreviewKind, 'markdown'>, code: string, dark: boolean): string {
   if (kind === 'mermaid') return buildMermaidSrcDoc(code, dark);
   if (kind === 'svg') {
-    const bg = dark ? '#111115' : '#fafafa';
+    const bg = dark ? '#14171c' : '#f4f6f9';
     return `<!doctype html><html><head>${cspMeta(PREVIEW_CSP)}</head><body style="margin:0;display:flex;align-items:center;justify-content:center;min-height:100vh;background:${bg};">${code}</body></html>`;
   }
   return injectCsp(code, PREVIEW_CSP);

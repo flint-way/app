@@ -44,7 +44,7 @@ export function Statusbar() {
               title={workdir || '点击切换工作区'}
               className="inline-flex max-w-[280px] items-center gap-1 truncate hover:text-[var(--text-primary)] cursor-pointer"
             >
-              <Folder className="h-3 w-3 shrink-0 text-[var(--accent)]" />
+              <Folder className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
               <span className="truncate">{workdir || 'workspace'}</span>
             </button>
             <span className="text-[var(--border-strong)]">·</span>
@@ -52,7 +52,7 @@ export function Statusbar() {
         ) : (
           <>
             <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
-              <Cpu className="h-3 w-3 text-[var(--accent)]" />
+              <Cpu className="h-3 w-3 text-[var(--text-muted)]" />
               <span>Web 沙箱</span>
             </span>
             <span className="text-[var(--border-strong)]">·</span>

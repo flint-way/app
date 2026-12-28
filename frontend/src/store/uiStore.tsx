@@ -1,9 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import type {
   ActiveView,
   LeftView,
+  AppSettings,
   SessionItem,
+  SettingsSection,
   TaskHistoryItem,
   ThemeMode,
   UserSettings,
@@ -25,9 +27,27 @@ export interface UIContextValue {
   workbenchTab: WorkbenchTab;
   setWorkbenchTab: React.Dispatch<React.SetStateAction<WorkbenchTab>>;
   openWorkbenchTab: (tab: WorkbenchTab) => void;
+  /** 右栏宽度（可拖拽，持久化） */
+  rightWidth: number;
+  setRightWidth: (w: number) => void;
+  /** 左栏「项目 / 对话」双区折叠状态（持久化） */
+  projectsSectionOpen: boolean;
+  setProjectsSectionOpen: (v: boolean) => void;
+  chatsSectionOpen: boolean;
+  setChatsSectionOpen: (v: boolean) => void;
+  /** 设置页当前分类；不常用功能入口都在设置内 */
+  settingsSection: SettingsSection;
+  openSettings: (section?: SettingsSection) => void;
 
   settings: UserSettings;
   updateSettings: (patch: Partial<UserSettings>) => void;
+  /** settings.json 全集（null = 还没加载完） */
+  appSettings: AppSettings | null;
+  settingsPath: string;
+  patchAppSettings: (patch: Record<string, unknown>) => Promise<void>;
+  /** 新手引导是否打开（首次/设置重跑） */
+  onboardingOpen: boolean;
+  setOnboardingOpen: (v: boolean) => void;
   proMode: boolean;
   toggleProMode: () => void;
   hiddenExtensions: string[];
@@ -54,13 +74,79 @@ const UIContext = createContext<UIContextValue | null>(null);
 
 export function UIProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<ThemeMode>('dark');
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [leftCollapsed, setLeftCollapsedState] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('flintway.leftCollapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setLeftCollapsed = useCallback<React.Dispatch<React.SetStateAction<boolean>>>((action) => {
+    setLeftCollapsedState((prev) => {
+      const next = typeof action === 'function' ? (action as (v: boolean) => boolean)(prev) : action;
+      try {
+        window.localStorage.setItem('flintway.leftCollapsed', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  }, []);
   const [leftView, setLeftView] = useState<LeftView>('sessions');
-  const [rightOpen, setRightOpen] = useState(false);
+  const lsGet = (k: string) => {
+    try { return window.localStorage.getItem(k); } catch { return null; }
+  };
+  const lsSet = (k: string, v: string) => {
+    try { window.localStorage.setItem(k, v); } catch {}
+  };
+  const [rightOpen, setRightOpenState] = useState<boolean>(() => lsGet('flintway.rightOpen') === '1');
+  const setRightOpen = useCallback<React.Dispatch<React.SetStateAction<boolean>>>((action) => {
+    setRightOpenState((prev) => {
+      const next = typeof action === 'function' ? (action as (v: boolean) => boolean)(prev) : action;
+      lsSet('flintway.rightOpen', next ? '1' : '0');
+      return next;
+    });
+  }, []);
+  const [rightWidth, setRightWidthState] = useState<number>(() => {
+    const v = Number(lsGet('flintway.rightWidth'));
+    return v >= 300 && v <= 760 ? v : 400;
+  });
+  const setRightWidth = useCallback((w: number) => {
+    const next = Math.min(760, Math.max(300, Math.round(w)));
+    setRightWidthState(next);
+    lsSet('flintway.rightWidth', String(next));
+  }, []);
+  const [projectsSectionOpen, setProjectsSectionOpenState] = useState(() => lsGet('flintway.projectsOpen') !== '0');
+  const setProjectsSectionOpen = useCallback((v: boolean) => {
+    setProjectsSectionOpenState(v);
+    lsSet('flintway.projectsOpen', v ? '1' : '0');
+  }, []);
+  const [chatsSectionOpen, setChatsSectionOpenState] = useState(() => lsGet('flintway.chatsOpen') !== '0');
+  const setChatsSectionOpen = useCallback((v: boolean) => {
+    setChatsSectionOpenState(v);
+    lsSet('flintway.chatsOpen', v ? '1' : '0');
+  }, []);
   const [activeView, setActiveView] = useState<ActiveView>('chat');
-  const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>('preview');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const openSettings = useCallback((section: SettingsSection = 'general') => {
+    setSettingsSection(section);
+    setActiveView('settings');
+  }, []);
+  const [workbenchTab, setWorkbenchTabState] = useState<WorkbenchTab>(() => {
+    const v = lsGet('flintway.rightTab') as WorkbenchTab | null;
+    return v && ['preview', 'tasks', 'files', 'artifact'].includes(v) ? v : 'tasks';
+  });
+  const setWorkbenchTab = useCallback<React.Dispatch<React.SetStateAction<WorkbenchTab>>>((action) => {
+    setWorkbenchTabState((prev) => {
+      const next = typeof action === 'function' ? (action as (v: WorkbenchTab) => WorkbenchTab)(prev) : action;
+      lsSet('flintway.rightTab', next);
+      return next;
+    });
+  }, []);
 
   const [settings, setSettings] = useState<UserSettings>({});
+  const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
+  const [settingsPath, setSettingsPath] = useState('');
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const settingsLoadedRef = useRef(false);
   const [hiddenExtensions, setHiddenExtensions] = useState<string[]>([]);
   const [taskHistory, setTaskHistory] = useState<TaskHistoryItem[]>([]);
 
@@ -85,6 +171,36 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
         });
         setHiddenExtensions(st.hidden_extensions || []);
         setTaskHistory(st.task_history || []);
+      })
+      .catch(() => {});
+    void api
+      .getSettings()
+      .then((res) => {
+        if (!alive || !res.settings) return;
+        const st = res.settings;
+        setAppSettings(st);
+        setSettingsPath(res.path || '');
+        settingsLoadedRef.current = true;
+        // settings.json 是全集：外观/布局/默认视图以它为准（手改热生效靠重新拉取）
+        setThemeState(st.appearance.theme === 'light' ? 'light' : 'dark');
+        setSettings({
+          scale: st.appearance.scale || 1,
+          reduceMotion: Boolean(st.appearance.reduce_motion),
+          defaultPerm: st.agent.default_perm || 'ask',
+          proMode: Boolean(st.appearance.pro_mode),
+        });
+        setLeftCollapsedState(Boolean(st.layout.left_collapsed));
+        setRightOpenState(Boolean(st.layout.right_open));
+        if (st.layout.right_width >= 300 && st.layout.right_width <= 760) {
+          setRightWidthState(st.layout.right_width);
+        }
+        if (['preview', 'tasks', 'files'].includes(st.layout.right_tab)) {
+          setWorkbenchTabState(st.layout.right_tab as WorkbenchTab);
+        }
+        setProjectsSectionOpenState(st.layout.projects_open !== false);
+        setChatsSectionOpenState(st.layout.chats_open !== false);
+        setActiveView(st.general.default_view === 'chat' ? 'chat' : 'today');
+        if (!st.general.onboarded) setOnboardingOpen(true);
       })
       .catch(() => {});
     return () => {
@@ -125,32 +241,73 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
       .catch(() => {});
   }, []);
 
+  const patchAppSettings = useCallback(async (patch: Record<string, unknown>) => {
+    try {
+      const res = await api.patchSettings(patch);
+      if (res.settings) {
+        setAppSettings(res.settings);
+        setSettingsPath(res.path || '');
+        setThemeState(res.settings.appearance.theme === 'light' ? 'light' : 'dark');
+        setSettings({
+          scale: res.settings.appearance.scale || 1,
+          reduceMotion: Boolean(res.settings.appearance.reduce_motion),
+          defaultPerm: res.settings.agent.default_perm || 'ask',
+          proMode: Boolean(res.settings.appearance.pro_mode),
+        });
+      }
+    } catch {}
+  }, []);
+
+  // 布局状态持久化进 settings.json（防抖，避免拖拽时刷接口）
+  const layoutTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!settingsLoadedRef.current) return;
+    window.clearTimeout(layoutTimerRef.current);
+    layoutTimerRef.current = window.setTimeout(() => {
+      void api
+        .patchSettings({
+          layout: {
+            left_collapsed: leftCollapsed,
+            right_open: rightOpen,
+            right_width: rightWidth,
+            right_tab: workbenchTab,
+            projects_open: projectsSectionOpen,
+            chats_open: chatsSectionOpen,
+          },
+        })
+        .catch(() => {});
+    }, 600);
+  }, [leftCollapsed, rightOpen, rightWidth, workbenchTab, projectsSectionOpen, chatsSectionOpen]);
+
   const proMode = Boolean(settings.proMode);
   const toggleProMode = useCallback(() => {
     updateSettings({ proMode: !proMode });
   }, [proMode, updateSettings]);
 
-  const openWorkbenchTab = useCallback((tab: WorkbenchTab) => {
-    const viewMap: Partial<Record<WorkbenchTab, ActiveView>> = {
-      tasks: 'tasks',
-      schedules: 'schedules',
-      config: 'knowledge',
-      tools: 'extensions',
-      extensions: 'extensions',
-      models: 'models',
-      permissions: 'security',
-      metrics: 'metrics',
-      settings: 'settings',
-    };
-    const targetView = viewMap[tab];
-    if (targetView) {
-      setActiveView(targetView);
-      return;
-    }
-    setActiveView('chat');
-    setWorkbenchTab(tab);
-    setRightOpen(true);
-  }, []);
+  const openWorkbenchTab = useCallback(
+    (tab: WorkbenchTab) => {
+      // 不常用功能不再占一级界面：旧入口一律落到设置对应分类，功能不砍。
+      const sectionMap: Partial<Record<WorkbenchTab, SettingsSection>> = {
+        schedules: 'automation',
+        config: 'perception',
+        tools: 'extensions',
+        extensions: 'extensions',
+        models: 'model',
+        permissions: 'agent',
+        metrics: 'advanced',
+        settings: 'general',
+      };
+      const section = sectionMap[tab];
+      if (section) {
+        openSettings(section);
+        return;
+      }
+      setActiveView('chat');
+      setWorkbenchTab(tab === 'artifact' ? 'preview' : tab);
+      setRightOpen(true);
+    },
+    [openSettings, setRightOpen, setWorkbenchTab]
+  );
 
   const toggleExtensionHidden = useCallback((name: string) => {
     setHiddenExtensions((prev) =>
@@ -177,29 +334,41 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   const previewArtifactCode = useCallback((code: string) => {
     setRequestedArtifact((prev) => ({ content: code, seq: (prev?.seq || 0) + 1 }));
     setActiveView('chat');
-    setWorkbenchTab('artifact');
+    setWorkbenchTab('preview');
     setRightOpen(true);
   }, []);
 
   useEffect(() => {
+    const matchShortcut = (spec: string | undefined, fallback: string) => {
+      const parts = (spec || fallback).toLowerCase().split('+').map((x) => x.trim());
+      const key = parts[parts.length - 1];
+      return (e: KeyboardEvent) =>
+        e.key.toLowerCase() === key &&
+        (parts.includes('ctrl') || parts.includes('cmd') || parts.includes('meta')
+          ? e.ctrlKey || e.metaKey
+          : !e.ctrlKey && !e.metaKey) &&
+        (parts.includes('shift') ? e.shiftKey : !e.shiftKey) &&
+        (parts.includes('alt') ? e.altKey : !e.altKey);
+    };
+    const sc = appSettings?.shortcuts;
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+      if (matchShortcut(sc?.command_palette, 'ctrl+shift+p')(e)) {
         e.preventDefault();
         setCmdPaletteOpen((v) => !v);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      } else if (matchShortcut(sc?.new_chat, 'ctrl+k')(e)) {
         e.preventDefault();
         setNewSessionModalOpen(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+      } else if (matchShortcut(sc?.toggle_sidebar, 'ctrl+b')(e)) {
         e.preventDefault();
         setLeftCollapsed((v) => !v);
-      } else if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+      } else if (matchShortcut(sc?.open_settings, 'ctrl+,')(e)) {
         e.preventDefault();
-        openWorkbenchTab('settings');
+        openSettings();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [openWorkbenchTab]);
+  }, [openSettings, setLeftCollapsed, appSettings?.shortcuts]);
 
   const value = useMemo<UIContextValue>(
     () => ({
@@ -217,8 +386,21 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
       workbenchTab,
       setWorkbenchTab,
       openWorkbenchTab,
+      rightWidth,
+      setRightWidth,
+      projectsSectionOpen,
+      setProjectsSectionOpen,
+      chatsSectionOpen,
+      setChatsSectionOpen,
+      settingsSection,
+      openSettings,
       settings,
       updateSettings,
+      appSettings,
+      settingsPath,
+      patchAppSettings,
+      onboardingOpen,
+      setOnboardingOpen,
       proMode,
       toggleProMode,
       hiddenExtensions,
@@ -248,8 +430,21 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
       activeView,
       workbenchTab,
       openWorkbenchTab,
+      rightWidth,
+      setRightWidth,
+      projectsSectionOpen,
+      setProjectsSectionOpen,
+      chatsSectionOpen,
+      setChatsSectionOpen,
+      settingsSection,
+      openSettings,
       settings,
       updateSettings,
+      appSettings,
+      settingsPath,
+      patchAppSettings,
+      onboardingOpen,
+      setOnboardingOpen,
       proMode,
       toggleProMode,
       hiddenExtensions,

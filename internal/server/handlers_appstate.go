@@ -316,7 +316,10 @@ func (s *Server) handleAppStatePatch(w http.ResponseWriter, r *http.Request) {
 	s.saveAppStateLocked()
 	s.appStateMu.Unlock()
 
-	writeJSON(w, http.StatusOK, s.snapshotAppState())
+	snap := s.snapshotAppState()
+	// 旧入口改的值同步进 settings.json，不丢数据
+	s.mirrorAppStateToSettings(snap)
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleTaskHistoryAdd(w http.ResponseWriter, r *http.Request) {

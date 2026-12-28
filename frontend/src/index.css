@@ -4,68 +4,70 @@
 
 :root,
 html[data-theme="dark"] {
-  /* Brand: near-black zinc (core hero #09090b→#111115) + amber spark #f59e0b.
-     Amber is a spark, not a wash: neutrals carry the UI, accent marks action/state. */
-  --bg-base: #0a0a0c;
-  --bg-sidebar: #0e0e11;
-  --bg-surface: #141417;
-  --bg-elevated: #1c1c20;
-  --bg-muted: #26262c;
-  --bg-code: #0d0d10;
-  --bg-code-header: #17171b;
-  --bubble-user-bg: #1f1f24;
-  --bubble-user-border: rgba(255, 255, 255, 0.07);
+  /* Palette B「冷石墨 + 雾蓝」: cool graphite neutrals + mist-blue accent #6ea8fe.
+     Accent is restrained (primary action / selection / progress / focus / links);
+     amber survives only as semantic warning and the ember-pet / logo spark. */
+  --bg-base: #14171c;
+  --bg-sidebar: #10131a;
+  --bg-surface: #1f242d;
+  --bg-elevated: #262d38;
+  --bg-muted: #2f3744;
+  --bg-code: #11141a;
+  --bg-code-header: #1a1f28;
+  --bubble-user-bg: #232b38;
+  --bubble-user-border: rgba(148, 178, 255, 0.1);
   --bg-user-bubble: var(--bubble-user-bg);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.28);
   --shadow-composer: 0 16px 40px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  --bg-hover: rgba(255, 255, 255, 0.055);
-  --bg-active: rgba(255, 255, 255, 0.085);
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --text-primary: #f4f4f5;
-  --text-secondary: #b9b9c2;
-  --text-muted: #8b8b96;
-  --accent: #f59e0b;
-  --accent-hover: #fbbf24;
-  --accent-soft: rgba(245, 158, 11, 0.12);
-  --accent-fg: #201503;
-  --link-underline: rgba(245, 158, 11, 0.45);
+  --bg-hover: rgba(160, 190, 255, 0.06);
+  --bg-active: rgba(160, 190, 255, 0.1);
+  --border-subtle: rgba(190, 210, 240, 0.09);
+  --border-strong: rgba(190, 210, 240, 0.18);
+  --text-primary: #e6eaf0;
+  --text-secondary: #b6bfcc;
+  --text-muted: #98a2b3;
+  --accent: #6ea8fe;
+  --accent-hover: #8fbcff;
+  --accent-soft: rgba(110, 168, 254, 0.13);
+  --accent-fg: #0b1526;
+  --link-underline: rgba(110, 168, 254, 0.45);
   --success: #34d399;
-  --warning: #fbbf24;
+  --warning: #f5b544;
   --danger: #f87171;
   --ui-scale: 1;
   color-scheme: dark;
 }
 
 html[data-theme="light"] {
-  /* Same zinc family inverted; accent deepens to amber-700 so text/buttons keep contrast on white. */
-  --bg-base: #fafafa;
-  --bg-sidebar: #f2f2f4;
+  /* Palette B light: cool-white base + graphite text; mist blue deepens to
+     #2f6fe4 so accent text/buttons keep ≥4.5:1 contrast on white. */
+  --bg-base: #f4f6f9;
+  --bg-sidebar: #eceff4;
   --bg-surface: #ffffff;
-  --bg-elevated: #f4f4f6;
-  --bg-muted: #e6e6ea;
-  --bg-code: #f6f6f8;
-  --bg-code-header: #eeeef1;
-  --bubble-user-bg: #eeeef1;
-  --bubble-user-border: rgba(24, 24, 27, 0.06);
+  --bg-elevated: #eef1f6;
+  --bg-muted: #dde3ec;
+  --bg-code: #eef1f6;
+  --bg-code-header: #e3e8f0;
+  --bubble-user-bg: #e4ebf7;
+  --bubble-user-border: rgba(30, 50, 90, 0.08);
   --bg-user-bubble: var(--bubble-user-bg);
-  --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.05), 0 12px 32px rgba(24, 24, 27, 0.06);
-  --shadow-composer: 0 12px 36px rgba(24, 24, 27, 0.09), 0 2px 6px rgba(24, 24, 27, 0.05);
-  --bg-hover: rgba(24, 24, 27, 0.05);
-  --bg-active: rgba(24, 24, 27, 0.08);
-  --border-subtle: rgba(24, 24, 27, 0.09);
-  --border-strong: rgba(24, 24, 27, 0.18);
-  --text-primary: #18181b;
-  --text-secondary: #45454e;
-  --text-muted: #71717c;
-  --accent: #b45309;
-  --accent-hover: #92400e;
-  --accent-soft: rgba(217, 119, 6, 0.1);
+  --shadow-card: 0 1px 2px rgba(27, 36, 50, 0.05), 0 12px 32px rgba(27, 36, 50, 0.06);
+  --shadow-composer: 0 12px 36px rgba(27, 36, 50, 0.09), 0 2px 6px rgba(27, 36, 50, 0.05);
+  --bg-hover: rgba(30, 60, 120, 0.05);
+  --bg-active: rgba(30, 60, 120, 0.09);
+  --border-subtle: rgba(25, 45, 80, 0.1);
+  --border-strong: rgba(25, 45, 80, 0.2);
+  --text-primary: #1b2432;
+  --text-secondary: #43506a;
+  --text-muted: #5d6d86;
+  --accent: #2f6fe4;
+  --accent-hover: #2563d4;
+  --accent-soft: rgba(47, 111, 228, 0.1);
   --accent-fg: #ffffff;
-  --link-underline: rgba(180, 83, 9, 0.4);
-  --success: #059669;
+  --link-underline: rgba(47, 111, 228, 0.4);
+  --success: #0a7d55;
   --warning: #b45309;
-  --danger: #dc2626;
+  --danger: #d92d20;
   color-scheme: light;
 }
 
@@ -123,7 +125,7 @@ body,
 }
 
 ::selection {
-  background: rgba(245, 158, 11, 0.28);
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
   color: var(--text-primary);
 }
 
@@ -138,7 +140,7 @@ pre,
     radial-gradient(520px 280px at 50% 28%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 70%);
 }
 
-/* Visible keyboard focus everywhere, in brand amber */
+/* Visible keyboard focus everywhere, in mist-blue accent */
 :focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 65%, transparent);
   outline-offset: 1px;
@@ -170,7 +172,7 @@ html[data-reduce-motion="1"] *::after {
 @keyframes fw-dialog-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.985);
+    transform: translate3d(0, 6px, 0) scale(0.96);
   }
   to {
     opacity: 1;
@@ -192,7 +194,7 @@ html[data-reduce-motion="1"] *::after {
 @keyframes fw-msg-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 8px, 0);
+    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
@@ -270,7 +272,7 @@ html[data-reduce-motion="1"] *::after {
 
 .fw-msg-in {
   will-change: transform, opacity;
-  animation: fw-msg-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fw-msg-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .fw-slide-left {
@@ -638,16 +640,16 @@ html[data-platform="desktop"] #root {
   background-color: transparent;
 }
 
-/* Same deep-zinc family, slightly translucent over the OS backdrop (Mica / vibrancy) */
+/* Same cold-graphite family, slightly translucent over the OS backdrop (Mica / vibrancy) */
 html[data-platform="desktop"][data-theme="dark"] {
-  --bg-base: rgba(10, 10, 12, 0.88);
-  --bg-sidebar: rgba(14, 14, 17, 0.88);
-  --bg-surface: rgba(20, 20, 23, 0.84);
+  --bg-base: rgba(20, 23, 28, 0.88);
+  --bg-sidebar: rgba(16, 19, 26, 0.88);
+  --bg-surface: rgba(31, 36, 45, 0.85);
 }
 
 html[data-platform="desktop"][data-theme="light"] {
-  --bg-base: rgba(250, 250, 250, 0.9);
-  --bg-sidebar: rgba(242, 242, 244, 0.9);
+  --bg-base: rgba(244, 246, 249, 0.9);
+  --bg-sidebar: rgba(236, 239, 244, 0.9);
   --bg-surface: rgba(255, 255, 255, 0.86);
 }
 
@@ -680,10 +682,10 @@ html[data-platform="desktop"] .titlebar a {
   scroll-margin-top: 20px;
 }
 
-/* 待处理（审批/反问）圆点：琥珀呼吸光圈。只动 box-shadow，不碰 transform（定位靠 transform） */
+/* 待处理（审批/反问）圆点：雾蓝呼吸光圈。只动 box-shadow，不碰 transform（定位靠 transform） */
 @keyframes fw-dotnav-pending {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
-  50% { box-shadow: 0 0 0 4.5px color-mix(in srgb, var(--accent) 0%, transparent); }
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warning) 55%, transparent); }
+  50% { box-shadow: 0 0 0 4.5px color-mix(in srgb, var(--warning) 0%, transparent); }
 }
 
 .fw-dotnav-pending {
@@ -829,31 +831,31 @@ html[data-platform="desktop"] .titlebar a {
 }
 
 /* Highlight.js token colors (Dark) */
-html[data-theme="dark"] .hljs { color: #e4e4e7; background: transparent; }
+html[data-theme="dark"] .hljs { color: #dbe4f0; background: transparent; }
 html[data-theme="dark"] .hljs-comment,
-html[data-theme="dark"] .hljs-quote { color: #8b8b96; font-style: italic; }
+html[data-theme="dark"] .hljs-quote { color: #7d8aa0; font-style: italic; }
 html[data-theme="dark"] .hljs-keyword,
 html[data-theme="dark"] .hljs-selector-tag,
-html[data-theme="dark"] .hljs-subst { color: #c084fc; }
+html[data-theme="dark"] .hljs-subst { color: #a78bfa; }
 html[data-theme="dark"] .hljs-number,
 html[data-theme="dark"] .hljs-literal,
 html[data-theme="dark"] .hljs-variable,
-html[data-theme="dark"] .hljs-template-variable { color: #fb923c; }
+html[data-theme="dark"] .hljs-template-variable { color: #f0a35e; }
 html[data-theme="dark"] .hljs-string,
-html[data-theme="dark"] .hljs-doctag { color: #4ade80; }
+html[data-theme="dark"] .hljs-doctag { color: #7fd08c; }
 html[data-theme="dark"] .hljs-title,
 html[data-theme="dark"] .hljs-section,
-html[data-theme="dark"] .hljs-selector-id { color: #60a5fa; }
+html[data-theme="dark"] .hljs-selector-id { color: #6ea8fe; }
 html[data-theme="dark"] .hljs-type,
 html[data-theme="dark"] .hljs-class .hljs-title,
-html[data-theme="dark"] .hljs-built_in { color: #fbbf24; }
+html[data-theme="dark"] .hljs-built_in { color: #e8c476; }
 html[data-theme="dark"] .hljs-attr,
 html[data-theme="dark"] .hljs-attribute { color: #38bdf8; }
 
 /* Highlight.js token colors (Light) */
-html[data-theme="light"] .hljs { color: #1c1917; background: transparent; }
+html[data-theme="light"] .hljs { color: #1b2432; background: transparent; }
 html[data-theme="light"] .hljs-comment,
-html[data-theme="light"] .hljs-quote { color: #71717c; font-style: italic; }
+html[data-theme="light"] .hljs-quote { color: #5d6d86; font-style: italic; }
 html[data-theme="light"] .hljs-keyword,
 html[data-theme="light"] .hljs-selector-tag,
 html[data-theme="light"] .hljs-subst { color: #7c3aed; }
@@ -869,3 +871,171 @@ html[data-theme="light"] .hljs-type,
 html[data-theme="light"] .hljs-built_in { color: #b45309; }
 html[data-theme="light"] .hljs-attr,
 html[data-theme="light"] .hljs-attribute { color: #0369a1; }
+
+/* 工作步骤：当前步呼吸圆点 */
+@keyframes fw-step-breathe {
+  0%, 100% { transform: scale(1); opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  50% { transform: scale(1.35); opacity: 0.75; box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+.fw-step-breathe {
+  animation: fw-step-breathe 1.6s ease-in-out infinite;
+}
+html[data-reduce-motion="1"] .fw-step-breathe {
+  animation: none;
+}
+
+/* ============================================================
+ * 统一动效语言：克制、丝滑、不抢戏
+ * 时长 150–300ms；缓动 easeOutExpo 感 cubic-bezier(0.22,1,0.36,1)；
+ * 只动 transform/opacity（展开类用 grid-template-rows，不抖布局）；
+ * 尊重设置「减少动效」(data-reduce-motion) 与系统 prefers-reduced-motion。
+ * ============================================================ */
+:root {
+  --fw-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --fw-ease-soft: cubic-bezier(0.37, 0, 0.63, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* 按钮/列表项按下反馈：轻微缩放，不阻塞输入 */
+button:not(:disabled) {
+  transition-property: transform, color, background-color, border-color, opacity, box-shadow;
+  transition-duration: 150ms;
+  transition-timing-function: var(--fw-ease);
+}
+button:not(:disabled):active {
+  transform: scale(0.98);
+  transition-duration: 80ms;
+}
+
+/* 弹框：缩放 0.96→1 + 上浮 6px 淡入；退场更快收起；遮罩淡入淡出 */
+@keyframes fw-modal-in {
+  from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.96); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes fw-modal-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 4px, 0) scale(0.97); }
+}
+.fw-modal-anim[data-state="open"] {
+  will-change: transform, opacity;
+  animation: fw-modal-in 220ms var(--fw-ease) both;
+}
+.fw-modal-anim[data-state="closed"] {
+  pointer-events: none;
+  animation: fw-modal-out 160ms var(--fw-ease) both;
+}
+.fw-overlay-anim[data-state="closed"] {
+  animation: fw-fade-in 160ms var(--fw-ease) reverse both;
+}
+
+/* 审批停靠卡：从输入区上方滑入淡入，处理完滑出；不遮罩、不锁屏 */
+@keyframes fw-dock-in {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.99); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes fw-dock-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to { opacity: 0; transform: translate3d(0, 8px, 0) scale(0.99); }
+}
+.fw-dock-in {
+  will-change: transform, opacity;
+  animation: fw-dock-in 240ms var(--fw-ease) both;
+}
+.fw-dock-out {
+  animation: fw-dock-out 180ms var(--fw-ease) both;
+}
+
+/* 视图/页面切换：淡入 + 轻微上浮 */
+@keyframes fw-view-in {
+  from { opacity: 0; transform: translate3d(0, 5px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.fw-view-in {
+  animation: fw-view-in 210ms var(--fw-ease) both;
+}
+
+/* 右栏标签内容切换：淡入 + 右侧轻滑 */
+@keyframes fw-tab-in {
+  from { opacity: 0; transform: translate3d(7px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.fw-tab-in {
+  animation: fw-tab-in 190ms var(--fw-ease) both;
+}
+
+/* 右栏展开入场 */
+@keyframes fw-rail-in {
+  from { opacity: 0; transform: translate3d(18px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+.fw-rail-in {
+  animation: fw-rail-in 240ms var(--fw-ease) both;
+}
+
+/* 选中指示条：纵向展开滑入 */
+@keyframes fw-indicator-in {
+  from { opacity: 0; transform: scaleY(0.35); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+.fw-indicator-in {
+  transform-origin: center;
+  animation: fw-indicator-in 200ms var(--fw-ease) both;
+}
+
+/* 铃铛徽标数字变化：轻 pop（克制过冲） */
+@keyframes fw-badge-pop {
+  0% { opacity: 0; transform: scale(0.55); }
+  60% { opacity: 1; transform: scale(1.14); }
+  100% { opacity: 1; transform: scale(1); }
+}
+.fw-badge-pop {
+  animation: fw-badge-pop 230ms cubic-bezier(0.34, 1.25, 0.64, 1) both;
+}
+
+/* 步骤完成打勾：描边画出 */
+@keyframes fw-check-draw {
+  from { stroke-dashoffset: 14; }
+  to { stroke-dashoffset: 0; }
+}
+.fw-check-draw path {
+  stroke-dasharray: 14;
+  animation: fw-check-draw 300ms var(--fw-ease) 40ms both;
+}
+
+/* 展开/折叠：grid 行高过渡，内容不抖 */
+.fw-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 240ms var(--fw-ease), opacity 200ms var(--fw-ease);
+}
+.fw-expand[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.fw-expand > div {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* 列表容器入场（整表一次，不逐项） */
+.fw-list-in {
+  animation: fw-view-in 200ms var(--fw-ease) both;
+}
+
+/* 折叠箭头旋转 */
+.fw-chevron {
+  transition: transform 200ms var(--fw-ease);
+}
+.fw-chevron[data-open="false"] {
+  transform: rotate(-90deg);
+}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   ChevronDown,
@@ -16,7 +16,7 @@ import { api } from '@/lib/api';
 import { onWailsEvent } from '@/lib/wails';
 import { formatToolIntent } from '@/lib/toolIntent';
 import { cn, formatMaybeJSON } from '@/lib/utils';
-import type { BatchOpRecord, ProactiveMessageData } from '@/lib/types';
+import type { ApprovalNoticeData, BatchOpRecord, ConfirmPayload, PlanApprovalPayload, ProactiveMessageData } from '@/lib/types';
 
 /**
  * 对话流内嵌卡片（与 web ApprovalCards 对齐）：中性卡面（细边框、无整框红/琥珀描边），
@@ -165,7 +165,8 @@ function tierBadgeClass(tier: string): string {
     return 'bg-[var(--danger)]/12 text-[var(--danger)]';
   }
   if (normalized.includes('L1')) {
-    return 'bg-[var(--accent-soft)] text-[var(--accent)]';
+    // L1 = 琥珀警告（语义色）；accent 已是雾蓝品牌色，不再兼任风险提示
+    return 'bg-[var(--warning)]/12 text-[var(--warning)]';
   }
   return 'bg-[var(--bg-elevated)] text-[var(--text-muted)]';
 }
@@ -176,9 +177,31 @@ function isEditableFocus(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
 }
 
-/** 工具调用审批卡片：先讲人话（摘要+影响+关键参数），原始参数默认折叠。 */
-export function ConfirmCard() {
-  const { pendingConfirm, submitConfirm, fastL1Granted } = useFlintway();
+/**
+ * 审批快捷键（Enter 允许 / Esc 拒绝）只在焦点位于审批卡内时生效：
+ * 停靠卡不再是模态，用户可能正在输入框打字或操作别处，
+ * 全局监听会误伤（例如在别处按 Enter 顺带放行）。按钮上按 Enter
+ * 走按钮自身的点击，不走快捷键，避免在「拒绝」上回车却被放行。
+ */
+function isApprovalShortcutEvent(e: KeyboardEvent): boolean {
+  if (e.isComposing) return false;
+  const target = e.target;
+  if (!(target instanceof HTMLElement) || isEditableFocus(target)) return false;
+  if (target.closest('button, a, [role="button"]')) return false;
+  return Boolean(target.closest('[data-approval-dock], [data-approval-card]'));
+}
+
+/** 工具审批主体：内嵌卡与停靠卡共用同一份状态与动作，三处处理不重复。 */
+function ConfirmApprovalBody({
+  docked = false,
+  payload,
+}: {
+  docked?: boolean;
+  /** 停靠卡退场动画期间传入上一条，避免内容先变空 */
+  payload?: ConfirmPayload | null;
+}) {
+  const { pendingConfirm: headConfirm, confirmQueueCount, submitConfirm, fastL1Granted } = useFlintway();
+  const pendingConfirm = payload ?? headConfirm;
   const [submitting, setSubmitting] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [denyOpen, setDenyOpen] = useState(false);
@@ -194,7 +217,7 @@ export function ConfirmCard() {
   useEffect(() => {
     if (!pendingConfirm) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || isEditableFocus(e.target)) return;
+      if (!isApprovalShortcutEvent(e)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         void submitConfirm(true, false, false, '');
@@ -231,16 +254,25 @@ export function ConfirmCard() {
   };
 
   const isL2 = pendingConfirm.tier === 'L2_CRITICAL';
-  const tier = isL2 ? '极高危' : pendingConfirm.tier_label || pendingConfirm.tier || '';
+  // 风险小标签：L1 琥珀，L2 极高危 / L3 禁止用红（与后端四级风控对应）
+  const tierCode = (pendingConfirm.tier || '').split('_')[0];
+  const tier = tierCode
+    ? `${tierCode} · ${pendingConfirm.tier_label || (isL2 ? '极高危操作' : '')}`.replace(/ · $/, '')
+    : pendingConfirm.tier_label || '';
 
   return (
-    <div data-approval-card className={CARD_CLASS}>
+    <>
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <ShieldAlert className="h-4 w-4 text-[var(--accent)]" />
         <span className="text-xs font-semibold text-[var(--text-primary)]">需要确认</span>
+        {confirmQueueCount > 1 && (
+          <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+            还有 {confirmQueueCount - 1} 个待确认
+          </span>
+        )}
         <span className="font-mono text-[11px] text-[var(--text-muted)]">{pendingConfirm.name}</span>
         {tier && (
-          <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-medium', tierBadgeClass(tier))}>
+          <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-medium', tierBadgeClass(pendingConfirm.tier || tier))}>
             {tier}
           </span>
         )}
@@ -399,13 +431,50 @@ export function ConfirmCard() {
           </button>
         </div>
       </div>
+      {docked && (
+        <div className="mt-2.5 text-[11px] text-[var(--text-muted)]">
+          点一下卡片后按 Esc 拒绝、Enter 允许；在输入框打字时不会误触发。
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * 对话流内嵌审批卡：停靠提醒开着时只留一条细提示（完整卡在输入框上方，
+ * 同屏不重复两张）；关掉提醒时它是完整的审批入口。处理完变成记录卡留在流里。
+ */
+export function ConfirmCard() {
+  const { pendingConfirm, appSettings } = useFlintway();
+  if (!pendingConfirm) return null;
+  if (appSettings?.agent.approval_reminder !== false) {
+    return (
+      <div className="fw-msg-in flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--text-secondary)] shadow-[var(--shadow-card)]">
+        <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+        <span className="min-w-0 truncate">
+          有一项操作在输入框上方等你确认
+          {pendingConfirm.name ? `（${pendingConfirm.name}）` : ''}
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div data-approval-card tabIndex={-1} className={cn(CARD_CLASS, 'outline-none')}>
+      <ConfirmApprovalBody />
     </div>
   );
 }
 
 /** 计划审批卡片（pendingPlan）：批准执行 / 带反馈提出修改。 */
-export function PlanApprovalCard() {
-  const { pendingPlan, submitPlan } = useFlintway();
+function PlanApprovalBody({
+  docked = false,
+  payload,
+}: {
+  docked?: boolean;
+  payload?: PlanApprovalPayload | null;
+}) {
+  const { pendingPlan: headPlan, planQueueCount, submitPlan } = useFlintway();
+  const pendingPlan = payload ?? headPlan;
   const [feedback, setFeedback] = useState('');
   const [rejectOpen, setRejectOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -419,7 +488,7 @@ export function PlanApprovalCard() {
   useEffect(() => {
     if (!pendingPlan) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || isEditableFocus(e.target)) return;
+      if (!isApprovalShortcutEvent(e)) return;
       if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         void submitPlan(true, '');
@@ -445,10 +514,15 @@ export function PlanApprovalCard() {
   };
 
   return (
-    <div data-approval-card className={CARD_CLASS}>
+    <>
       <div className="mb-2 flex items-center gap-2">
         <ClipboardCheck className="h-4 w-4 text-[var(--accent)]" />
         <span className="text-xs font-semibold text-[var(--text-primary)]">计划待确认</span>
+        {planQueueCount > 1 && (
+          <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+            还有 {planQueueCount - 1} 个待确认
+          </span>
+        )}
         {pendingPlan.phase && pendingPlan.phase !== 'approval_required' && (
           <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
             {pendingPlan.phase}
@@ -506,6 +580,29 @@ export function PlanApprovalCard() {
           批准执行
         </button>
       </div>
+      {docked && (
+        <div className="mt-2.5 text-[11px] text-[var(--text-muted)]">
+          点一下卡片后按 Esc 打回、Enter 批准；在输入框打字时不会误触发。
+        </div>
+      )}
+    </>
+  );
+}
+
+export function PlanApprovalCard() {
+  const { pendingPlan, appSettings } = useFlintway();
+  if (!pendingPlan) return null;
+  if (appSettings?.agent.approval_reminder !== false) {
+    return (
+      <div className="fw-msg-in flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs text-[var(--text-secondary)] shadow-[var(--shadow-card)]">
+        <ClipboardCheck className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+        <span>实施计划在输入框上方等你确认</span>
+      </div>
+    );
+  }
+  return (
+    <div data-approval-card tabIndex={-1} className={cn(CARD_CLASS, 'outline-none')}>
+      <PlanApprovalBody />
     </div>
   );
 }
@@ -711,6 +808,107 @@ export function BatchPreviewCard() {
           </Button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** 审批记录卡：处理完留在对话流里，显示结果（停靠卡/内嵌/右栏处理都生成同一条）。 */
+export function ApprovalRecordCard({ data }: { data: ApprovalNoticeData }) {
+  const time = new Date(data.at).toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const result = data.approved
+    ? data.always
+      ? '已允许（本会话总是允许）'
+      : '已允许一次'
+    : '已拒绝';
+  return (
+    <div className="fw-msg-in flex flex-wrap items-center gap-x-2 gap-y-1 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs shadow-[var(--shadow-card)]">
+      <span
+        className={cn(
+          'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold',
+          data.approved
+            ? 'bg-[var(--success)]/12 text-[var(--success)]'
+            : 'bg-[var(--danger)]/12 text-[var(--danger)]'
+        )}
+      >
+        {data.approved ? '✓' : '✕'} {result}
+      </span>
+      <span className="min-w-0 truncate text-[var(--text-secondary)]">{data.summary}</span>
+      {data.reason && <span className="text-[var(--text-muted)]">· {data.reason}</span>}
+      <span className="ml-auto text-[10px] text-[var(--text-muted)]">{time}</span>
+    </div>
+  );
+}
+
+type DockItem =
+  | { kind: 'confirm'; id: string; payload: ConfirmPayload }
+  | { kind: 'plan'; id: string; payload: PlanApprovalPayload };
+
+/**
+ * 审批停靠卡：浮在输入区正上方（对话列宽度内），不遮罩、不锁屏。
+ * 右栏不是常驻的、对话流卡片会滚走，所以需要一个常驻视野内的提醒，
+ * 但全屏模态打断感太强——停靠在对话框上方，对话可继续滚动查看，
+ * 输入框可继续打字（草稿保留，发送语义不变）。
+ * 与内嵌卡/右栏步骤树共用同一队列状态，任一处处理后其余同步消失并留记录卡。
+ * 设置「审批提醒」关掉后回到纯内嵌。
+ */
+export function ApprovalDock() {
+  const { pendingConfirm, pendingPlan, appSettings } = useFlintway();
+  const enabled = appSettings?.agent.approval_reminder !== false;
+  const current: DockItem | null = pendingConfirm
+    ? { kind: 'confirm', id: pendingConfirm.confirm_id, payload: pendingConfirm }
+    : pendingPlan
+      ? { kind: 'plan', id: pendingPlan.plan_id, payload: pendingPlan }
+      : null;
+
+  // 处理完保留上一条播滑出动画，再卸载；队列里还有下一条时直接换内容滑入
+  const [leaving, setLeaving] = useState<DockItem | null>(null);
+  const prevRef = useRef<DockItem | null>(null);
+  const currentId = current?.id ?? null;
+  useEffect(() => {
+    const prev = prevRef.current;
+    prevRef.current = current;
+    if (!enabled) {
+      setLeaving(null);
+      return;
+    }
+    if (current) {
+      setLeaving(null);
+      return;
+    }
+    if (prev) {
+      setLeaving(prev);
+      const timer = window.setTimeout(() => setLeaving(null), 190);
+      return () => window.clearTimeout(timer);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentId, enabled]);
+
+  const shown = current ?? leaving;
+  if (!enabled || !shown) return null;
+  const isLeaving = !current;
+
+  return (
+    <div
+      key={shown.id}
+      data-approval-dock
+      tabIndex={-1}
+      role="alertdialog"
+      aria-label={shown.kind === 'confirm' ? '需要你的确认' : '计划待确认'}
+      aria-hidden={isLeaving || undefined}
+      className={cn(
+        'mb-2 max-h-[46vh] overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 shadow-[0_16px_40px_rgba(0,0,0,0.35)] outline-none ring-1 ring-[var(--accent)]/15',
+        isLeaving ? 'fw-dock-out pointer-events-none' : 'fw-dock-in'
+      )}
+    >
+      {shown.kind === 'confirm' ? (
+        <ConfirmApprovalBody docked payload={shown.payload} />
+      ) : (
+        <PlanApprovalBody docked payload={shown.payload} />
+      )}
     </div>
   );
 }
