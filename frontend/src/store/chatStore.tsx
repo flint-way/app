@@ -636,12 +636,12 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
             await api.preemptChat(text, atts);
             toast.success('已打断当前回复，重新生成中');
           } else {
-            const res = await api.queueSteer(text, atts);
+            const res = await api.queueFollowUp(text, atts);
             setQueuedCount(res.queued || 1);
             setSteered(Boolean(res.steered));
           }
         } catch (e) {
-          toast.error((masterMode ? '打断失败: ' : '插队失败: ') + (e as Error).message);
+          toast.error((masterMode ? '打断失败: ' : '排队失败: ') + (e as Error).message);
         }
         return;
       }

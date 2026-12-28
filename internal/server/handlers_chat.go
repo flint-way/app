@@ -84,10 +84,13 @@ func (s *Server) handleChatQueue(w http.ResponseWriter, r *http.Request) {
 	var steered bool
 	switch mode {
 	case "":
-		item, steered = s.agent.SubmitInput(agent2.EnqueueRequest{
+		// 非主人模式普通发送 = 真排队：FollowUp 等当前回答完成再消费，
+		// 不触发任何 cancel。Steer 本身是软打断语义，只能由明确传
+		// mode=steer 的调用方使用；主人模式走 Preempt 立即打断。
+		item, _ = s.agent.Enqueue(agent2.EnqueueRequest{
 			Message:     req.Message,
 			Attachments: req.Attachments,
-			Mode:        agent2.InputModeSteer,
+			Mode:        agent2.InputModeFollowUp,
 		})
 	case string(agent2.InputModeSteer):
 		item, steered = s.agent.Steer(req.Message, req.Attachments)

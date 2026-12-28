@@ -588,11 +588,11 @@ export const api = {
     ),
 
   // Chat & HITL
-  queueSteer: (message: string, attachments: Attachment[]) =>
+  queueFollowUp: (message: string, attachments: Attachment[]) =>
     apiJSON<{ queued: number; steered?: boolean }>('/api/chat/queue', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message, attachments, mode: 'steer' }),
+      body: JSON.stringify({ message, attachments, mode: 'followup' }),
     }),
   clearQueue: () => apiJSON('/api/chat/queue', { method: 'DELETE' }),
   submitConfirm: (payload: {
