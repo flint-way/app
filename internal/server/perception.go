@@ -32,6 +32,8 @@ import (
 	"unicode"
 
 	agent2 "github.com/flint-way/core/agent"
+
+	"github.com/flint-way/app/internal/capability"
 )
 
 // PerceptionSettings 感知逐项授权开关（默认全关）。
@@ -407,12 +409,13 @@ func (s *Server) stopPerception() {
 
 const perceptionTailMarker = "[flintway:perception-tail]"
 
-// buildTailNote 构造本轮尾注。感知全关且无相关记忆时返回空。
+// buildTailNote 构造本轮尾注：功能开关动态状态（capability 清单的
+// 动态部分，稳定清单本体在系统提示前缀）+ 感知快照 + 相关性召回记忆。
 // 记忆召回与感知开关无关（记忆是用户已确认沉淀的数据），但暂停感知
 // 时只保留记忆召回、不带感知快照。
 func (s *Server) buildTailNote(input string) string {
 	st := s.perceptionSettings()
-	var lines []string
+	lines := []string{capability.StateNote(s.capabilityState(st))}
 
 	if !st.Paused {
 		s.percMu.Lock()
@@ -442,10 +445,7 @@ func (s *Server) buildTailNote(input string) string {
 		}
 	}
 
-	if len(lines) == 0 {
-		return ""
-	}
-	return perceptionTailMarker + "\n【感知与记忆尾注（仅本轮上下文，非用户发言）】\n" +
+	return perceptionTailMarker + "\n【上下文尾注（仅本轮上下文，非用户发言）】\n" +
 		strings.Join(lines, "\n")
 }
 

@@ -337,7 +337,13 @@ func (s *Server) saveWorkspaceProjectsLocked() {
 	_ = os.WriteFile(file, raw, 0o644)
 }
 
-// rememberWorkspace 把刚切换到的目录置顶到最近项目列表（兼容旧版 /api/workspace/change）。
+// rememberWorkspace 记录一次显式的工作区切换（旧版 /api/workspace/change）。
+//
+// 重要：切换工作区不再自动建项目。旧逻辑每切到一个目录就按目录名建一个
+// 项目（切过 app/web/server 就冒出同名项目、两个 server），新用户也因此
+// 一打开就有「默认项目」。现在项目只能由用户显式新建（/api/projects）；
+// 切换到的目录若正好绑在已有项目上，就把该项目标为当前并视为显式授权，
+// 否则当前项目为空，工作区只是工作区。
 func (s *Server) rememberWorkspace(abs string) {
 	abs = filepath.Clean(strings.TrimSpace(abs))
 	if abs == "" {
@@ -348,26 +354,19 @@ func (s *Server) rememberWorkspace(abs string) {
 	s.loadProjectsLocked()
 	if existing := s.findProjectByPathLocked(abs); existing != nil {
 		existing.UpdatedAt = now
+		// 用户主动切换到这个目录 = 显式授权
+		existing.PathAuthorized = true
+		existing.NeedsReauth = false
 		s.activeProjectID = existing.ID
+		s.saveProjectsLocked()
 	} else {
-		name := filepath.Base(abs)
-		if name == "." || name == string(filepath.Separator) || name == "" {
-			name = abs
-		}
-		spec := ProjectSpec{
-			ID:        newPersonalID("proj"),
-			Name:      name,
-			Path:      abs,
-			CreatedAt: now,
-			UpdatedAt: now,
-		}
-		s.projects = append([]ProjectSpec{spec}, s.projects...)
-		s.activeProjectID = spec.ID
+		s.activeProjectID = ""
 	}
-	s.saveProjectsLocked()
 	paths := make([]string, 0, len(s.projects))
-	for _, p := range s.projects {
-		paths = append(paths, p.Path)
+	for _, proj := range s.projects {
+		if proj.Path != "" {
+			paths = append(paths, proj.Path)
+		}
 	}
 	s.projMu.Unlock()
 

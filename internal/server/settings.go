@@ -149,7 +149,7 @@ func defaultSettings() Settings {
 	st.Extensions.HiddenExtensions = []string{}
 	st.Extensions.EnabledPresets = []string{"web-search"}
 	st.Pet.BubbleEnabled = true
-	st.Pet.SkinID = "flint-ember"
+	st.Pet.SkinID = "flint-flame"
 	st.Appearance.Theme = "dark"
 	st.Appearance.Scale = 1
 	st.Shortcuts.ToggleSidebar = "ctrl+b"
@@ -396,7 +396,9 @@ func (s *Server) mirrorSettingsToLegacy(st Settings) {
 	s.petMu.Lock()
 	s.loadPetLocked()
 	s.petState.BubbleEnabled = st.Pet.BubbleEnabled
-	if st.Pet.SkinID != "" {
+	// settings.json 里的 flint-ember 是旧默认（无选择入口时写入），不覆盖
+	// pet_state.json 已迁移/显式选择的皮肤；显式选余烬球走 /api/pet/config。
+	if st.Pet.SkinID != "" && st.Pet.SkinID != "flint-ember" {
 		s.petState.SkinID = st.Pet.SkinID
 	}
 	s.savePetLocked()

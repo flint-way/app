@@ -45,7 +45,20 @@ func (s *Server) handleCheckpointsFork(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "请提供检查点 id", http.StatusBadRequest)
 		return
 	}
-	newID, err := s.agent.ForkFromCheckpoint(req.ID, req.Title)
+	// 内部 ID 不上 UI：标题为空或带检查点 ID（如 Fork from cp-…）时，
+	// 后端生成人话名「分支：<检查点标签>」。
+	title := strings.TrimSpace(req.Title)
+	if title == "" || strings.HasPrefix(strings.ToLower(title), "fork from") || strings.Contains(title, req.ID) {
+		label := "当前对话"
+		for _, cp := range s.agent.ListCheckpoints() {
+			if cp.ID == req.ID && strings.TrimSpace(cp.Label) != "" {
+				label = strings.TrimSpace(cp.Label)
+				break
+			}
+		}
+		title = "分支：" + label
+	}
+	newID, err := s.agent.ForkFromCheckpoint(req.ID, title)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

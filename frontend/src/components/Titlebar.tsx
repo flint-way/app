@@ -11,10 +11,9 @@ import {
   Sun,
   X,
 } from 'lucide-react';
-import { FlintLogo } from '@/components/FlintLogo';
 import { BellMenu } from '@/components/BellMenu';
 import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
-import { cn } from '@/lib/utils';
+import { cn, humanizeSessionTitle } from '@/lib/utils';
 
 export function Titlebar() {
   const {
@@ -23,11 +22,10 @@ export function Titlebar() {
     rightOpen,
     setRightOpen,
     proMode,
-    setActiveView,
   } = useUIStore();
   const {
-    platformMode,
     currentSessionTitle,
+    sessionTabs,
     contextTokens,
     maxContextTokens,
     caps,
@@ -44,6 +42,9 @@ export function Titlebar() {
     maxContextTokens / 1000
   )}k`;
 
+  // 多标签时当前对话标题已在标签栏，顶栏不再重复显示；单对话时才在这里显示
+  const showSessionTitle = !(caps.appExtra && sessionTabs.length > 1);
+
   const handleDoubleClick = async (e: React.MouseEvent<HTMLElement>) => {
     if (!caps.nativeWindow) return;
     const target = e.target as HTMLElement;
@@ -55,40 +56,28 @@ export function Titlebar() {
   return (
     <header
       onDoubleClick={handleDoubleClick}
-      className="titlebar flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 select-none"
+      className="titlebar flex h-10 shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 select-none"
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setActiveView('chat')}
-          title="Flintway · 悬停触发线性动效，点击擦出火花并返回对话"
-          className="no-drag fw-logo-trigger flex items-center gap-1.5 px-1 py-0.5 text-[var(--text-primary)] transition-opacity hover:opacity-90 cursor-pointer"
-        >
-          <FlintLogo className="h-5 w-5" animated interactive />
-          <span className="text-xs font-semibold tracking-wider text-[var(--text-primary)]">
-            Flintway
+      {/* 品牌只在侧栏出现一处；标题栏左侧只放当前对话的人话标题
+          （多标签时标题在标签栏，这里留空作拖拽区，不重复展示） */}
+      <div className="flex min-w-0 flex-1 items-center gap-2 px-1">
+        {showSessionTitle && (
+          <span
+            className="min-w-0 max-w-[320px] truncate text-xs font-medium text-[var(--text-secondary)]"
+            title={humanizeSessionTitle(currentSessionTitle)}
+          >
+            {humanizeSessionTitle(currentSessionTitle)}
           </span>
-          <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[9px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-            {platformMode === 'desktop' ? 'DESKTOP' : 'WEB'}
-          </span>
-        </button>
-
-        <span className="text-[var(--border-strong)]">/</span>
-        <span
-          className="max-w-[240px] truncate text-xs font-medium text-[var(--text-secondary)]"
-          title={currentSessionTitle}
-        >
-          {currentSessionTitle}
-        </span>
+        )}
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
         {proMode && (
           <div
-            className="no-drag hidden sm:flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]"
+            className="no-drag hidden shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] md:flex"
             title={`当前上下文窗口估算用量 (${pct}%)`}
           >
-            <span className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--bg-muted)]">
+            <span className="hidden h-1.5 w-10 overflow-hidden rounded-full bg-[var(--bg-muted)] xl:block">
               <span
                 className={cn(
                   'block h-full rounded-full transition-all duration-300',
@@ -101,7 +90,7 @@ export function Titlebar() {
                 style={{ width: `${pct}%` }}
               />
             </span>
-            <span className="font-mono text-[10px]">{ctxLabel}</span>
+            <span className="whitespace-nowrap font-mono text-[10px]">{ctxLabel}</span>
           </div>
         )}
 
@@ -113,29 +102,33 @@ export function Titlebar() {
           type="button"
           onClick={() => setRightOpen((v) => !v)}
           title="切换右侧功能区（预览 / 任务 / 资料）"
+          aria-label="切换右侧功能区"
           className={cn(
-            'no-drag inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-xs font-medium transition-colors cursor-pointer',
+            'no-drag inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-xs font-medium transition-colors cursor-pointer',
             rightOpen
               ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-hover)]'
               : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
           )}
         >
           <PanelRight className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">功能区</span>
+          <span className="hidden min-[1440px]:inline">功能区</span>
         </button>
 
         <button
           type="button"
-          onClick={toggleTheme}
+          onClick={(e) => toggleTheme({ x: e.clientX, y: e.clientY })}
           title={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-          className="no-drag inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
+          aria-label={theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+          className="no-drag inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
         >
-          {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-          <span className="hidden sm:inline">{theme === 'dark' ? '浅色' : '深色'}</span>
+          <span key={theme} className="fw-theme-icon inline-flex">
+            {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+          </span>
+          <span className="hidden min-[1440px]:inline">{theme === 'dark' ? '浅色' : '深色'}</span>
         </button>
 
         {caps.nativeWindow && (
-          <div className="no-drag ml-1 flex items-center gap-0.5 border-l border-[var(--border-subtle)] pl-1.5">
+          <div className="no-drag ml-1 flex shrink-0 flex-nowrap items-center gap-0.5 border-l border-[var(--border-subtle)] pl-1.5">
             <button
               type="button"
               onClick={() => void toggleWindowPin()}

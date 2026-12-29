@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { PaneIntro } from '@/components/workbench/PaneIntro';
 import { useWorkbenchStore } from '@/store/useFlintwayStore';
 import type { CheckpointItem, CommitOutcome, DryRunState, VerifyState } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -120,7 +121,7 @@ export function TimeTravelPane() {
   const restoreCheckpoint = async (id: string) => {
     try {
       await api.restoreCheckpoint(id);
-      toast.success(`已回退至检查点 ${id}`);
+      toast.success('已回退到该检查点');
       await loadSessions();
       await refresh();
     } catch (e) {
@@ -130,7 +131,11 @@ export function TimeTravelPane() {
 
   const forkCheckpoint = async (id: string) => {
     try {
-      const res = await api.forkCheckpoint(id, `Fork from ${id}`);
+      const cp = checkpoints.find((c) => c.id === id);
+      const res = await api.forkCheckpoint(
+        id,
+        cp?.label ? `分支：${cp.label}` : '分支：当前对话'
+      );
       toast.success('已从检查点分叉新会话');
       await loadSessions();
       if (res.session_id) {
@@ -144,6 +149,17 @@ export function TimeTravelPane() {
 
   return (
     <div className="space-y-4">
+      <PaneIntro
+        title="时间旅行"
+        what="给对话存档、随时读档的地方，外加一个「先预演再动手」的保险开关。检查点存的是对话进度（聊到哪、步骤到哪），不是文件备份；回退后文件不会跟着变回去。"
+        steps={[
+          '想留个退路时，在下方输入框写个名字（如「改版前」），点「打点」存档。',
+          '聊跑偏了，点某个存档的「回退」，对话就回到存档那一刻（回退前会自动再存一份，方便反悔）。',
+          '想从某个存档另开一条思路，点「分叉」，会新开一个对话，原对话不受影响。',
+          '不放心助理直接改文件，先开「预演沙箱」：它的写入和命令先排队给你看，点「提交全部」才真正执行，点「丢弃」就当没发生。',
+        ]}
+        example="让助理大改一份方案前先打个点叫「原稿」，改完不满意，一键回退到原稿那轮对话重新来。"
+      />
       {/* 预演沙箱 */}
       <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -166,7 +182,7 @@ export function TimeTravelPane() {
         </div>
 
         <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-          开启后所有 L1/L2 写入与命令操作会进入暂存队列，审阅无误后再原子提交。
+          开启后助理的写入和命令不会立刻执行，而是先排队暂存；你看过没问题再点「提交全部」一次性执行，不对劲就「丢弃」。
         </p>
 
         {/* 提交验证（事务性提交）：.flintway/verify.json */}
@@ -328,7 +344,7 @@ export function TimeTravelPane() {
 
         <div className="max-h-72 space-y-1.5 overflow-y-auto">
           {checkpoints.length === 0 ? (
-            <div className="py-4 text-center text-[11px] text-[var(--text-muted)]">暂无检查点</div>
+            <div className="py-4 text-center text-[11px] leading-relaxed text-[var(--text-muted)]">还没有存档。给上面输入框起个名字、点「打点」，就能把当前对话进度存下来。</div>
           ) : (
             checkpoints.map((cp) => (
               <div

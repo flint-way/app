@@ -1,6 +1,6 @@
 /*
- * 极简余烬球桌宠样式（与 DesktopPet.tsx / EmberOrb.tsx 配套，单独成文件避免
- * 与 index.css 冲突）。球体本身由 Canvas 2D 绘制（见 EmberOrb.tsx），本文件
+ * 火焰精灵桌宠样式（与 DesktopPet.tsx / EmberOrb.tsx 配套，单独成文件避免
+ * 与 index.css 冲突）。精灵本身由 Canvas 2D 绘制（见 EmberOrb.tsx），本文件
  * 只负责气泡、拖拽倾斜、贴边探头与一次性挤压回弹。
  * 配色：深锌毛玻璃 + 琥珀标识（品牌色），桌宠窗口无主题上下文，故不依赖
  * CSS 变量，在任意壁纸上保持一致的深色玻璃观感。
@@ -53,14 +53,15 @@
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   border-bottom-right-radius: 2px;
 }
-/* 小琥珀火点标识：与余烬球同语言的一颗微型余烬 */
+/* 小火焰标识：与火焰精灵同语言的一颗微型水滴火焰 */
 .ember-bubble-dot {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   margin-top: 4px;
-  border-radius: 999px;
-  background: radial-gradient(circle at 35% 32%, #fef3c7, #f59e0b 58%, #b45309);
+  border-radius: 0 50% 50% 50%;
+  transform: rotate(-45deg);
+  background: radial-gradient(circle at 62% 68%, #fef3c7, #f59e0b 58%, #b45309);
   box-shadow: 0 0 7px rgba(245, 158, 11, 0.75), 0 0 2px rgba(245, 158, 11, 0.9);
 }
 @keyframes ember-bubble-in {
@@ -88,7 +89,7 @@
   letter-spacing: 0.04em;
 }
 
-/* ---------- 余烬球画布 / 拖拽倾斜 / 贴边探头 ---------- */
+/* ---------- 精灵画布 / 拖拽倾斜 / 贴边探头 ---------- */
 .ember-canvas {
   display: block;
   transition: transform 0.3s cubic-bezier(0.22, 1.2, 0.36, 1);
@@ -96,7 +97,7 @@
 .ember-drag:hover .ember-canvas { transform: scale(1.045); }
 .ember-drag:active .ember-canvas { transform: scale(0.97, 0.94); }
 
-/* 贴边探头：原生窗口半出屏幕，球体朝屏幕内侧微倾，光晕自然探出 */
+/* 贴边探头：原生窗口半出屏幕，精灵朝屏幕内侧微倾，光晕自然探出 */
 .ember-peek-left { transform: rotate(7deg); transition: transform 0.4s cubic-bezier(0.22, 1.2, 0.36, 1); }
 .ember-peek-right { transform: rotate(-7deg); transition: transform 0.4s cubic-bezier(0.22, 1.2, 0.36, 1); }
 .ember-peek-none { transform: rotate(0deg); transition: transform 0.4s cubic-bezier(0.22, 1.2, 0.36, 1); }
@@ -105,7 +106,7 @@
 .ember-tilt { transition: transform 0.16s ease-out; will-change: transform; }
 
 /* ---------- 一次性挤压回弹：完成蹦 / 失败晃 / 点击小弹 / 落地压扁回弹 ----------
-   球体挤压变形（squash & stretch），原点在球底，落地像一颗有弹性的余烬。 */
+   身体挤压变形（squash & stretch），原点在火焰底部，落地像一团有弹性的火焰。 */
 .ember-transient-celebrate,
 .ember-transient-confused,
 .ember-transient-pop,

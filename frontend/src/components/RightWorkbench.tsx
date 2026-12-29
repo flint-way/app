@@ -1,13 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
+  ChevronDown,
   Eye,
   FolderOpen,
   GitCompareArrows,
   History,
   ListChecks,
+  MoreHorizontal,
   Terminal as TerminalIcon,
   X,
 } from 'lucide-react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { useUIStore } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
 import type { WorkbenchTab } from '@/lib/types';
@@ -21,8 +30,8 @@ import { TerminalPane } from '@/components/workbench/TerminalPane';
 
 /**
  * 右栏功能区：普通人只需要三个标签——预览 / 任务 / 资料。
- * 时间旅行、轨迹回放、终端是高级调试工具，只在设置里开启高级模式后出现，
- * 不占一级界面。可拖宽、可收起，宽度/开合/当前标签持久化。
+ * 时间旅行、轨迹回放、终端是高级工具：只在设置里开启高级模式后，
+ * 收在「更多」菜单里出现，不占一级标签。可拖宽、可收起，状态持久化。
  */
 const TABS: Array<{
   id: WorkbenchTab;
@@ -54,7 +63,7 @@ function PreviewTab() {
             type="button"
             onClick={() => setSeg(id)}
             className={cn(
-              'flex-1 cursor-pointer rounded px-2 py-1 text-[11px] transition-colors',
+              'flex-1 cursor-pointer truncate whitespace-nowrap rounded px-2 py-1 text-[11px] transition-colors',
               seg === id
                 ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent-hover)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -90,8 +99,11 @@ export function RightWorkbench() {
 
   if (activeView !== 'chat' || !rightOpen) return null;
 
-  const visibleTabs = TABS.filter((tab) => !tab.proOnly || proMode);
-  const currentTab = visibleTabs.some((t) => t.id === workbenchTab) ? workbenchTab : 'tasks';
+  const primaryTabs = TABS.filter((tab) => !tab.proOnly);
+  const proTabs = proMode ? TABS.filter((tab) => tab.proOnly) : [];
+  const allVisible = [...primaryTabs, ...proTabs];
+  const currentTab = allVisible.some((t) => t.id === workbenchTab) ? workbenchTab : 'tasks';
+  const currentProTab = proTabs.find((t) => t.id === currentTab);
 
   return (
     <aside
@@ -108,8 +120,8 @@ export function RightWorkbench() {
         )}
       />
       <div className="flex h-10 shrink-0 items-center justify-between gap-1 border-b border-[var(--border-subtle)] px-2">
-        <div className="no-scrollbar flex flex-1 items-center gap-0.5 overflow-x-auto">
-          {visibleTabs.map((tab) => {
+        <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5">
+          {primaryTabs.map((tab) => {
             const active = currentTab === tab.id;
             return (
               <button
@@ -118,7 +130,7 @@ export function RightWorkbench() {
                 onClick={() => openWorkbenchTab(tab.id)}
                 aria-pressed={active}
                 className={cn(
-                  'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                  'inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
                   active
                     ? 'bg-[var(--accent-soft)] text-[var(--accent-hover)]'
                     : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -129,6 +141,39 @@ export function RightWorkbench() {
               </button>
             );
           })}
+          {proTabs.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  title="高级工具：时间旅行 / 轨迹回放 / 终端（每个里面都有通俗说明）"
+                  aria-label="更多高级工具"
+                  className={cn(
+                    'inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                    currentProTab
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-hover)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                  )}
+                >
+                  {currentProTab ? currentProTab.icon : <MoreHorizontal className="h-3.5 w-3.5" />}
+                  <span>{currentProTab ? currentProTab.label : '更多'}</span>
+                  <ChevronDown className="h-3 w-3 opacity-60" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)]">
+                  高级工具
+                </div>
+                {proTabs.map((tab) => (
+                  <DropdownMenuItem key={tab.id} onClick={() => openWorkbenchTab(tab.id)}>
+                    {tab.icon}
+                    <span className="flex-1">{tab.label}</span>
+                    {currentTab === tab.id && <Check className="h-3.5 w-3.5 text-[var(--accent)]" />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
         </div>
         <button
           type="button"

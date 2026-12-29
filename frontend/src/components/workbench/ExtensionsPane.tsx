@@ -11,6 +11,7 @@ import type {
 } from '@/lib/types';
 import { useUIStore } from '@/store/useFlintwayStore';
 import { McpEcoSection } from '@/components/workbench/McpEcoSection';
+import { McpErrorDetail } from '@/components/workbench/McpErrorDetail';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -68,7 +69,10 @@ export function ExtensionsPane() {
       if (res.ok) {
         toast.success(`已安装并启动 ${p.name}（挂载 ${res.server?.tools_count || 0} 个工具）`);
       } else {
-        toast.warning(`已安装 ${p.name}，但启动失败：${res.error || '请检查本机运行时环境'}`);
+        // 自检失败：toast 给人话原因+修复，详情日志在下方服务卡片展开。
+        toast.warning(
+          `已安装 ${p.name}，但启动自检未通过：${res.self_check?.error || res.error || '请检查本机运行时环境'}`
+        );
       }
       await loadAll();
     } catch (e) {
@@ -319,7 +323,11 @@ export function ExtensionsPane() {
                   <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">
                     {sv.transport === 'http' ? sv.url : `${sv.command} ${(sv.args || []).join(' ')}`}
                   </div>
-                  {sv.error && <div className="mt-0.5 text-[10px] text-[var(--danger)]">{sv.error}</div>}
+                  {sv.error && (
+                    <div className="mt-0.5">
+                      <McpErrorDetail error={sv.error} hint={sv.error_hint} detail={sv.error_detail} />
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   {sv.status === 'running' ? (

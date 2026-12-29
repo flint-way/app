@@ -338,37 +338,41 @@ export function PlatformCapabilitiesCard() {
   const { platformMode, hostAvailable, caps } = useWorkbenchStore();
 
   const items = [
-    { label: '本地全盘访问 (Unrestricted FS)', enabled: caps.unrestrictedFS },
-    { label: '本机 Shell 执行 (Allow Shell)', enabled: caps.allowShell },
-    { label: '桌面内嵌终端 (Desktop Terminal)', enabled: caps.desktopShell },
-    { label: '原生窗口置顶与多开 (Native Window)', enabled: caps.nativeWindow },
-    { label: '宿主系统桥接 (Host Bridge)', enabled: caps.hostBridge },
-    { label: '本地文件选择器与剪贴板 (Native OS)', enabled: caps.nativeFiles },
+    { label: '访问本机文件', sub: 'Unrestricted FS', enabled: caps.unrestrictedFS },
+    { label: '运行本机命令', sub: 'Allow Shell', enabled: caps.allowShell },
+    { label: '内嵌终端', sub: 'Desktop Terminal', enabled: caps.desktopShell },
+    { label: '窗口置顶与多开', sub: 'Native Window', enabled: caps.nativeWindow },
+    { label: '系统桥接（截图等）', sub: 'Host Bridge', enabled: caps.hostBridge },
+    { label: '原生文件选择与剪贴板', sub: 'Native OS', enabled: caps.nativeFiles },
   ];
 
   return (
     <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <Laptop className="h-4 w-4 text-[var(--accent)]" />
-          <span className="text-xs font-semibold text-[var(--text-primary)]">
-            当前运行端与能力协商矩阵 ({platformMode.toUpperCase()})
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Laptop className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+          <span className="truncate whitespace-nowrap text-xs font-semibold text-[var(--text-primary)]">
+            这台设备上助理能用的能力（{platformMode === 'desktop' ? '桌面版' : '网页版'}）
           </span>
         </div>
-        <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
-          Native Bridge: {hostAvailable ? '已连接' : 'Web 沙箱模式'}
+        <span className="shrink-0 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)]">
+          桌面桥接：{hostAvailable ? '已连接' : '未连接（网页沙箱）'}
+          <span className="ml-1 text-[9px] text-[var(--text-muted)]">Native Bridge</span>
         </span>
       </div>
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {items.map((cap) => (
           <div
             key={cap.label}
-            className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-xs"
+            className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-xs"
           >
-            <span className="text-[var(--text-secondary)]">{cap.label}</span>
+            <span className="min-w-0">
+              <span className="block truncate whitespace-nowrap text-[var(--text-secondary)]">{cap.label}</span>
+              <span className="block truncate text-[9px] text-[var(--text-muted)]">{cap.sub}</span>
+            </span>
             <span
               className={cn(
-                'rounded px-1.5 py-0.5 text-[10px] font-medium',
+                'shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium',
                 cap.enabled
                   ? 'bg-[var(--success)]/15 text-[var(--success)]'
                   : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'

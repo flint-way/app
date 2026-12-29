@@ -90,6 +90,16 @@ export interface ChatContextValue {
   uploadFiles: (files: File[]) => Promise<void>;
   pickAttachments: () => Promise<void>;
   sendMessage: (overrideText?: string) => Promise<void>;
+  /** 铃铛/桌宠提醒点击路由：有源跳对应对话，无源新建对话自动发送分析 */
+  openBellNotice: (notice: {
+    id: string;
+    title: string;
+    body?: string;
+    source_conversation_id?: string;
+    session_id?: string;
+    project_id?: string;
+    prompt?: string;
+  }) => Promise<void>;
   stopStreaming: () => void;
   clearQueue: () => Promise<void>;
   rollbackToTurn: (turnIndex: number) => Promise<void>;
@@ -119,7 +129,7 @@ export interface ChatContextValue {
 const ChatContext = createContext<ChatContextValue | null>(null);
 
 export function ChatProvider({ children }: { children: React.ReactNode }) {
-  const { insertIntoComposer, setActiveView, openWorkbenchTab, appSettings } = useUIStore();
+  const { insertIntoComposer, setActiveView, appSettings } = useUIStore();
   const {
     caps,
     callNative,
@@ -140,6 +150,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     setSessionAllowed,
     registerChatBridge,
     switchSession,
+    createSession,
+    previewFile,
   } = useWorkbenchStore();
 
   const [entries, setEntries] = useState<ChatEntry[]>([]);
@@ -750,9 +762,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         },
       ]);
 
-      // 任务开始就出步骤清单：右栏切到「任务」。反问计划已播种的步骤保留。
+      // 不自动唤起右栏：步骤进度看对话内时间线/铃铛任务中心；
+      // 仅有文件产出时才自动打开预览（见 artifact effect）。
       if (liveStepsRef.current.length === 0) resetSteps();
-      openWorkbenchTab('tasks');
       setBusy(true);
       try {
         await api.startChatStream(text, atts);
@@ -782,7 +794,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         setSteered(false);
       }
     },
-    [attachments, busy, entries, masterMode, openWorkbenchTab, resetSteps]
+    [attachments, busy, entries, masterMode, resetSteps]
   );
 
 
@@ -908,6 +920,54 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     [attachments.length, busy, dispatchSend, interviewMode, startInterview]
   );
 
+  // 有文件产出才唤起右栏预览：回合刚完成且工具产出了文件时自动打开，
+  // 历史回合（finishedAt 久远）不触发，用户手动关掉后同回合不重开。
+  const artifactOpenedRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    for (const e of entries) {
+      if (e.kind !== 'assistant' || e.data.status !== 'done') continue;
+      if (artifactOpenedRef.current.has(e.data.id)) continue;
+      const fresh = e.data.finishedAt && Date.now() - e.data.finishedAt < 10_000;
+      const fileGroup = e.data.toolGroups.find(
+        (g) => g.filePath && /write|create|edit|save|export|generate/i.test(g.name)
+      );
+      if (fresh && fileGroup?.filePath) {
+        artifactOpenedRef.current.add(e.data.id);
+        void previewFile(fileGroup.filePath);
+      } else if (!fresh) {
+        artifactOpenedRef.current.add(e.data.id);
+      }
+    }
+  }, [entries, previewFile]);
+
+  const openBellNotice = useCallback(
+    async (notice: {
+      id: string;
+      title: string;
+      body?: string;
+      source_conversation_id?: string;
+      session_id?: string;
+      project_id?: string;
+      prompt?: string;
+    }) => {
+      void api.markBellNoticesRead([notice.id]).catch(() => {});
+      setActiveView('chat');
+      const source = notice.source_conversation_id || notice.session_id || '';
+      if (source) {
+        if (source !== currentSessionIdRef.current) await switchSession(source);
+        return;
+      }
+      // 无源全局：新建对话（标题取提醒主题），自动发送分析指令。
+      const title = (notice.title || '主动提醒').replace(/^Flintway\s*/, '').slice(0, 40);
+      await createSession(title, notice.project_id || undefined);
+      const prompt =
+        notice.prompt ||
+        `系统主动提醒：${notice.title}${notice.body ? '\n' + notice.body : ''}\n\n请分析这条提醒：说明原因和影响，并给出可执行的处理建议；需要我确认的先问我。`;
+      await dispatchSend(prompt);
+    },
+    [createSession, dispatchSend, setActiveView, switchSession]
+  );
+
   /* ---------- 主动消息进对话流 + 桌宠唤起定位 ---------- */
   useEffect(() => {
     const insertProactive = (msg: ProactiveMessageData) => {
@@ -921,12 +981,12 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // ignore storage errors
       }
-      const target = msg.session_id || '';
-      if (target) {
-        const list = proactiveBufferRef.current.get(target) || [];
-        proactiveBufferRef.current.set(target, [...list, msg].slice(-50));
-      }
-      if (!target || !currentSessionIdRef.current || target === currentSessionIdRef.current) {
+      const target = msg.source_conversation_id || msg.session_id || '';
+      // 无源全局主动消息只进铃铛，绝不插进当前对话。
+      if (!target) return;
+      const list = proactiveBufferRef.current.get(target) || [];
+      proactiveBufferRef.current.set(target, [...list, msg].slice(-50));
+      if (target === currentSessionIdRef.current) {
         setEntries((prev) =>
           prev.some((e) => e.kind === 'proactive' && e.data.id === msg.id)
             ? prev
@@ -959,6 +1019,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         title?: string;
         body?: string;
         session_id?: string;
+        source_conversation_id?: string;
+        notice_id?: string;
         created_at?: string | number;
       }>('proactive:message', (payload) => {
         const at = normalizeTsMs(payload.created_at);
@@ -967,22 +1029,41 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           title: payload.title || '',
           body: payload.body || '',
           session_id: payload.session_id || undefined,
+          source_conversation_id: payload.source_conversation_id || payload.session_id || undefined,
+          notice_id: payload.notice_id || undefined,
           at,
         });
       }),
-      onWailsEvent<{ session_id?: string; kind?: string }>('app:navigate', (payload) => {
-        setActiveView('chat');
-        const sid = payload.session_id || '';
-        if (sid && sid !== currentSessionIdRef.current) {
-          void switchSession(sid);
+      onWailsEvent<{ session_id?: string; kind?: string; notice_id?: string }>(
+        'app:navigate',
+        (payload) => {
+          setActiveView('chat');
+          if (payload.notice_id) {
+            // 桌宠气泡点击与铃铛一致：查提醒后按源路由（无源开新对话分析）。
+            void api
+              .getBell()
+              .then((bell) => {
+                const notice = (bell.notices || []).find((n) => n.id === payload.notice_id);
+                if (notice) return openBellNotice(notice);
+                const sid = payload.session_id || '';
+                if (sid && sid !== currentSessionIdRef.current) return switchSession(sid);
+                return undefined;
+              })
+              .catch(() => {});
+          } else {
+            const sid = payload.session_id || '';
+            if (sid && sid !== currentSessionIdRef.current) {
+              void switchSession(sid);
+            }
+          }
+          if (payload.kind === 'approval') focusApprovalCard();
         }
-        if (payload.kind === 'approval') focusApprovalCard();
-      }),
+      ),
     ];
     return () => {
       unsubs.forEach((off) => off());
     };
-  }, [setActiveView, switchSession]);
+  }, [openBellNotice, setActiveView, switchSession]);
 
   const submitConfirm = useCallback(
     async (approved: boolean, alwaysAllow = false, fastAllow = false, reason = '') => {
@@ -1173,6 +1254,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       uploadFiles,
       pickAttachments,
       sendMessage,
+      openBellNotice,
       stopStreaming,
       clearQueue,
       rollbackToTurn,
@@ -1209,6 +1291,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       uploadFiles,
       pickAttachments,
       sendMessage,
+      openBellNotice,
       stopStreaming,
       clearQueue,
       rollbackToTurn,

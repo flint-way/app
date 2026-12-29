@@ -19,13 +19,14 @@ import { LeftSidebar } from '@/components/LeftSidebar';
  * 不常用功能全部收进设置内（功能不砍），不再占一级导航。
  */
 export function Sidebar() {
-  const { activeView, setActiveView, leftCollapsed, setLeftCollapsed, openSettings } = useUIStore();
+  const { activeView, setActiveView, leftCollapsed, setLeftCollapsed, openSettings, settingsOpen } = useUIStore();
   const { createSession } = useWorkbenchStore();
+  // 设置是大弹框（背景对话虚化保留），主侧栏不收起、不与设置分类栏并排。
   const collapsed = leftCollapsed;
   const toggle = () => setLeftCollapsed((v) => !v);
 
   const navBtn = (view: ActiveView, label: string, icon: React.ReactNode, onClick?: () => void) => {
-    const active = activeView === view;
+    const active = view === 'settings' ? settingsOpen : activeView === view;
     if (collapsed) {
       return (
         <button
@@ -35,7 +36,7 @@ export function Sidebar() {
           aria-label={label}
           title={label}
           className={cn(
-            'relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg transition-colors',
+            'fw-menu-iconbtn relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg',
             active
               ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
               : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
@@ -53,14 +54,14 @@ export function Sidebar() {
         onClick={onClick ?? (() => setActiveView(view))}
         aria-label={label}
         className={cn(
-          'relative flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-[6px] text-[13px] transition-colors',
+          'fw-menu-item relative flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-[6px] text-[13px]',
           active
             ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)]'
             : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
         )}
       >
         {active && <span className="fw-indicator-in absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-r bg-[var(--accent)]" />}
-        <span className={cn('shrink-0', active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]')}>
+        <span className={cn('fw-menu-icon shrink-0', active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]')}>
           {icon}
         </span>
         <span className="min-w-0 flex-1 truncate text-left">{label}</span>

@@ -9,6 +9,7 @@ import (
 
 	"github.com/flint-way/app/internal/runtime"
 	"github.com/flint-way/app/internal/server"
+	"github.com/flint-way/app/internal/tools"
 	"github.com/flint-way/app/internal/ui"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -25,9 +26,10 @@ func main() {
 	snap := cfg.Snapshot()
 
 	opts := runtime.DefaultOptions()
-	// 零绑定默认启动：默认进入独立个人助理对话，以用户主目录作为工具基准目录，不擅自绑定上次工作区
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		opts.WorkDir = home
+	// 零绑定默认启动：默认工作区收窄到 Flintway 自己的 workspace 目录，
+	// 不得默认授权整个用户主目录；访问其他位置需用户显式选文件夹绑定项目。
+	if dir, err := tools.DefaultWorkspaceDir(); err == nil && dir != "" {
+		opts.WorkDir = dir
 	}
 
 	ag, err := runtime.NewAgent(context.Background(), opts)

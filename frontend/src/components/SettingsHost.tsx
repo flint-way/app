@@ -13,6 +13,7 @@ import {
   Settings,
   SlidersHorizontal,
   Wrench,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
@@ -126,7 +127,7 @@ export function SettingsHost() {
   const {
     settingsSection,
     openSettings,
-    setActiveView,
+    closeSettings,
     appSettings,
     settingsPath,
     patchAppSettings,
@@ -161,7 +162,7 @@ export function SettingsHost() {
       {/* 分类导航 */}
       <nav
         aria-label="设置分类"
-        className="flex w-[196px] shrink-0 flex-col overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-3"
+        className="flex w-[168px] shrink-0 flex-col overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-3 sm:w-[196px]"
       >
         <div className="px-2 pb-2 text-sm font-semibold text-[var(--text-primary)]">设置</div>
         <div className="space-y-0.5">
@@ -195,16 +196,16 @@ export function SettingsHost() {
         </div>
         <button
           type="button"
-          onClick={() => setActiveView('chat')}
+          onClick={closeSettings}
           className="mt-auto inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
-          <ArrowLeft className="h-3.5 w-3.5" /> 返回对话
+          <ArrowLeft className="h-3.5 w-3.5" /> 关闭设置
         </button>
       </nav>
 
       {/* 内容区 */}
-      <div className="min-w-0 flex-1 overflow-y-auto p-6">
-        <div key={settingsSection} className="fw-view-in mx-auto max-w-3xl space-y-5">
+      <div className="min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
+        <div key={settingsSection} className="fw-view-in mx-auto w-full max-w-3xl space-y-5">
           <header>
             <h1 className="text-base font-semibold text-[var(--text-primary)]">{meta.label}</h1>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">{meta.desc}</p>
@@ -493,7 +494,7 @@ export function SettingsHost() {
               </Row>
               <Row
                 label="高级模式"
-                desc="默认关，保持普通人界面；开启后右栏出现终端、时间旅行、轨迹回放等调试工具，底部出现状态栏。"
+                desc="默认关，保持普通人界面；开启后右栏「更多」菜单里出现终端、时间旅行、轨迹回放等高级工具（每个里面都有通俗说明），底部出现状态栏。"
               >
                 <Switch
                   checked={Boolean(settings.proMode)}
@@ -549,7 +550,7 @@ export function SettingsHost() {
           {st && settingsSection === 'advanced' && (
             <>
               <PlatformCapabilitiesCard />
-              <Card title="调试工具" desc="需要先在「外观」开启高级模式，右栏才会出现这些标签。">
+              <Card title="调试工具" desc="先在「外观」开启高级模式，再到对话右栏的「更多」菜单里打开；也可以点下面按钮直接去。每个工具里都有「这是什么、怎么用」说明。">
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" variant="secondary" onClick={() => openWorkbenchTab('terminal')}>
                     打开终端
@@ -598,5 +599,58 @@ export function SettingsHost() {
         </div>
       </div>
     </main>
+  );
+}
+
+/**
+ * 设置大弹框：约占窗口 90% 居中，左分类右内容，背景当前对话保留虚化。
+ * Esc / 点遮罩 / 关闭按钮可关，关后回到原对话不丢状态；弹框内部滚动。
+ * 所有入口（侧栏设置、命令面板、铃铛、旧视图重定向）都走 openSettings，
+ * 可直达指定分类。动效 240ms expo，reduced-motion 由全局规则降级。
+ */
+export function SettingsModal() {
+  const { settingsOpen, closeSettings } = useUIStore();
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSettings();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [settingsOpen, closeSettings]);
+
+  if (!settingsOpen) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="设置"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-5"
+    >
+      <button
+        type="button"
+        aria-label="关闭设置"
+        onClick={closeSettings}
+        className="fw-overlay-anim absolute inset-0 cursor-pointer bg-black/50 backdrop-blur-[3px]"
+      />
+      <div className="fw-settings-in relative flex h-[90dvh] w-[min(1180px,94vw)] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-base)] shadow-2xl">
+        <button
+          type="button"
+          autoFocus
+          onClick={closeSettings}
+          title="关闭设置 (Esc)"
+          aria-label="关闭设置"
+          className="absolute right-3 top-3 z-10 flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+        >
+          <X className="h-4 w-4" />
+        </button>
+        <SettingsHost />
+      </div>
+    </div>
   );
 }

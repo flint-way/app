@@ -11,6 +11,7 @@ import {
   FileText,
   Flame,
   MessagesSquare,
+  MoreHorizontal,
   Paperclip,
   Shield,
   Square,
@@ -30,30 +31,35 @@ import { ApprovalDock } from '@/components/ApprovalCards';
 const PERM_OPTIONS: Array<{
   mode: PermissionMode;
   label: string;
+  short: string;
   desc: string;
   icon: React.ReactNode;
 }> = [
   {
     mode: 'readonly',
     label: '只读模式',
+    short: '只读',
     desc: '仅阅读与规划，不写文件、不执行命令',
     icon: <Eye className="h-3.5 w-3.5" />,
   },
   {
     mode: 'ask',
     label: '审批模式',
+    short: '审批',
     desc: '高风险操作执行前先在输入框上方确认',
     icon: <Shield className="h-3.5 w-3.5" />,
   },
   {
     mode: 'fast',
     label: '快速模式',
+    short: '快速',
     desc: '首次确认后，本会话自动放行非高危操作',
     icon: <Zap className="h-3.5 w-3.5" />,
   },
   {
     mode: 'auto',
     label: '自动模式',
+    short: '自动',
     desc: '工具调用直接放行，无需确认',
     icon: <Zap className="h-3.5 w-3.5 text-[var(--accent)]" />,
   },
@@ -95,7 +101,22 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
   const [modelOpen, setModelOpen] = useState(false);
   const [customModel, setCustomModel] = useState('');
   const [mentionIdx, setMentionIdx] = useState(0);
+  const [moreOpen, setMoreOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // 工具栏按输入框自身宽度分档收敛（右栏开/关、窗口缩放都会改变它），
+  // 而不是按视口宽度：<720 紧凑（短标签/图标化），<600 次要控件进「更多」菜单。
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const [boxW, setBoxW] = useState(760);
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setBoxW(el.clientWidth));
+    ro.observe(el);
+    setBoxW(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  const compact = boxW < 720;
+  const narrow = boxW < 600;
 
   const slashCommands = useMemo(
     () => [
@@ -223,9 +244,9 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
         {/* Steer Queue Strip */}
         {queuedCount > 0 && (
           <div className="fw-msg-in mb-2 flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-[var(--shadow-card)]">
-            <div className="flex items-center gap-2">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--accent)]" />
-              <span>
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
+              <span className="truncate">
                 {steered
                   ? queuedCount > 1
                     ? `已发送 ${queuedCount} 条插话，正在打断当前步骤并转向…`
@@ -236,7 +257,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
             <button
               type="button"
               onClick={() => void clearQueue()}
-              className="rounded-md px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer"
+              className="shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               清空
             </button>
@@ -267,6 +288,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
 
         {/* Main Composer Box */}
         <div
+          ref={boxRef}
           className={cn(
             'rounded-[24px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-composer)] transition-all duration-200 focus-within:border-[var(--accent)]/40 focus-within:ring-4 focus-within:ring-[var(--accent)]/10',
             centered ? 'p-4' : 'px-3.5 py-3'
@@ -357,8 +379,8 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                   ? '访谈进行中：请在上方卡片里回答，或点「直接做」跳过提问…'
                   : busy
                     ? masterMode
-                      ? '生成中：直接输入即可插话打断并转向，或点击右侧「停止」'
-                      : '生成中：现在发送将排队等待；想立即改向可开主人模式，或点「停止」后重发'
+                      ? '生成中：直接输入即可插话打断并转向'
+                      : '生成中：发送将排队等待（开主人抢占可立即改向）'
                     : interviewMode
                       ? '先问清再做：描述你的目标，我会逐个确认关键决策，再出实施计划…'
                       : '输入指令…（Ctrl+V 粘贴图片 · @ 引用文件 · / 快捷命令）'
@@ -366,23 +388,23 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
             className="w-full resize-none bg-transparent px-2 py-1 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
 
-          <div className="mt-1.5 flex items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-1.5">
+          <div className="mt-1.5 flex flex-nowrap items-center justify-between gap-2 px-1">
+            <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void pickAttachments()}
                 title={caps.nativeFiles ? '添加附件（桌面原生文件选择）' : '添加附件'}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <Paperclip className="h-3.5 w-3.5" />
               </button>
-              {caps.hostBridge && (
+              {caps.hostBridge && !narrow && (
                 <>
                   <button
                     type="button"
                     onClick={() => void readClipboardToComposer()}
                     title="读取系统剪贴板并导入提问"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <ClipboardPaste className="h-3.5 w-3.5" />
                   </button>
@@ -390,16 +412,66 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                     type="button"
                     onClick={() => void captureScreenshot()}
                     title="截取屏幕并添加到提问附件"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <Camera className="h-3.5 w-3.5" />
                   </button>
                 </>
               )}
 
-              <MasterModeRadio />
+              {narrow && (
+                <Popover open={moreOpen} onOpenChange={setMoreOpen}>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      title="更多输入工具（剪贴板 / 截图 / 先问清再做）"
+                      aria-label="更多输入工具"
+                      className={cn(
+                        'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md cursor-pointer',
+                        interviewMode
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent-hover)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                      )}
+                    >
+                      <MoreHorizontal className="h-4 w-4" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent side="top" align="start" className="w-56 p-1.5">
+                    {caps.hostBridge && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => { setMoreOpen(false); void readClipboardToComposer(); }}
+                          className="flex w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <ClipboardPaste className="h-3.5 w-3.5 shrink-0" /> 读取剪贴板
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setMoreOpen(false); void captureScreenshot(); }}
+                          className="flex w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Camera className="h-3.5 w-3.5 shrink-0" /> 截取屏幕
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => { setInterviewMode(!interviewMode); setMoreOpen(false); }}
+                      className="flex w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <MessagesSquare className="h-3.5 w-3.5 shrink-0" />
+                      <span className="flex-1">先问清再做</span>
+                      {interviewMode && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />}
+                    </button>
+                  </PopoverContent>
+                </Popover>
+              )}
 
-              {/* 先问清再做（反问式需求摸底）开关 */}
+              <MasterModeRadio compact={compact} />
+
+              {/* 先问清再做（反问式需求摸底）开关；窄宽时收进「更多」菜单 */}
+              {!narrow && (
               <button
                 type="button"
                 onClick={() => setInterviewMode(!interviewMode)}
@@ -409,17 +481,18 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                     : '开启「先问清再做」：适合不熟悉的领域，发送后先反问摸清需求再出计划，不直接开干'
                 }
                 className={cn(
-                  'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
+                  'inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
                   interviewMode
                     ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-hover)]'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 )}
               >
                 <MessagesSquare
-                  className={cn('h-3 w-3', interviewMode ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]')}
+                  className={cn('h-3 w-3 shrink-0', interviewMode ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]')}
                 />
-                <span>先问清再做</span>
+                {!compact && <span className="whitespace-nowrap">先问清再做</span>}
               </button>
+              )}
 
               {/* Permission Picker */}
               <Popover open={permOpen} onOpenChange={setPermOpen}>
@@ -427,11 +500,11 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                   <button
                     type="button"
                     title="切换执行权限模式"
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     {activePerm.icon}
-                    <span>{activePerm.label}</span>
-                    <ChevronUp className="h-3 w-3 opacity-60" />
+                    <span>{compact ? activePerm.short : activePerm.label}</span>
+                    <ChevronUp className="h-3 w-3 shrink-0 opacity-60" />
                   </button>
                 </PopoverTrigger>
                 <PopoverContent side="top" className="w-64 p-1.5">
@@ -468,7 +541,8 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                 <PopoverTrigger asChild>
                   <button
                     type="button"
-                    className="inline-flex h-7 max-w-[180px] items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                    title={currentModel ? `当前模型：${currentModel}（点击切换）` : '未配置模型，点击切换'}
+                    className="inline-flex h-7 min-w-[64px] max-w-[190px] flex-1 items-center gap-1.5 whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--success)]" />
                     <span className="truncate">{currentModel || '未配置模型'}</span>
@@ -559,15 +633,15 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
               </Popover>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
               {busy && (
                 <button
                   type="button"
                   onClick={stopStreaming}
                   title="停止生成（真中断当前任务；也可直接在输入框打字插话改向）"
-                  className="inline-flex h-7 items-center gap-1 rounded-md bg-[var(--danger)]/12 px-2.5 text-xs font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/20 cursor-pointer"
+                  className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[var(--danger)]/12 px-2.5 text-xs font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/20 cursor-pointer"
                 >
-                  <Square className="h-2.5 w-2.5 fill-current" />
+                  <Square className="h-2.5 w-2.5 shrink-0 fill-current" />
                   <span>停止</span>
                 </button>
               )}
@@ -585,7 +659,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                       : '发送 (Enter)'
                 }
                 className={cn(
-                  'inline-flex h-7 items-center justify-center rounded-md bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs transition-all hover:bg-[var(--accent-hover)] active:scale-95 disabled:bg-[var(--bg-muted)] disabled:text-[var(--text-muted)] disabled:shadow-none cursor-pointer',
+                  'inline-flex h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-md bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs transition-all hover:bg-[var(--accent-hover)] active:scale-95 disabled:bg-[var(--bg-muted)] disabled:text-[var(--text-muted)] disabled:shadow-none cursor-pointer',
                   busy && input.trim() ? 'gap-1 px-2.5 text-xs font-medium' : 'w-7'
                 )}
               >

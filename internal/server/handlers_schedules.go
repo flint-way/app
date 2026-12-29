@@ -107,14 +107,14 @@ func (s *Server) initScheduler() {
 			sessionID = s.agent.CurrentSessionID()
 		}
 		if err == nil {
-			s.addNotice("schedule_done", "定时任务完成："+job.Name, summary, sessionID)
-			s.SetPetStateActionIfIdle("celebrating", "定时任务完成："+truncateRunes(job.Name, 30), sessionID, "schedule")
+			n := s.addNoticeOpts(noticeOptions{Kind: "schedule_done", Title: "定时任务完成："+job.Name, Body: summary})
+			s.SetPetStateActionNoticeIfIdle("celebrating", "定时任务完成："+truncateRunes(job.Name, 30), "", "schedule", n.ID)
 			s.SchedulePetIdleReset(4 * time.Second)
 			s.triggerProactiveTaskDone("schedule:"+job.ID+":"+fmt.Sprint(time.Now().Unix()),
 				"定时任务完成："+job.Name+"。"+summary, nil)
 		} else {
-			s.addNotice("schedule_failed", "定时任务失败："+job.Name, summary, sessionID)
-			s.SetPetStateActionIfIdle("confused", "定时任务失败："+truncateRunes(job.Name, 30), sessionID, "schedule")
+			n := s.addNoticeOpts(noticeOptions{Kind: "schedule_failed", Title: "定时任务失败："+job.Name, Body: summary})
+			s.SetPetStateActionNoticeIfIdle("confused", "定时任务失败："+truncateRunes(job.Name, 30), "", "schedule", n.ID)
 			s.SchedulePetIdleReset(4 * time.Second)
 			s.triggerProactiveTaskDone("schedule:"+job.ID+":"+fmt.Sprint(time.Now().Unix()),
 				"定时任务失败："+job.Name, err)

@@ -9,9 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flint-way/app/internal/capability"
+	"github.com/flint-way/app/internal/tools"
 	agent2 "github.com/flint-way/core/agent"
 	"github.com/flint-way/core/tool"
-	"github.com/flint-way/app/internal/tools"
 
 	"github.com/charmbracelet/log"
 	"github.com/joho/godotenv"
@@ -68,9 +69,7 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 	if opts.WorkDir != "" {
 		ag.WorkDir = opts.WorkDir
 	}
-	if os.Getenv("SYSTEM_PROMPT") == "" {
-		_ = ag.SetSystemPrompt(composeDesktopPrompt(ag.WorkDir))
-	}
+	applySystemPrompt(ag, ag.WorkDir)
 
 	toolsCfg := LoadToolsConfig(ag.WorkDir, os.Getenv("TOOLS_CONFIG"))
 	if opts.EnableMemory {
@@ -153,9 +152,7 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 		runCmd.WorkDir = abs
 		gitInspect.WorkDir = abs
 		sysInspect.WorkDir = abs
-		if os.Getenv("SYSTEM_PROMPT") == "" {
-			_ = ag.SetSystemPrompt(composeDesktopPrompt(abs))
-		}
+		applySystemPrompt(ag, abs)
 		ag.EnableExperiences("", abs)
 		ag.EnableSkills()
 		if ag.ReloadVerifier != nil {
@@ -228,8 +225,19 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 	return ag, nil
 }
 
+// applySystemPrompt 组装系统提示：默认桌面提示，或用户 SYSTEM_PROMPT
+// 覆盖；两条路径都经 capability.Ensure 注入能力清单（稳定前缀），
+// 保证 agent 始终知道 app 有哪些功能、入口在哪。
+func applySystemPrompt(ag *agent2.Agent, workDir string) {
+	if os.Getenv("SYSTEM_PROMPT") == "" {
+		_ = ag.SetSystemPrompt(composeDesktopPrompt(workDir))
+		return
+	}
+	_ = ag.SetSystemPrompt(capability.Ensure(ag.SystemPrompt))
+}
+
 func composeDesktopPrompt(workDir string) string {
-	return agent2.ComposeSystemPrompt(workDir) + `
+	return capability.Ensure(agent2.ComposeSystemPrompt(workDir) + `
 
 【个人电脑助理能力说明】
 你是用户的贴身个人电脑全能助理（而不仅是代码助手）。当用户询问电脑状态、找文件、看文档、开关软件或调节系统时，请优先使用专属工具：
@@ -238,5 +246,5 @@ func composeDesktopPrompt(workDir string) string {
 - pc_read_document：原生读取 Word (.docx)、Excel (.xlsx)、PPT (.pptx)、PDF 与本地文本。
 - pc_app_control / pc_system_control / pc_scene_macro：开关或切换软件、音量/锁屏/关机/打开网页、执行「上班/专注/下班」场景模式。
 - pc_screen_inspect：查看当前前台窗口或截屏保存图片。
-- manage_personal_memory / manage_todo：记录用户长期偏好、创建待办与绑定 Cron 定时提醒。`
+- manage_personal_memory / manage_todo：记录用户长期偏好、创建待办与绑定 Cron 定时提醒。`)
 }

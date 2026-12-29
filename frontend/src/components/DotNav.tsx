@@ -69,6 +69,7 @@ export function DotNav({
   const railRef = useRef<HTMLDivElement | null>(null);
   const dotRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [containerH, setContainerH] = useState(0);
+  const [paneW, setPaneW] = useState(0);
   const [current, setCurrent] = useState(() => Math.max(0, n - 1));
   const [hover, setHover] = useState<number | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
@@ -83,8 +84,18 @@ export function DotNav({
   const flashTimerRef = useRef(0);
 
   // 轨道高度随对话区高度自适应：间距 = min(14, 可用高/(n-1))
-  // 注意首挂时 entries 可能未加载（n<3 不渲染 root），visible 变化时需重新挂 RO
-  const visible = n >= 3;
+  // 注意首挂时 entries 可能未加载（n<3 不渲染 root），visible 变化时需重新挂 RO。
+  // 对话区太窄（右栏打开/窗口小）时圆点会压到消息气泡上，直接隐藏，
+  // 键盘 Alt+↑/↓ 跳问不受影响。
+  const visible = n >= 3 && paneW >= 860;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setPaneW(el.clientWidth));
+    ro.observe(el);
+    setPaneW(el.clientWidth);
+    return () => ro.disconnect();
+  }, [scrollRef]);
   useEffect(() => {
     const el = rootRef.current;
     if (!el || !visible) return;
@@ -122,11 +133,11 @@ export function DotNav({
     for (let i = 0; i < dotRefs.current.length; i++) {
       const el = dotRefs.current[i];
       if (!el) continue;
-      let scale = i === cur ? 1.45 : 1;
+      let scale = i === cur ? 1.2 : 1;
       let spread = 0;
       // 无 hover 时普通已完成圆点半透明退后，状态色/当前问保持醒目
       let opacity =
-        i === cur || questionsRef.current[i]?.status !== 'done' ? 1 : 0.5;
+        i === cur || questionsRef.current[i]?.status !== 'done' ? 1 : 0.35;
       if (h != null) {
         const d = i - h;
         const g = Math.exp(-((d / sigma) ** 2));
@@ -254,7 +265,7 @@ export function DotNav({
     return () => window.removeEventListener('keydown', onKey);
   }, [n, navigate]);
 
-  if (n < 3) return null;
+  if (!visible) return null;
 
   const idxFromClientY = (clientY: number): { idx: number; float: number } => {
     const rail = railRef.current;
@@ -331,7 +342,7 @@ export function DotNav({
     <div
       ref={rootRef}
       className="pointer-events-none absolute inset-y-0 z-20 w-7"
-      style={{ left: 'max(6px, calc(50% - 408px))' }}
+      style={{ left: 'max(2px, calc(50% - 414px))' }}
     >
       <nav
         ref={railRef}
@@ -353,7 +364,7 @@ export function DotNav({
         {/* 中性细线轨道，两端渐隐 */}
         <div
           aria-hidden
-          className="absolute left-1/2 w-px -translate-x-1/2 bg-[linear-gradient(to_bottom,transparent,var(--border-strong)_12%,var(--border-strong)_88%,transparent)]"
+          className="absolute left-1/2 w-px -translate-x-1/2 opacity-50 bg-[linear-gradient(to_bottom,transparent,var(--border-strong)_12%,var(--border-strong)_88%,transparent)]"
           style={{ top: RAIL_PAD, height: railH }}
         />
         {questions.map((q, i) => {
@@ -391,11 +402,11 @@ export function DotNav({
                       : 'bg-[var(--text-muted)]',
                 // 当前问：雾蓝描边环 + 光晕，与状态色（琥珀待处理/红失败）可区分
                 isCurrent &&
-                  'shadow-[0_0_0_2px_var(--bg-base),0_0_0_3.5px_color-mix(in_srgb,var(--accent)_75%,transparent),0_0_10px_color-mix(in_srgb,var(--accent)_45%,transparent)]'
+                  'shadow-[0_0_0_1.5px_var(--bg-base),0_0_0_2.5px_color-mix(in_srgb,var(--accent)_60%,transparent)]'
               )}
               style={{
                 top: RAIL_PAD,
-                transform: `translate(-50%, ${i * pitch}px) translateY(-50%) scale(${isCurrent ? 1.45 : 1})`,
+                transform: `translate(-50%, ${i * pitch}px) translateY(-50%) scale(${isCurrent ? 1.2 : 1})`,
               }}
             />
           );

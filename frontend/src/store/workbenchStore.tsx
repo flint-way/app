@@ -44,6 +44,7 @@ export interface WorkbenchContextValue {
   notifyDesktop: (title: string, body: string) => void;
 
   workdir: string;
+  workspaceScope: 'default' | 'folder' | 'home' | '';
   projects: WorkspaceProject[];
   projectItems: ProjectItem[];
   activeProjectId: string;
@@ -117,6 +118,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [windowPinned, setWindowPinned] = useState(false);
 
   const [workdir, setWorkdir] = useState('');
+  const [workspaceScope, setWorkspaceScope] = useState<'default' | 'folder' | 'home' | ''>('');
   const [projects, setProjects] = useState<WorkspaceProject[]>([]);
   const [projectItems, setProjectItems] = useState<ProjectItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState('');
@@ -200,6 +202,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       }
       document.documentElement.dataset.platform = mode;
       setWorkdir(meta.workdir || '');
+      setWorkspaceScope(meta.workspace_scope || '');
       setCurrentModel(meta.model || '');
       setModels(meta.models || []);
       setPermissionModeState(meta.permission_mode || 'ask');
@@ -341,6 +344,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     async (payload: { path?: string; name?: string; icon?: string; instructions?: string }) => {
       try {
         const res = await api.importProject(payload);
+        if (res.error) throw new Error(res.error);
         await loadProjects();
         toast.success('已建好项目：' + res.project.name);
         return res.project;
@@ -355,7 +359,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const updateProject = useCallback(
     async (payload: { id: string; name?: string; icon?: string; instructions?: string; path?: string }) => {
       try {
-        await api.updateProject(payload);
+        const res = await api.updateProject(payload);
+        if (res.error) throw new Error(res.error);
         await loadProjects();
         toast.success('项目设置已更新');
         return true;
@@ -376,7 +381,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
           setActiveProjectId('');
           setLeftView('sessions');
         }
-        toast.success('已删除项目（里面的对话已保留，归到「未归属」）');
+        toast.success('已删除项目（里面的对话已保留，回到对话区）');
       } catch (e) {
         toast.error('移除项目失败: ' + (e as Error).message);
       }
@@ -723,6 +728,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       openInEditor,
       notifyDesktop,
       workdir,
+      workspaceScope,
       projects,
       projectItems,
       activeProjectId,
@@ -795,6 +801,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       openInEditor,
       notifyDesktop,
       workdir,
+      workspaceScope,
       projects,
       projectItems,
       activeProjectId,

@@ -5,6 +5,18 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** 会话标题人话化：内部 ID 标题（如 Fork from cp-1798…）不直接暴露给用户 */
+export function humanizeSessionTitle(title?: string): string {
+  const t = (title || '').trim();
+  if (!t) return '新对话';
+  const fork = t.match(/^Fork from\s+(.+)$/i);
+  if (fork) {
+    return /^cp[-_]/i.test(fork[1]) ? '分支：检查点对话' : `分支：${fork[1]}`;
+  }
+  if (/^cp[-_]\d/i.test(t)) return '检查点对话';
+  return t;
+}
+
 export function formatMaybeJSON(s: string): string {
   try {
     return JSON.stringify(JSON.parse(s), null, 2);

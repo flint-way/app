@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
   File,
   Folder,
   FolderOpen,
   RefreshCw,
+  ShieldCheck,
 } from 'lucide-react';
 import { useWorkbenchStore } from '@/store/useFlintwayStore';
 import { api } from '@/lib/api';
@@ -100,6 +102,7 @@ export function FilesPane() {
     loadChanges,
     previewDiff,
     workdir,
+    workspaceScope,
   } = useWorkbenchStore();
   const [showChanges, setShowChanges] = useState(true);
   const activeProject = projectItems.find((p) => p.id === activeProjectId);
@@ -114,11 +117,15 @@ export function FilesPane() {
       <div className="flex items-center justify-between gap-2 pb-2">
         <div className="min-w-0">
           <div className="truncate text-xs font-medium text-[var(--text-primary)]">
-            {activeProject
-              ? activeProject.path
-                ? `「${activeProject.name}」的文件夹`
-                : `「${activeProject.name}」还没绑文件夹`
-              : '我的资料'}
+            {activeProject?.needs_reauth
+              ? `「${activeProject.name}」需重新授权`
+              : activeProject
+                ? activeProject.path
+                  ? `「${activeProject.name}」的文件夹`
+                  : `「${activeProject.name}」还没绑文件夹`
+                : workspaceScope === 'default'
+                  ? '默认工作区'
+                  : '我的资料'}
           </div>
           <div className="truncate text-[11px] text-[var(--text-muted)]" title={workdir}>
             {activeProject && !activeProject.path
@@ -139,12 +146,47 @@ export function FilesPane() {
         </button>
       </div>
 
+      {/* 授权范围明示：助理现在到底能访问哪里，一眼看清 */}
+      {activeProject?.needs_reauth ? (
+        <div className="mb-2 shrink-0 rounded-lg border border-[var(--warning)]/40 bg-[var(--warning)]/10 px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+          <div className="flex items-center gap-1.5 font-medium text-[var(--warning)]">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            旧默认授权已收回，需重新授权
+          </div>
+          <p className="mt-1">
+            旧版本曾把你的整个用户目录（{activeProject.path}）当默认工作区，你并没有选过。现在已收回：
+            助理暂时只能用它自己的默认工作区。想让它处理某个文件夹，在左侧项目菜单里重新选择文件夹授权。
+          </p>
+        </div>
+      ) : (
+        <div className="mb-2 shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
+          <div className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--success)]" />
+            {workspaceScope === 'default'
+              ? '授权范围：仅默认工作区'
+              : workspaceScope === 'home'
+                ? '授权范围：整个用户目录（你显式授权）'
+                : '授权范围：你绑定的这个文件夹'}
+          </div>
+          <p className="mt-1 break-all font-mono text-[10px]">{workdir}</p>
+          <p className="mt-1">
+            {workspaceScope === 'default'
+              ? '这是 Flintway 自己的工作目录，你没有授权任何个人文件夹，助理看不到你的用户目录。想让它处理其他文件，在左侧建项目并绑一个文件夹即可。'
+              : workspaceScope === 'home'
+                ? '范围较大：助理能访问你用户目录下的文件。若非有意，建议在左侧项目菜单改绑一个具体文件夹。'
+                : '助理只能在这个文件夹里读写。换文件夹或解绑，在左侧项目菜单里操作。'}
+          </p>
+        </div>
+      )}
+
       <div className="min-h-0 flex-1 overflow-y-auto">
         {fileTree.length === 0 ? (
           <div className="px-2 py-6 text-center text-xs leading-relaxed text-[var(--text-muted)]">
             这里还空着。
             <br />
-            让助理写一份东西、整理一批文件，成果会出现在这里。
+            {workspaceScope === 'default'
+              ? '让助理写一份东西，成果会先放在这个默认工作区里；要处理你自己的文件，先绑一个文件夹授权。'
+              : '让助理写一份东西、整理一批文件，成果会出现在这里。'}
           </div>
         ) : (
           fileTree.map((node) => <FileItem key={node.path} node={node} depth={0} />)

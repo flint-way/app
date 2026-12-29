@@ -42,11 +42,14 @@ type MCPServerSpec struct {
 // MCPServerStatus 描述运行中的 MCP 服务状态。
 type MCPServerStatus struct {
 	MCPServerSpec
-	Status     string   `json:"status"` // stopped | starting | running | error
-	Error      string   `json:"error,omitempty"`
-	ToolsCount int      `json:"tools_count"`
-	Tools      []string `json:"tools,omitempty"`
-	ServerName string   `json:"server_name,omitempty"`
+	Status      string   `json:"status"`          // stopped | starting | running | error
+	Error       string   `json:"error,omitempty"` // 人话原因 + 可操作修复（toast 直接展示）
+	ErrorCode   string   `json:"error_code,omitempty"`
+	ErrorHint   string   `json:"error_hint,omitempty"`
+	ErrorDetail string   `json:"error_detail,omitempty"` // 子进程 stderr 摘要（前端折叠日志）
+	ToolsCount  int      `json:"tools_count"`
+	Tools       []string `json:"tools,omitempty"`
+	ServerName  string   `json:"server_name,omitempty"`
 }
 
 // MCPPresetSpec 描述一键安装的预置标准 MCP 能力目录项。
@@ -85,6 +88,9 @@ type mcpRuntimeEntry struct {
 	client     coremcp.Client
 	status     string
 	errMsg     string
+	errCode    string
+	errHint    string
+	errDetail  string // 最近一次启动失败的子进程 stderr 摘要
 	tools      []string
 	serverName string
 }
@@ -251,6 +257,26 @@ func resolveCommandPath(cmd string) (string, bool) {
 	if p, err := exec.LookPath(cmd); err == nil {
 		return p, true
 	}
+	// GUI 进程的 PATH 常不含用户级安装目录（Windows .local\bin、
+	// macOS ~/.local/bin），按已知落点兜底探测；含应用自管 uv 目录。
+	if base := commandBaseName(cmd); base == "uvx" || base == "uv" {
+		exe := base
+		if runtime.GOOS == "windows" {
+			exe += ".exe"
+		}
+		candidates := []string{filepath.Join(managedUVDir(), exe)}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			candidates = append(candidates,
+				filepath.Join(home, ".local", "bin", exe),
+				filepath.Join(home, ".cargo", "bin", exe),
+			)
+		}
+		for _, c := range candidates {
+			if fileExists(c) {
+				return c, true
+			}
+		}
+	}
 	if runtime.GOOS == "windows" {
 		for _, ext := range []string{".exe", ".cmd", ".bat"} {
 			if !strings.HasSuffix(strings.ToLower(cmd), ext) {
@@ -289,6 +315,15 @@ func resolveCommandPath(cmd string) (string, bool) {
 			if appData != "" {
 				candidates = append(candidates, filepath.Join(appData, "npm", bin))
 			}
+			if home != "" {
+				candidates = append(candidates,
+					filepath.Join(home, "scoop", "shims", bin),
+					filepath.Join(home, ".volta", "bin", bin),
+				)
+			}
+			if localApp != "" {
+				candidates = append(candidates, filepath.Join(localApp, "Programs", "nodejs", bin))
+			}
 		}
 		for _, c := range candidates {
 			if info, err := os.Stat(c); err == nil && !info.IsDir() {
@@ -297,44 +332,6 @@ func resolveCommandPath(cmd string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func missingCommandHint(cmd string) error {
-	switch strings.ToLower(strings.TrimSpace(cmd)) {
-	case "uvx", "uv":
-		return fmt.Errorf("未检测到本机命令 %q：请先安装 uv（PowerShell 执行：irm https://astral.sh/uv/install.ps1 | iex），安装后重启应用即可使用 Python MCP 服务", cmd)
-	case "npx", "node":
-		return fmt.Errorf("未检测到本机命令 %q：请先安装 Node.js（https://nodejs.org），安装后重启应用即可使用 Node MCP 服务", cmd)
-	default:
-		return fmt.Errorf("未检测到本机命令 %q，请确认已安装并加入系统 PATH", cmd)
-	}
-}
-
-func installUVRuntime(ctx context.Context) (string, error) {
-	installCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-
-	var cmd *exec.Cmd
-	if runtime.GOOS == "windows" {
-		cmd = exec.CommandContext(
-			installCtx,
-			"powershell.exe",
-			"-NoProfile",
-			"-NonInteractive",
-			"-ExecutionPolicy", "ByPass",
-			"-Command", "irm https://astral.sh/uv/install.ps1 | iex",
-		)
-	} else {
-		cmd = exec.CommandContext(installCtx, "sh", "-c", "curl -LsSf https://astral.sh/uv/install.sh | sh")
-	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("自动安装 uv 失败: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	if p, ok := resolveCommandPath("uvx"); ok {
-		return p, nil
-	}
-	return "", fmt.Errorf("uv 安装命令已执行，但未找到 uvx 可执行文件（输出：%s）", strings.TrimSpace(string(out)))
 }
 
 func checkRuntimeBin(names ...string) RuntimeInfo {
@@ -351,7 +348,7 @@ func checkMCPRuntimes() RuntimeCheckResult {
 		Node:   checkRuntimeBin("node"),
 		Npx:    checkRuntimeBin("npx", "npx.cmd"),
 		Python: checkRuntimeBin("python", "python3"),
-		Uvx:    checkRuntimeBin("uvx"),
+		Uvx:    checkRuntimeBin("uvx", "uv"), // uv 在即可经 uv tool run 充当 uvx
 	}
 }
 
@@ -362,6 +359,20 @@ func (s *Server) emitMCPStatus(id, name, status, errMsg string, toolsCount int) 
 		"status":      status,
 		"error":       errMsg,
 		"tools_count": toolsCount,
+	})
+}
+
+// emitMCPStartError 状态事件带结构化错误（人话原因/修复建议/stderr 摘要）。
+func (s *Server) emitMCPStartError(id, name string, se *mcpStartError) {
+	s.emitWailsEvent("workbench:mcp_status", map[string]any{
+		"id":           id,
+		"name":         name,
+		"status":       "error",
+		"error":        se.Error(),
+		"error_code":   se.Code,
+		"error_hint":   se.Hint,
+		"error_detail": se.Detail,
+		"tools_count":  0,
 	})
 }
 
@@ -376,6 +387,9 @@ func (s *Server) listMCPStatusLocked() ([]MCPServerStatus, []MCPPresetSpec) {
 		if rt, ok := s.mcpClients[sp.ID]; ok && rt != nil {
 			st.Status = rt.status
 			st.Error = rt.errMsg
+			st.ErrorCode = rt.errCode
+			st.ErrorHint = rt.errHint
+			st.ErrorDetail = rt.errDetail
 			st.ToolsCount = len(rt.tools)
 			st.Tools = append([]string(nil), rt.tools...)
 			st.ServerName = rt.serverName
@@ -425,18 +439,35 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 			HTTPClient: s.mcpHTTPClient(sp),
 		})
 	} else {
-		resolvedCmd, ok := resolveCommandPath(sp.Command)
-		if !ok && (strings.EqualFold(sp.Command, "uvx") || strings.EqualFold(sp.Command, "uv")) {
-			s.emitMCPStatus(sp.ID, sp.Name, "starting", "未检测到 uvx，正在自动安装 uv 运行时…", 0)
-			if _, instErr := installUVRuntime(ctx); instErr == nil {
-				resolvedCmd, ok = resolveCommandPath(sp.Command)
-			} else {
-				err = instErr
+		// 预设授权目录失效（"."、已删除）先自动修复并持久化，
+		// 用户点一次重连即可恢复；修不好再报人话错误，不白拉子进程。
+		if repairPresetFilesystemDirs(&sp, defaultAuthorizedDir(s.currentWorkDir())) {
+			s.mcpMu.Lock()
+			if cur, exists := s.mcpSpecs[id]; exists {
+				cur.Args = sp.Args
+				s.mcpSpecs[id] = cur
+				s.saveMCPLocked()
+			}
+			s.mcpMu.Unlock()
+		}
+		if verr := validateStdioSpec(sp); verr != nil {
+			err = verr
+		}
+		var cmd stdioCommand
+		if err == nil {
+			cmd, err = resolveStdioCommand(sp)
+			if err != nil && (commandBaseName(sp.Command) == "uvx" || commandBaseName(sp.Command) == "uv") {
+				// uv/uvx 都没有才自动安装（已有 uv 时 resolve 已复用，
+				// 不会走到这里去和占用进程抢文件）；安装互斥见 mcp_start.go。
+				s.emitMCPStatus(sp.ID, sp.Name, "starting", "未检测到 uv，正在自动安装 uv 运行时…", 0)
+				if _, instErr := installUVRuntime(ctx); instErr != nil {
+					err = instErr
+				} else {
+					cmd, err = resolveStdioCommand(sp)
+				}
 			}
 		}
-		if err == nil && !ok {
-			err = missingCommandHint(sp.Command)
-		} else if err == nil {
+		if err == nil {
 			envList := make([]string, 0, len(sp.Env))
 			for k, v := range sp.Env {
 				if strings.TrimSpace(k) != "" {
@@ -444,30 +475,52 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 				}
 			}
 			cli, err = coremcp.NewStdioClient(ctx, coremcp.StdioConfig{
-				Command:     resolvedCmd,
-				Args:        sp.Args,
-				Env:         envList,
-				InitTimeout: 30 * time.Second,
+				Command: cmd.Command,
+				Args:    cmd.Args,
+				Env:     envList,
+				// 首次启动 npx/uvx 要联网下载包，30s 在慢网络下不够。
+				InitTimeout: 60 * time.Second,
 			})
+			if err != nil {
+				// core 吞子进程 stderr，只剩 transport closed；
+				// 同 argv 探针重跑一次抓 stderr，翻译成人话原因。
+				stderrText, probeNote := probeStdioFailure(ctx, cmd, envList)
+				err = classifyStdioFailure(sp, cmd, err, stderrText, probeNote)
+			}
 		}
 	}
 
 	if err != nil {
+		se := asMCPStartError(err)
+		if strings.EqualFold(sp.Transport, "http") && se.Code == "start_failed" {
+			se = &mcpStartError{
+				Code:    "http_failed",
+				Message: "远程 MCP 连接失败：" + err.Error(),
+				Hint:    "请检查服务 URL 与网络；若需要 OAuth 授权，请先在健康面板点「连接授权」再重连",
+				cause:   err,
+			}
+		}
 		s.mcpMu.Lock()
-		s.mcpClients[id] = &mcpRuntimeEntry{status: "error", errMsg: err.Error()}
+		s.mcpClients[id] = &mcpRuntimeEntry{
+			status: "error", errMsg: se.Error(),
+			errCode: se.Code, errHint: se.Hint, errDetail: se.Detail,
+		}
 		sp.Enabled = false
 		s.mcpSpecs[id] = sp
 		s.saveMCPLocked()
 		servers, _ := s.listMCPStatusLocked()
 		s.mcpMu.Unlock()
-		s.emitMCPStatus(sp.ID, sp.Name, "error", err.Error(), 0)
-		s.eco().onStartFailure(id, err)
+		s.emitMCPStartError(sp.ID, sp.Name, se)
+		s.eco().onStartFailure(id, se)
 		for _, item := range servers {
 			if item.ID == id {
-				return item, err
+				return item, se
 			}
 		}
-		return MCPServerStatus{MCPServerSpec: sp, Status: "error", Error: err.Error()}, err
+		return MCPServerStatus{
+			MCPServerSpec: sp, Status: "error", Error: se.Error(),
+			ErrorCode: se.Code, ErrorHint: se.Hint, ErrorDetail: se.Detail,
+		}, se
 	}
 
 	specs := cli.Tools()
@@ -554,7 +607,11 @@ func (s *Server) handleMCPRuntimeInstall(w http.ResponseWriter, r *http.Request)
 	if rt == "" || rt == "uvx" || rt == "uv" {
 		p, err := installUVRuntime(r.Context())
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			se := asMCPStartError(err)
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok": false, "error": se.Error(),
+				"error_code": se.Code, "error_hint": se.Hint, "error_detail": se.Detail,
+			})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -698,6 +755,7 @@ func (s *Server) handleMCPPresetInstall(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Env       map[string]string `json:"env,omitempty"`
 		AutoStart *bool             `json:"auto_start,omitempty"`
+		Dir       string            `json:"dir,omitempty"` // Filesystem 预设授权目录（可选）
 	}
 	_ = readJSONBody(r, &req)
 
@@ -712,8 +770,15 @@ func (s *Server) handleMCPPresetInstall(w http.ResponseWriter, r *http.Request) 
 		AutoStart: true,
 	}
 	if (found.ID == "documents" || found.ID == "notes") && len(sp.Args) > 0 && sp.Args[len(sp.Args)-1] == "." {
-		if wd := s.currentWorkDir(); wd != "" {
-			sp.Args[len(sp.Args)-1] = wd
+		// 授权目录：显式选择 > 当前工作区 > ~/Documents > 家目录。
+		// 都不可用时保留 "."，启动自检会报「请先选择目录」人话错误，
+		// 而不是拉起子进程死于 transport closed。
+		dir := strings.TrimSpace(req.Dir)
+		if dir == "" {
+			dir = defaultAuthorizedDir(s.currentWorkDir())
+		}
+		if dir != "" {
+			sp.Args[len(sp.Args)-1] = dir
 		}
 	}
 
@@ -728,13 +793,23 @@ func (s *Server) handleMCPPresetInstall(w http.ResponseWriter, r *http.Request) 
 		startNow = *req.AutoStart
 	}
 	if startNow {
+		// 安装后立即试启动自检，结果随响应返回（self_check）。
 		st, err := s.startMCPServer(r.Context(), sp.ID)
+		check := selfCheckFromStart(st, err)
 		if err != nil {
-			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "installed": true, "error": err.Error(), "server": st})
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok": false, "installed": true, "error": err.Error(),
+				"error_code": check.ErrorCode, "error_hint": check.ErrorHint,
+				"self_check": check, "server": st,
+			})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "installed": true, "server": st})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "installed": true, "self_check": check, "server": st})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "installed": true, "server": MCPServerStatus{MCPServerSpec: sp, Status: "stopped"}})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "installed": true,
+		"self_check": mcpSelfCheck{Checked: false},
+		"server":     MCPServerStatus{MCPServerSpec: sp, Status: "stopped"},
+	})
 }

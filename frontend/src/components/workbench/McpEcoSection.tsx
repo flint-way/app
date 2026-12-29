@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { McpErrorDetail } from '@/components/workbench/McpErrorDetail';
 
 // MCP 生态区：市场（目录/搜索/分类/一键安装）+ 连接健康与工具级权限。
 // 深锌底 + 琥珀点缀，中性卡片，风险只用小标签表达。
@@ -112,7 +113,9 @@ export function McpEcoSection() {
       if (res.ok) {
         toast.success(`已安装并启动 ${entry.name}（挂载 ${res.server?.tools_count || 0} 个工具）`);
       } else if (res.installed) {
-        toast.warning(`已安装 ${entry.name}，但未启动：${res.error || ''}${res.hint ? '。' + res.hint : ''}`);
+        toast.warning(
+          `已安装 ${entry.name}，但启动自检未通过：${res.self_check?.error || res.error || ''}`
+        );
       } else {
         toast.error('安装失败：' + (res.error || '未知错误'));
       }
@@ -445,7 +448,9 @@ export function McpEcoSection() {
                 </div>
               </div>
 
-              {sv.error && <div className="text-[11px] text-[var(--danger)]">{sv.error}</div>}
+              {sv.error && (
+                <McpErrorDetail error={sv.error} hint={sv.error_hint} detail={sv.error_detail} />
+              )}
               {sv.health.note && <div className="text-[11px] text-[var(--warning)]">{sv.health.note}</div>}
 
               {sv.transport === 'http' && !sv.oauth.connected && (

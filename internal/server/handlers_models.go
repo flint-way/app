@@ -1,10 +1,13 @@
 package server
 
 import (
-	agent2 "github.com/flint-way/core/agent"
 	"context"
 	"net/http"
 	"strings"
+
+	agent2 "github.com/flint-way/core/agent"
+
+	"github.com/flint-way/app/internal/capability"
 )
 
 func (s *Server) modelsPayload(extra map[string]interface{}) map[string]interface{} {
@@ -209,10 +212,16 @@ func (s *Server) handlePromptSet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
 	}
-	if err := s.agent.SetSystemPrompt(req.Prompt); err != nil {
+	// 用户改提示词也不能把能力清单改没；同时更新 base，免得个人画像/
+	// 项目指令同步时把用户的新提示词回滚成旧的。
+	prompt := capability.Ensure(req.Prompt)
+	if err := s.agent.SetSystemPrompt(prompt); err != nil {
 		writeInternalError(w, "保存系统提示词失败", err)
 		return
 	}
+	s.personalMu.Lock()
+	s.baseSystemPrompt = prompt
+	s.personalMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]interface{}{"prompt": s.agent.SystemPrompt})
 }
 

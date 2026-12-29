@@ -18,7 +18,7 @@ type PetSkin struct {
 	Author   string `json:"author,omitempty"`
 }
 
-// PetState 描述桌面伴侣（极简余烬球）的当前状态与配置。
+// PetState 描述桌面伴侣（火焰精灵，余烬球为可选皮肤）的当前状态与配置。
 type PetState struct {
 	State         string `json:"state"` // idle | sleeping | listening | thinking | reading | working | talking | waiting_approval | celebrating | confused
 	Bubble        string `json:"bubble,omitempty"`
@@ -30,24 +30,26 @@ type PetState struct {
 	X             int    `json:"x,omitempty"`
 	Y             int    `json:"y,omitempty"`
 	UpdatedAt     int64  `json:"updated_at"`
-	// 气泡点击动作：点气泡/余烬球时经 POST /api/pet/open 唤起主窗口并
+	// 气泡点击动作：点气泡/精灵时经 POST /api/pet/open 唤起主窗口并
 	// 跳到对应对话。kind: proactive | task | chat | schedule。
 	// 嵌套 action 为前端契约形态，扁平字段为兼容冗余。
 	Action          *PetAction `json:"action,omitempty"`
 	ActionSessionID string     `json:"action_session_id,omitempty"`
 	ActionKind      string     `json:"action_kind,omitempty"`
+	ActionNoticeID  string     `json:"action_notice_id,omitempty"`
 }
 
 // PetAction 桌宠气泡点击动作（跳对应对话）。
 type PetAction struct {
 	SessionID string `json:"session_id"`
 	Kind      string `json:"kind"`
+	NoticeID  string `json:"notice_id,omitempty"`
 }
 
 func defaultPetState() PetState {
 	return PetState{
 		State:         "idle",
-		SkinID:        "flint-ember",
+		SkinID:        "flint-flame",
 		BubbleEnabled: true,
 		Visible:       false,
 		UpdatedAt:     time.Now().UnixMilli(),
@@ -78,10 +80,20 @@ func (s *Server) loadPetLocked() {
 			BubbleEnabled *bool  `json:"bubble_enabled"`
 			X             int    `json:"x"`
 			Y             int    `json:"y"`
+			// SkinDefaultV2 标记已完成「默认皮肤切换火焰精灵」的一次性迁移。
+			SkinDefaultV2 bool `json:"skin_default_v2"`
 		}
 		if json.Unmarshal(raw, &saved) == nil {
 			if saved.SkinID != "" {
 				s.petState.SkinID = saved.SkinID
+			}
+			// 一次性迁移：火焰精灵成为默认形象之前，flint-ember 是唯一/默认
+			// 皮肤且无选择入口，存量配置里的它视为「未选择」而非显式偏好，
+			// 迁到 flint-flame 并落标记；迁移后经 /api/pet/config 显式选回
+			// 余烬球会持久保留，不再被覆盖。
+			if !saved.SkinDefaultV2 && (saved.SkinID == "" || saved.SkinID == "flint-ember" ||
+				saved.SkinID == "flint-spark" || saved.SkinID == "flint-chibi") {
+				s.petState.SkinID = "flint-flame"
 			}
 			if saved.BubbleEnabled != nil {
 				s.petState.BubbleEnabled = *saved.BubbleEnabled
@@ -94,15 +106,17 @@ func (s *Server) loadPetLocked() {
 
 func (s *Server) savePetLocked() {
 	writeJSONAtomically(s.resolvePetPath(), map[string]any{
-		"skin_id":        s.petState.SkinID,
-		"bubble_enabled": s.petState.BubbleEnabled,
-		"x":              s.petState.X,
-		"y":              s.petState.Y,
+		"skin_id":         s.petState.SkinID,
+		"bubble_enabled":  s.petState.BubbleEnabled,
+		"x":               s.petState.X,
+		"y":               s.petState.Y,
+		"skin_default_v2": true,
 	})
 }
 
 func (s *Server) listPetSkins() []PetSkin {
 	skins := []PetSkin{
+		{ID: "flint-flame", Name: "Flint 火焰精灵（内置·默认）", Renderer: "canvas", Author: "Flintway"},
 		{ID: "flint-ember", Name: "Flint 余烬球（内置）", Renderer: "canvas", Author: "Flintway"},
 	}
 	dir := filepath.Join(filepath.Dir(s.resolvePetPath()), "skins")
@@ -126,15 +140,27 @@ func (s *Server) listPetSkins() []PetSkin {
 // SetPetState 更新桌面伴侣行为状态并推送给前端（带高频防抖）。
 // 普通状态更新会清掉气泡点击动作；带动作的提醒用 SetPetStateAction。
 func (s *Server) SetPetState(state, bubble, toolName, detail string) {
-	s.setPetState(state, bubble, toolName, detail, "", "")
+	s.setPetState(state, bubble, toolName, detail, "", "", "")
 }
 
 // SetPetStateAction 同 SetPetState，并给气泡挂点击动作（跳对应对话）。
 func (s *Server) SetPetStateAction(state, bubble, toolName, detail, actionSessionID, actionKind string) {
-	s.setPetState(state, bubble, toolName, detail, actionSessionID, actionKind)
+	s.setPetState(state, bubble, toolName, detail, actionSessionID, actionKind, "")
 }
 
-func (s *Server) setPetState(state, bubble, toolName, detail, actionSessionID, actionKind string) {
+// SetPetStateActionNoticeIfIdle 气泡带铃铛提醒 id：无源消息点击开新对话分析，
+// 有源跳对应对话（与铃铛点击行为一致）。
+func (s *Server) SetPetStateActionNoticeIfIdle(state, bubble, actionSessionID, actionKind, noticeID string) {
+	s.petMu.Lock()
+	s.loadPetLocked()
+	cur := s.petState.State
+	s.petMu.Unlock()
+	if cur == "idle" || cur == "sleeping" || cur == "celebrating" || cur == "confused" || cur == "talking" {
+		s.setPetState(state, bubble, "", "", actionSessionID, actionKind, noticeID)
+	}
+}
+
+func (s *Server) setPetState(state, bubble, toolName, detail, actionSessionID, actionKind, actionNoticeID string) {
 	now := time.Now()
 	s.petMu.Lock()
 	s.loadPetLocked()
@@ -143,7 +169,7 @@ func (s *Server) setPetState(state, bubble, toolName, detail, actionSessionID, a
 		nextBubble = ""
 	}
 	if s.petState.State == state && s.petState.Bubble == nextBubble && s.petState.ToolName == toolName &&
-		s.petState.ActionSessionID == actionSessionID && s.petState.ActionKind == actionKind &&
+		s.petState.ActionSessionID == actionSessionID && s.petState.ActionKind == actionKind && s.petState.ActionNoticeID == actionNoticeID &&
 		now.Sub(s.petLastActive) < 300*time.Millisecond {
 		s.petMu.Unlock()
 		return
@@ -154,8 +180,9 @@ func (s *Server) setPetState(state, bubble, toolName, detail, actionSessionID, a
 	s.petState.Detail = detail
 	s.petState.ActionSessionID = actionSessionID
 	s.petState.ActionKind = actionKind
-	if actionSessionID != "" || actionKind != "" {
-		s.petState.Action = &PetAction{SessionID: actionSessionID, Kind: actionKind}
+	s.petState.ActionNoticeID = actionNoticeID
+	if actionSessionID != "" || actionKind != "" || actionNoticeID != "" {
+		s.petState.Action = &PetAction{SessionID: actionSessionID, Kind: actionKind, NoticeID: actionNoticeID}
 	} else {
 		s.petState.Action = nil
 	}
@@ -345,6 +372,7 @@ func (s *Server) handlePetOpen(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		SessionID string `json:"session_id"`
 		Kind      string `json:"kind"`
+		NoticeID  string `json:"notice_id"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -352,22 +380,32 @@ func (s *Server) handlePetOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := strings.TrimSpace(req.SessionID)
 	kind := strings.TrimSpace(req.Kind)
+	noticeID := strings.TrimSpace(req.NoticeID)
 	// 未带参数时回退到当前气泡动作（前端只点球不传参也能跳）。
-	if sessionID == "" && kind == "" {
+	if sessionID == "" && kind == "" && noticeID == "" {
 		s.petMu.Lock()
 		s.loadPetLocked()
 		sessionID = s.petState.ActionSessionID
 		kind = s.petState.ActionKind
+		noticeID = s.petState.ActionNoticeID
 		s.petMu.Unlock()
+	}
+	// 无源提醒：前端据 notice_id 开新对话自动分析；有源跳对应对话。
+	if noticeID != "" && sessionID == "" {
+		if n, ok := s.bellNoticeByID(noticeID); ok {
+			sessionID = n.SourceConversationID
+		}
 	}
 	s.callHost("window.showMain", nil)
 	s.emitWailsEvent("app:navigate", map[string]any{
 		"session_id": sessionID,
 		"kind":       kind,
+		"notice_id":  noticeID,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":         true,
 		"session_id": sessionID,
 		"kind":       kind,
+		"notice_id":  noticeID,
 	})
 }

@@ -1,6 +1,9 @@
 package server
 
-// 铃铛后端：右上角只展示运行中任务 + 完成提醒（不做任务/通知中心）。
+// 铃铛后端：任务中心 + 主动消息统一路由落点。
+//
+// 路由规则：有源对话（source_conversation_id 非空）铃铛+对应对话双投；
+// 无源全局消息只进铃铛，点击新建对话自动发送 prompt 让 agent 分析。
 //
 //	GET  /api/bell -> {running:[{id,title,kind,status,started_at,session_id}],
 //	                   notices:[{id,title,body,kind,created_at,session_id,read}],
@@ -41,6 +44,9 @@ type BellRunning struct {
 	Status    string `json:"status"` // running | waiting_approval
 	StartedAt int64  `json:"started_at"`
 	SessionID string `json:"session_id,omitempty"`
+	Summary string `json:"summary,omitempty"`
+	NeedsApproval bool `json:"needs_approval,omitempty"`
+	Cancellable bool `json:"cancellable,omitempty"`
 }
 
 // BellNotice 一条完成/失败/主动消息提醒。
@@ -52,6 +58,24 @@ type BellNotice struct {
 	CreatedAt int64  `json:"created_at"`
 	SessionID string `json:"session_id,omitempty"`
 	Read      bool   `json:"read"`
+	SourceConversationID string `json:"source_conversation_id,omitempty"`
+	ProjectID string `json:"project_id,omitempty"`
+	Prompt string `json:"prompt,omitempty"`
+	DedupKey string `json:"dedup_key,omitempty"`
+}
+
+// noticeOptions 统一投递入参：SourceConversationID 空 = 无源全局，只进铃铛。
+type noticeOptions struct {
+	Kind, Title, Body, SourceConversationID, ProjectID, Prompt, DedupKey string
+}
+
+// analyzePrompt 无源消息点击开新对话时的默认自动发送文案。
+func analyzePrompt(title, body string) string {
+	p := "系统主动提醒：" + strings.TrimSpace(title)
+	if b := strings.TrimSpace(body); b != "" {
+		p += "\n" + b
+	}
+	return p + "\n\n请分析这条提醒：说明原因和影响，并给出可执行的处理建议；需要我确认的先问我。"
 }
 
 // BellState GET /api/bell 与 bell:update 事件的统一形态。
@@ -114,6 +138,14 @@ func (b *bellStore) loadLocked(s *Server) {
 			b.notices = doc.Notices
 		}
 	}
+	for i := range b.notices {
+		if b.notices[i].SourceConversationID == "" {
+			b.notices[i].SourceConversationID = b.notices[i].SessionID
+		}
+		if b.notices[i].SourceConversationID == "" && b.notices[i].Prompt == "" {
+			b.notices[i].Prompt = analyzePrompt(b.notices[i].Title, b.notices[i].Body)
+		}
+	}
 	if len(b.notices) > bellMaxNotices {
 		b.notices = b.notices[:bellMaxNotices]
 	}
@@ -127,19 +159,36 @@ func (b *bellStore) saveLocked(s *Server) {
 	writeJSONAtomically(s.resolveBellPath(), map[string]any{"notices": b.notices})
 }
 
-// addNotice 新增一条提醒、持久化并广播 bell:update。
+// addNotice 兼容入口：sessionID 非空视为有源对话。
 func (s *Server) addNotice(kind, title, body, sessionID string) BellNotice {
+	return s.addNoticeOpts(noticeOptions{Kind: kind, Title: title, Body: body, SourceConversationID: sessionID})
+}
+
+// addNoticeOpts 统一路由投递：持久化 + bell:update；DedupKey 命中返回
+// 已有条目不重复计数（铃铛/对话双投同一事件只算一条）。
+func (s *Server) addNoticeOpts(o noticeOptions) BellNotice {
 	b := s.bell()
-	n := BellNotice{
-		ID:        newPersonalID("ntc"),
-		Title:     truncateRunes(title, 80),
-		Body:      truncateRunes(body, 300),
-		Kind:      kind,
-		CreatedAt: time.Now().UnixMilli(),
-		SessionID: sessionID,
-	}
 	b.mu.Lock()
 	b.loadLocked(s)
+	if o.DedupKey != "" {
+		for _, ex := range b.notices {
+			if ex.DedupKey == o.DedupKey {
+				b.mu.Unlock()
+				return ex
+			}
+		}
+	}
+	prompt := strings.TrimSpace(o.Prompt)
+	if o.SourceConversationID == "" && prompt == "" {
+		prompt = analyzePrompt(o.Title, o.Body)
+	}
+	n := BellNotice{
+		ID: newPersonalID("ntc"), Title: truncateRunes(o.Title, 80),
+		Body: truncateRunes(o.Body, 300), Kind: o.Kind,
+		CreatedAt: time.Now().UnixMilli(), SessionID: o.SourceConversationID,
+		SourceConversationID: o.SourceConversationID, ProjectID: o.ProjectID,
+		Prompt: truncateRunes(prompt, 1200), DedupKey: o.DedupKey,
+	}
 	b.notices = append([]BellNotice{n}, b.notices...)
 	if len(b.notices) > bellMaxNotices {
 		b.notices = b.notices[:bellMaxNotices]
@@ -148,6 +197,20 @@ func (s *Server) addNotice(kind, title, body, sessionID string) BellNotice {
 	b.mu.Unlock()
 	s.emitBellUpdate()
 	return n
+}
+
+// bellNoticeByID 按 id 取提醒（桌宠/铃铛点击路由用）。
+func (s *Server) bellNoticeByID(id string) (BellNotice, bool) {
+	b := s.bell()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.loadLocked(s)
+	for _, n := range b.notices {
+		if n.ID == id {
+			return n, true
+		}
+	}
+	return BellNotice{}, false
 }
 
 // registerBellRun 登记一条运行中任务（chat/proactive/schedule），返回注销函数。
@@ -192,15 +255,49 @@ func (s *Server) bellState() BellState {
 	b.mu.Lock()
 	b.loadLocked(s)
 	for _, e := range b.runs {
-		running = append(running, e.info)
+		info := e.info
+		info.Cancellable = e.cancel != nil
+		running = append(running, info)
 	}
 	notices := append([]BellNotice(nil), b.notices...)
 	b.mu.Unlock()
 
+	s.petMu.Lock()
+	waitingApproval := s.petState.State == "waiting_approval"
+	s.petMu.Unlock()
+	for i := range running {
+		r := &running[i]
+		if r.Kind == "task" {
+			r.Cancellable = true
+		}
+		if waitingApproval && r.Kind == "chat" {
+			r.Status = "waiting_approval"
+			r.NeedsApproval = true
+		}
+		if r.Summary == "" {
+			switch {
+			case r.NeedsApproval:
+				r.Summary = "等你确认后继续：" + r.Title
+			case r.Kind == "chat":
+				r.Summary = "正在对话里处理：" + r.Title
+			case r.Kind == "schedule":
+				r.Summary = "自动化/定时任务运行中：" + r.Title
+			case r.Kind == "proactive":
+				r.Summary = "主动唤醒生成中：" + r.Title
+			default:
+				r.Summary = "后台任务运行中：" + r.Title
+			}
+		}
+	}
 	sort.Slice(running, func(i, j int) bool { return running[i].StartedAt > running[j].StartedAt })
 	unread := 0
 	for _, n := range notices {
 		if !n.Read {
+			unread++
+		}
+	}
+	for _, r := range running {
+		if r.NeedsApproval {
 			unread++
 		}
 	}
@@ -311,21 +408,19 @@ func (s *Server) pollBackgroundTasks() {
 // 桌宠气泡 + proactive task_done 触发（经门控投递 toast）。
 func (s *Server) onBackgroundTaskFinished(t agent2.TaskInfo) {
 	cmd := truncateRunes(t.Command, 60)
+	// 后台任务无源对话归属：只进铃铛，点击开新对话分析（不挂当前对话）。
 	sessionID := ""
-	if s.agent != nil {
-		sessionID = s.agent.CurrentSessionID()
-	}
 	switch t.State {
 	case agent2.TaskExited:
 		if t.ExitCode == 0 {
-			s.addNotice("task_done", "后台任务已完成", cmd, sessionID)
-			s.SetPetStateActionIfIdle("celebrating", "后台任务搞定啦："+cmd, sessionID, "task")
+			n := s.addNoticeOpts(noticeOptions{Kind: "task_done", Title: "后台任务已完成", Body: cmd, DedupKey: "task:" + t.ID + ":done"})
+			s.SetPetStateActionNoticeIfIdle("celebrating", "后台任务搞定啦："+cmd, sessionID, "task", n.ID)
 			s.SchedulePetIdleReset(4 * time.Second)
 			s.triggerProactiveTaskDone(t.ID, fmt.Sprintf("后台任务已完成：%s", cmd), nil)
 		} else {
 			body := fmt.Sprintf("%s（退出码 %d）", cmd, t.ExitCode)
-			s.addNotice("task_failed", "后台任务失败", body, sessionID)
-			s.SetPetStateActionIfIdle("confused", "后台任务失败了："+cmd, sessionID, "task")
+			n := s.addNoticeOpts(noticeOptions{Kind: "task_failed", Title: "后台任务失败", Body: body, DedupKey: "task:" + t.ID + ":failed"})
+			s.SetPetStateActionNoticeIfIdle("confused", "后台任务失败了："+cmd, sessionID, "task", n.ID)
 			s.SchedulePetIdleReset(4 * time.Second)
 			s.triggerProactiveTaskDone(t.ID, "后台任务失败："+body, fmt.Errorf("exit code %d", t.ExitCode))
 		}
@@ -334,8 +429,8 @@ func (s *Server) onBackgroundTaskFinished(t agent2.TaskInfo) {
 		if t.Error != "" {
 			body += "（" + truncateRunes(t.Error, 120) + "）"
 		}
-		s.addNotice("task_failed", "后台任务失败", body, sessionID)
-		s.SetPetStateActionIfIdle("confused", "后台任务失败了："+cmd, sessionID, "task")
+		n := s.addNoticeOpts(noticeOptions{Kind: "task_failed", Title: "后台任务失败", Body: body, DedupKey: "task:" + t.ID + ":failed"})
+		s.SetPetStateActionNoticeIfIdle("confused", "后台任务失败了："+cmd, sessionID, "task", n.ID)
 		s.SchedulePetIdleReset(4 * time.Second)
 		s.triggerProactiveTaskDone(t.ID, "后台任务失败："+body, fmt.Errorf("%s", t.Error))
 	case agent2.TaskKilled:

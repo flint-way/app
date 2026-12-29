@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import type { ReplayDiff, ReplayResult, ReplaySummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { PaneIntro } from '@/components/workbench/PaneIntro';
 
 function fmtCost(c: number) {
   const sign = c < 0 ? '-' : '';
@@ -121,6 +122,17 @@ export function ReplayPane() {
 
   return (
     <div className="space-y-4">
+      <PaneIntro
+        title="轨迹回放"
+        what="把助理之前某次干活的过程（它想了什么、用了哪些工具、改了哪些文件）原样重跑一遍，或者换个模型/换套说法再跑一遍，对比哪种更好。这是给爱折腾的人调教助理用的，日常聊天用不上；回放会真实调用模型，产生费用。"
+        steps={[
+          '在下拉框里选一条最近的轨迹（助理每次干活都会留一条记录）。',
+          '什么都不改，点「原样回放」：用同样的条件再跑一遍，看结果稳不稳定。',
+          '想试新模型或新指令，就在下面填模型名/替换提示词，点「对比变体」：会把原版和新版各跑一遍，比步数、花了多少 token 和钱、工具用得一不一样。',
+          '怕回放改动你的文件，勾上「在 worktree 隔离运行」，它会在隔离副本里跑。',
+        ]}
+        example="助理上次整理文件用了 12 步还绕了路，换个更便宜的模型回放对比，看能不能又快又省地做完。"
+      />
       {/* 选择轨迹 + 变体参数 */}
       <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -366,7 +378,7 @@ export function ReplayPane() {
         </div>
         <div className="max-h-56 space-y-1.5 overflow-y-auto">
           {replays.length === 0 ? (
-            <div className="py-3 text-center text-[11px] text-[var(--text-muted)]">暂无回放</div>
+            <div className="py-3 text-center text-[11px] leading-relaxed text-[var(--text-muted)]">还没有回放记录。先在上面选一条轨迹、点「原样回放」，结果会存到这里。</div>
           ) : (
             replays.map((r) => (
               <button

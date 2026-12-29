@@ -14,13 +14,13 @@ export function MasterModeRadio({ compact = false }: { compact?: boolean }) {
     {
       value: false,
       label: '排队',
-      icon: <ListOrdered className="h-3 w-3" />,
+      icon: <ListOrdered className="h-3 w-3 shrink-0" />,
       title: '排队（默认）：它忙的时候你发的话先排队，等它说完再处理',
     },
     {
       value: true,
       label: compact ? '抢占' : '主人抢占',
-      icon: <Flame className="h-3 w-3" />,
+      icon: <Flame className="h-3 w-3 shrink-0" />,
       title: '主人模式：你一开口就打断它，立刻按新话改向重答',
     },
   ];
@@ -28,7 +28,7 @@ export function MasterModeRadio({ compact = false }: { compact?: boolean }) {
     <div
       role="radiogroup"
       aria-label="它忙的时候，你的话怎么处理"
-      className="inline-flex h-7 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
+      className="inline-flex h-7 shrink-0 flex-nowrap items-center whitespace-nowrap rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5"
     >
       {options.map((opt) => {
         const active = masterMode === opt.value;
@@ -43,7 +43,7 @@ export function MasterModeRadio({ compact = false }: { compact?: boolean }) {
               if (!active) void toggleMasterMode(opt.value);
             }}
             className={cn(
-              'inline-flex h-full cursor-pointer items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors',
+              'inline-flex h-full shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded px-2 text-[11px] font-medium transition-colors',
               active
                 ? opt.value
                   ? 'bg-[var(--accent)] text-[var(--accent-fg)]'

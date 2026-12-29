@@ -8,6 +8,7 @@ import { Sidebar } from '@/components/Sidebar';
 import { ChatPane } from '@/components/ChatPane';
 import { ComposerDock } from '@/components/ComposerDock';
 import { MainViewHost } from '@/components/MainViewHost';
+import { SettingsModal } from '@/components/SettingsHost';
 import { RightWorkbench } from '@/components/RightWorkbench';
 import { Statusbar } from '@/components/Statusbar';
 import { QuickBar } from '@/components/QuickBar';
@@ -74,6 +75,7 @@ function WorkspaceShell() {
       </div>
       {proMode && <Statusbar />}
 
+      <SettingsModal />
       <CommandPalette />
       <WorkspaceBrowserModal />
       <NewSessionModal />

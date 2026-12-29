@@ -74,7 +74,9 @@ func ValidateSafeReadPath(p string) (string, error) {
 	// 1. Flintway 自身配置与凭据目录（保护 mcp_servers.json / assistant.db / app_state.json）
 	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
 		flintDir := filepath.Join(cfgDir, "flintway")
-		if pathMatchesPrefix(canon, flintDir) {
+		// 例外：flintway/workspace 是零绑定时的默认工作区，助理要在里面干活；
+		// 其余配置/凭据文件（settings、mcp_servers、assistant.db…）仍全拦。
+		if pathMatchesPrefix(canon, flintDir) && !pathMatchesPrefix(canon, filepath.Join(flintDir, "workspace")) {
 			return "", fmt.Errorf("安全拦截：禁止访问 Flintway 自身配置与凭据目录")
 		}
 	}

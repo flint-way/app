@@ -309,6 +309,8 @@ export interface ProactiveMessageData {
   title: string;
   body: string;
   session_id?: string;
+  source_conversation_id?: string;
+  notice_id?: string;
   /** 毫秒时间戳（事件 created_at 归一化到毫秒） */
   at: number;
 }
@@ -323,6 +325,10 @@ export interface BellRunningTask {
   /** ISO 字符串或 epoch（秒/毫秒），前端统一归一化 */
   started_at: string | number;
   session_id?: string;
+  /** 简要审核内容 */
+  summary?: string;
+  needs_approval?: boolean;
+  cancellable?: boolean;
 }
 
 export interface BellNotice {
@@ -332,6 +338,11 @@ export interface BellNotice {
   kind?: string;
   created_at: string | number;
   session_id?: string;
+  /** 有源对话 id；空 = 无源全局，只进铃铛，点击开新对话分析 */
+  source_conversation_id?: string;
+  project_id?: string;
+  /** 无源点击新建对话时自动发送的分析指令 */
+  prompt?: string;
   read: boolean;
 }
 
@@ -406,6 +417,9 @@ export interface RAGStatus {
 export interface MetaResponse {
   mode: PlatformMode;
   workdir: string;
+  /** 授权范围：default=Flintway 默认工作区 / folder=用户绑定的文件夹 / home=整个主目录（显式授权） */
+  workspace_scope?: 'default' | 'folder' | 'home' | '';
+  default_workspace?: string;
   model: string;
   models: string[];
   permission_mode: PermissionMode;
@@ -444,6 +458,10 @@ export interface ProjectItem {
   path?: string;
   icon?: string;
   instructions?: string;
+  /** 绑定路径是用户显式选文件夹授权的 */
+  path_authorized?: boolean;
+  /** 旧默认把整个主目录当工作区，已收回，需用户重新选文件夹授权 */
+  needs_reauth?: boolean;
   created_at?: number;
   updated_at?: number;
 }
@@ -872,10 +890,22 @@ export interface MCPServerStatus {
   auto_start: boolean;
   enabled: boolean;
   status: 'stopped' | 'starting' | 'running' | 'error' | string;
-  error?: string;
+  error?: string; // 人话原因 + 修复建议
+  error_code?: string;
+  error_hint?: string;
+  error_detail?: string; // 子进程 stderr 摘要
   tools_count: number;
   tools?: string[];
   server_name?: string;
+}
+
+export interface MCPSelfCheck {
+  checked: boolean;
+  ok: boolean;
+  tools_count?: number;
+  error_code?: string;
+  error?: string;
+  error_hint?: string;
 }
 
 export interface MCPServersResponse {
@@ -933,6 +963,9 @@ export interface MCPHealthView {
   url?: string;
   status: 'connected' | 'connecting' | 'disconnected' | 'error' | string;
   error?: string;
+  error_code?: string;
+  error_hint?: string;
+  error_detail?: string;
   health: {
     desired: boolean;
     ever_connected: boolean;
@@ -940,6 +973,9 @@ export interface MCPHealthView {
     next_retry_at?: string;
     connected_at?: string;
     last_error?: string;
+    last_error_code?: string;
+    last_error_hint?: string;
+    last_error_detail?: string;
     note?: string;
   };
   oauth: {

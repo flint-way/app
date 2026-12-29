@@ -42,7 +42,7 @@ import { InterviewCard } from '@/components/InterviewCard';
 import { DotNav } from '@/components/DotNav';
 import type { DotQuestion } from '@/components/DotNav';
 import { FlintLogo } from '@/components/FlintLogo';
-import { cn, fmtStepDur, formatMaybeJSON, summarizeOutput, toolMeta } from '@/lib/utils';
+import { cn, fmtStepDur, formatMaybeJSON, humanizeSessionTitle, summarizeOutput, toolMeta } from '@/lib/utils';
 import type { AssistantTurnData, DryRunNoticeData, ToolGroup, UserMessageData } from '@/lib/types';
 
 const QUICK_PROMPTS = [
@@ -578,6 +578,28 @@ export function ChatPane() {
   };
 
   const visibleTabs = sessionTabs.filter((id) => sessions.some((s) => s.id === id));
+  // 同名标签消歧：多个「新对话」标序号；当前标签自动滚入可视区
+  const tabLabels = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const id of visibleTabs) {
+      const title = humanizeSessionTitle(sessions.find((x) => x.id === id)?.title);
+      counts.set(title, (counts.get(title) || 0) + 1);
+    }
+    const seen = new Map<string, number>();
+    const labels = new Map<string, string>();
+    for (const id of visibleTabs) {
+      const title = humanizeSessionTitle(sessions.find((x) => x.id === id)?.title);
+      const occ = (seen.get(title) || 0) + 1;
+      seen.set(title, occ);
+      labels.set(id, (counts.get(title) || 0) > 1 ? `${title} ·${occ}` : title);
+    }
+    return labels;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleTabs.join('|'), sessions]);
+  const activeTabRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [currentSessionId, visibleTabs.length]);
 
   // 圆点导航：一问一圆点。状态取该问之后的 assistant 轮次（失败/工具待审批/生成中）；
   // 审批/计划/提问/反问卡片是全局单例、渲染在对话流尾，归到最后一问标琥珀待处理。
@@ -605,24 +627,26 @@ export function ChatPane() {
   return (
     <div className="relative flex flex-1 flex-col overflow-hidden bg-[var(--bg-base)]">
       {/* Desktop Session Tabs */}
-      {caps.appExtra && visibleTabs.length > 0 && (
-        <div className="flex h-8 shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2">
+      {caps.appExtra && visibleTabs.length > 1 && (
+        <div className="no-scrollbar flex h-8 shrink-0 flex-nowrap items-center gap-1 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2">
           {visibleTabs.map((id) => {
             const s = sessions.find((x) => x.id === id);
             const active = id === currentSessionId;
             return (
               <button
                 key={id}
+                ref={active ? activeTabRef : undefined}
                 type="button"
+                title={humanizeSessionTitle(s?.title)}
                 onClick={() => void switchSession(id)}
                 className={cn(
-                  'max-w-[160px] truncate rounded-md px-2.5 py-1 text-[11px] transition-colors cursor-pointer',
+                  'max-w-[180px] shrink-0 truncate whitespace-nowrap rounded-md px-2.5 py-1 text-[11px] transition-colors cursor-pointer',
                   active
                     ? 'bg-[var(--bg-elevated)] font-medium text-[var(--text-primary)] border border-[var(--border-subtle)]'
                     : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
                 )}
               >
-                {s?.title || id}
+                {tabLabels.get(id) || s?.title || id}
               </button>
             );
           })}

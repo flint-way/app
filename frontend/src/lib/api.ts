@@ -32,6 +32,7 @@ import type {
   FSNode,
   InterviewResponse,
   MCPHealthResponse,
+  MCPSelfCheck,
   MCPMarketResponse,
   MCPPresetSpec,
   MCPServerStatus,
@@ -101,7 +102,20 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+/** 能力清单条目：单一事实源在后端 internal/capability（系统提示里的
+ * 清单同源生成）。设置页/高级功能「这是什么」等说明请用 getCapabilities
+ * 渲染，不要在前端再抄一份功能列表，避免与实现脱节。 */
+export interface CapabilityItem {
+  id: string;
+  name: string;
+  category: string;
+  entry: string;
+  usage: string;
+}
+
 export const api = {
+  getCapabilities: () =>
+    apiJSON<{ capabilities: CapabilityItem[]; state_note: string }>('/api/capabilities'),
   getMeta: () => apiJSON<MetaResponse>('/api/meta'),
   getAppState: () => apiJSON<AppStateResponse>('/api/app/state'),
   patchAppState: (patch: Partial<AppStateResponse>) =>
@@ -138,7 +152,7 @@ export const api = {
   // Standard MCP Manager
   getMCPServers: () => apiJSON<MCPServersResponse>('/api/mcp/servers'),
   installMCPPreset: (id: string, env?: Record<string, string>) =>
-    apiJSON<{ ok: boolean; installed: boolean; error?: string; server: MCPServerStatus }>(
+    apiJSON<{ ok: boolean; installed: boolean; error?: string; error_code?: string; error_hint?: string; self_check?: MCPSelfCheck; server: MCPServerStatus }>(
       `/api/mcp/presets/${encodeURIComponent(id)}/install`,
       {
         method: 'POST',
@@ -186,7 +200,7 @@ export const api = {
       body: JSON.stringify({ url }),
     }),
   installMCPMarketEntry: (id: string, env?: Record<string, string>) =>
-    apiJSON<{ ok: boolean; installed: boolean; already?: boolean; error?: string; hint?: string; server?: MCPServerStatus }>(
+    apiJSON<{ ok: boolean; installed: boolean; already?: boolean; error?: string; hint?: string; error_code?: string; self_check?: MCPSelfCheck; server?: MCPServerStatus }>(
       `/api/mcp/market/${encodeURIComponent(id)}/install`,
       {
         method: 'POST',
@@ -660,13 +674,13 @@ export const api = {
   listProjects: () =>
     apiJSON<{ projects: ProjectItem[]; active_project_id: string; workdir: string }>('/api/projects'),
   importProject: (payload: { path?: string; name?: string; icon?: string; instructions?: string }) =>
-    apiJSON<{ ok: boolean; project: ProjectItem }>('/api/projects', {
+    apiJSON<{ ok: boolean; project: ProjectItem; error?: string }>('/api/projects', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
   updateProject: (payload: { id: string; name?: string; icon?: string; instructions?: string; path?: string }) =>
-    apiJSON<{ ok: boolean; project: ProjectItem }>('/api/projects', {
+    apiJSON<{ ok: boolean; project: ProjectItem; error?: string }>('/api/projects', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -723,11 +737,11 @@ export const api = {
     apiJSON<{ ok: boolean }>(`/api/bell/tasks/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
     }),
-  markBellNoticesRead: () =>
+  markBellNoticesRead: (ids?: string[]) =>
     apiJSON<{ ok: boolean; unread?: number }>('/api/bell/notices/read', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ all: true }),
+      body: JSON.stringify(ids && ids.length ? { ids } : { all: true }),
     }),
 
   // Native Bridge

@@ -1,8 +1,9 @@
 package server
 
 import (
-	agent2 "github.com/flint-way/core/agent"
 	"context"
+	"github.com/flint-way/app/internal/tools"
+	agent2 "github.com/flint-way/core/agent"
 	"net/http"
 	"os"
 	"sort"
@@ -11,11 +12,26 @@ import (
 )
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
+	wd := s.currentWorkDir()
+	// 授权范围明示：default=Flintway 自己的默认工作区（没授权任何用户文件夹），
+	// folder=用户显式绑定的文件夹，home=整个用户主目录（仅显式授权后才会出现）。
+	scope := "folder"
+	switch {
+	case wd == "":
+		scope = ""
+	case tools.IsDefaultWorkspaceDir(wd):
+		scope = "default"
+	case tools.IsHomeDir(wd):
+		scope = "home"
+	}
+	defaultWS, _ := tools.DefaultWorkspaceDir()
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"mode":               s.mode,
 		"model":              s.agent.Model,
 		"models":             s.agent.GetModels(),
-		"workdir":            s.currentWorkDir(),
+		"workdir":            wd,
+		"workspace_scope":    scope,
+		"default_workspace":  defaultWS,
 		"rag":                s.agent.RAGStatus(),
 		"metrics":            s.agent.GetMetrics(),
 		"permission_mode":    s.agent.GetPermissionMode(),

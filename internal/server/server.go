@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/flint-way/app/internal/capability"
 	"github.com/flint-way/app/internal/store"
 	"github.com/flint-way/app/internal/tools"
 	"github.com/flint-way/app/internal/ui"
@@ -277,7 +278,13 @@ func New(ag *agent2.Agent, mode string) *Server {
 	s.initScheduler()
 	s.initAssistantStore()
 	if ag != nil {
-		s.baseSystemPrompt = ag.SystemPrompt
+		// 能力清单兜底注入：无论 agent 从哪条路径构造（env 覆盖/测试/
+		// 其它宿主），系统提示稳定前缀里都必须有清单，agent 才不会
+		// 对自家功能说「不知道/没有」。已注入时 Ensure 幂等无操作。
+		s.baseSystemPrompt = capability.Ensure(ag.SystemPrompt)
+		if s.baseSystemPrompt != ag.SystemPrompt {
+			_ = ag.SetSystemPrompt(s.baseSystemPrompt)
+		}
 		_ = ag.Register(&personalMemoryTool{srv: s})
 		_ = ag.Register(&personalTodoTool{srv: s})
 	}
@@ -573,6 +580,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/confirm", s.handleConfirm)
 	mux.HandleFunc("POST /api/upload", s.handleUpload)
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
+	mux.HandleFunc("GET /api/capabilities", s.handleCapabilities)
 	mux.HandleFunc("GET /api/app/state", s.handleAppStateGet)
 	mux.HandleFunc("PATCH /api/app/state", s.handleAppStatePatch)
 	mux.HandleFunc("POST /api/app/state", s.handleAppStatePatch)

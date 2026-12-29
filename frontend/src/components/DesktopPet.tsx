@@ -6,15 +6,15 @@ import { EmberOrb } from './EmberOrb';
 import './pet.css';
 
 /**
- * 桌面宠物「极简余烬球」：无脸无肢，一颗悬浮的琥珀余烬——内芯发光、表面
- * 火纹缓慢流动、呼吸明暗、柔和光晕（Canvas 2D 绘制，见 EmberOrb.tsx）。
- * 10 个状态全靠火焰物理与光表达；状态名与后端 pet:state 事件保持一致。
+ * 桌面宠物「火焰精灵」：水滴形半透明火焰身体——轮廓噪声摇曳、内芯发光、
+ * 上升火花、两个圆点眼睛（Canvas 2D 程序化绘制，见 EmberOrb.tsx）。
+ * 10 个状态靠火焰形态 + 表情表达；状态名与后端 pet:state 事件保持一致。
  *
- * 皮肤取舍：旧火花团子（flint-spark）与更早的 chibi（flint-chibi）退役；
- * 余烬球是唯一/默认形象（flint-ember）。skin_id 仍原样透传、不做校验——
- * 旧配置里存的任何 skin_id 都照常渲染余烬球，不破坏类型与配置兼容。
+ * 皮肤取舍：火焰精灵（flint-flame）为默认形象；上一代余烬球（flint-ember）
+ * 保留为可选皮肤，显式选它才渲染球体。旧火花团子（flint-spark）/ chibi
+ * （flint-chibi）及未知 skin_id 一律回落火焰精灵，不破坏类型与配置兼容。
  *
- * 联动：点气泡/球调 POST /api/pet/open {session_id, kind} 唤起主窗口并跳对应
+ * 联动：点气泡/精灵调 POST /api/pet/open {session_id, kind} 唤起主窗口并跳对应
  * 对话/审批；pet:state 的 bubble 可带 action {session_id, kind}（兼容多种载荷形态，
  * 见 normalizePetPayload），无 action 时 session_id 传空、kind 传 "chat"。
  */
@@ -35,6 +35,7 @@ const STATE_LABEL: Record<PetActionState, string> = {
 interface PetBubbleAction {
   session_id: string;
   kind: string;
+  notice_id?: string;
 }
 
 const DEFAULT_ACTION: PetBubbleAction = { session_id: '', kind: 'chat' };
@@ -48,8 +49,9 @@ function parseAction(v: unknown): PetBubbleAction | null {
   if (!r) return null;
   const sessionId = typeof r.session_id === 'string' ? r.session_id : '';
   const kind = typeof r.kind === 'string' && r.kind ? r.kind : 'chat';
-  if (!sessionId && kind === 'chat') return null;
-  return { session_id: sessionId, kind };
+  const noticeId = typeof r.notice_id === 'string' ? r.notice_id : '';
+  if (!sessionId && !noticeId && kind === 'chat') return null;
+  return { session_id: sessionId, kind, notice_id: noticeId || undefined };
 }
 
 /**
@@ -79,7 +81,7 @@ function normalizePetPayload(raw: unknown): { pet: PetState; action: PetBubbleAc
     bubble,
     tool_name: typeof r.tool_name === 'string' ? r.tool_name : undefined,
     detail: typeof r.detail === 'string' ? r.detail : undefined,
-    skin_id: typeof r.skin_id === 'string' ? r.skin_id : 'flint-ember',
+    skin_id: typeof r.skin_id === 'string' && r.skin_id ? r.skin_id : 'flint-flame',
     bubble_enabled: r.bubble_enabled !== false,
     visible: r.visible !== false,
     x: typeof r.x === 'number' ? r.x : undefined,
@@ -107,7 +109,7 @@ type TransientAnim = '' | 'celebrate' | 'confused' | 'pop' | 'landed';
 export function DesktopPet() {
   const [pet, setPet] = useState<PetState>({
     state: 'idle',
-    skin_id: 'flint-ember',
+    skin_id: 'flint-flame',
     bubble_enabled: true,
     visible: true,
     updated_at: Date.now(),
@@ -174,7 +176,7 @@ export function DesktopPet() {
     void apiJSON<{ ok?: boolean }>('/api/pet/open', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: payload.session_id, kind: payload.kind }),
+      body: JSON.stringify({ session_id: payload.session_id, kind: payload.kind, notice_id: payload.notice_id || '' }),
     })
       .then((res) => {
         if (res && res.ok === false) void api.nativeCall('window.showMain');
@@ -448,7 +450,7 @@ export function DesktopPet() {
                 if (e.animationName.startsWith('ember-transient')) setTransient('');
               }}
             >
-              <EmberOrb state={pet.state} burstKey={burstKey} ariaLabel={`Flint 余烬球（${STATE_LABEL[pet.state] || pet.state}）`} />
+              <EmberOrb state={pet.state} skinId={pet.skin_id} burstKey={burstKey} ariaLabel={`Flint ${pet.skin_id === 'flint-ember' ? '余烬球' : '火焰精灵'}（${STATE_LABEL[pet.state] || pet.state}）`} />
             </div>
           </div>
         </div>

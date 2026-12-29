@@ -528,6 +528,14 @@ html[data-reduce-motion="1"] *::after {
   animation: fw-caret-blink 950ms ease-in-out infinite;
 }
 
+/* 横向标签栏：可滚动但不显示滚动条 */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* Custom thin scrollbars */
 * {
   scrollbar-width: thin;
@@ -963,6 +971,44 @@ button:not(:disabled):active {
   animation: fw-view-in 210ms var(--fw-ease) both;
 }
 
+/* 设置大弹框入场：淡入 + 轻微上浮缩放（reduced-motion 全局规则降级） */
+@keyframes fw-settings-in {
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.985); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+.fw-settings-in {
+  animation: fw-settings-in 240ms var(--fw-ease) both;
+}
+
+/* 主题切换圆形扩散（View Transitions）：新主题从点击点扩散覆盖 */
+html.fw-theme-vt::view-transition-old(root) {
+  animation: none;
+  z-index: 1;
+}
+html.fw-theme-vt::view-transition-new(root) {
+  animation: fw-theme-reveal 460ms var(--fw-ease) both;
+  z-index: 2;
+}
+@keyframes fw-theme-reveal {
+  from { clip-path: circle(0px at var(--theme-x, 50%) var(--theme-y, 50%)); }
+  to { clip-path: circle(var(--theme-r, 150vmax) at var(--theme-x, 50%) var(--theme-y, 50%)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.fw-theme-vt::view-transition-old(root),
+  html.fw-theme-vt::view-transition-new(root) {
+    animation: none;
+  }
+}
+
+/* 主题按钮太阳/月亮图标过渡 */
+@keyframes fw-theme-icon-in {
+  from { opacity: 0; transform: rotate(-40deg) scale(0.7); }
+  to { opacity: 1; transform: rotate(0deg) scale(1); }
+}
+.fw-theme-icon {
+  animation: fw-theme-icon-in 300ms var(--fw-ease) both;
+}
+
 /* 右栏标签内容切换：淡入 + 右侧轻滑 */
 @keyframes fw-tab-in {
   from { opacity: 0; transform: translate3d(7px, 0, 0); }
@@ -1030,6 +1076,46 @@ button:not(:disabled):active {
 /* 列表容器入场（整表一次，不逐项） */
 .fw-list-in {
   animation: fw-view-in 200ms var(--fw-ease) both;
+}
+
+/* 左侧菜单 hover 语言：背景柔和淡入 + 轻微横移 + 图标微放大，
+   只动 transform/opacity/background，150-250ms expo；减少动效全局降级 */
+.fw-menu-item {
+  transition:
+    background-color 180ms var(--fw-ease),
+    color 180ms var(--fw-ease),
+    transform 180ms var(--fw-ease);
+}
+.fw-menu-item:hover {
+  transform: translateX(2px);
+}
+.fw-menu-item .fw-menu-icon {
+  transition: transform 180ms var(--fw-ease);
+}
+.fw-menu-item:hover .fw-menu-icon {
+  transform: scale(1.1);
+}
+.fw-menu-iconbtn {
+  transition:
+    background-color 180ms var(--fw-ease),
+    color 180ms var(--fw-ease),
+    transform 180ms var(--fw-ease);
+}
+.fw-menu-iconbtn:hover {
+  transform: scale(1.06);
+}
+/* hover 操作按钮（新建/更多）：淡入 + 从右侧轻滑入 */
+.fw-menu-actions {
+  opacity: 0;
+  transform: translateX(3px);
+  transition:
+    opacity 160ms var(--fw-ease),
+    transform 180ms var(--fw-ease);
+}
+.group:hover .fw-menu-actions,
+.group:focus-within .fw-menu-actions {
+  opacity: 1;
+  transform: translateX(0);
 }
 
 /* 折叠箭头旋转 */

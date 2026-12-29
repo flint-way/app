@@ -359,14 +359,16 @@ func proactiveGateDecision(c proactive.Candidate) proactive.Decision {
 	return gate.Judge(context.Background(), c)
 }
 
-// proactiveDeliver 投递：toast + 托盘 + Wails 事件 + 桌宠气泡 + 铃铛。
+// proactiveDeliver 统一路由投递：
+//   - 有源（metadata session_id 非空）：铃铛 + 对应对话双投（proactive:message
+//     带 source_conversation_id，前端只插进该对话）；
+//   - 无源全局（晨报/系统健康/感知等）：只进铃铛，不进任何现有对话，
+//     点击铃铛/桌宠气泡新建对话自动发送 prompt 分析。
+// toast/托盘保留作提醒层，点击行为以铃铛/桌宠为准。
 func (s *Server) proactiveDeliver(_ context.Context, d proactive.Delivery) error {
-	sessionID := ""
+	sourceID := ""
 	if d.Metadata != nil {
-		sessionID = d.Metadata["session_id"]
-	}
-	if sessionID == "" && s.agent != nil {
-		sessionID = s.agent.CurrentSessionID()
+		sourceID = strings.TrimSpace(d.Metadata["session_id"])
 	}
 	s.callHost("notify.send", map[string]any{
 		"title": d.Title,
@@ -375,21 +377,30 @@ func (s *Server) proactiveDeliver(_ context.Context, d proactive.Delivery) error
 	s.callHost("tray.status", map[string]any{
 		"tooltip": "Flintway · " + truncateRunes(d.Title, 40),
 	})
-	s.emitWailsEvent("proactive:message", map[string]any{
-		"id":         d.ID,
-		"title":      d.Title,
-		"body":       d.Body,
-		"session_id": sessionID,
-		"created_at": d.CreatedAt.UnixMilli(),
-	})
-	s.SetPetStateActionIfIdle("talking", truncateRunes(d.Body, 60), sessionID, "proactive")
-	s.SchedulePetIdleReset(6 * time.Second)
-	// task_done 的铃铛 notice 已由 watcher/schedules 生成，避免重复。
+	// task_done 的铃铛 notice 已由 watcher/schedules/automation 生成，避免重复。
+	var notice BellNotice
 	if d.Kind != "task_done" {
-		s.addNotice("proactive", d.Title, d.Body, sessionID)
+		notice = s.addNoticeOpts(noticeOptions{
+			Kind: "proactive", Title: d.Title, Body: d.Body,
+			SourceConversationID: sourceID,
+			DedupKey:             "proactive:" + d.ID,
+		})
 	} else {
 		s.emitBellUpdate()
 	}
+	if sourceID != "" {
+		s.emitWailsEvent("proactive:message", map[string]any{
+			"id":                     notice.ID,
+			"title":                  d.Title,
+			"body":                   d.Body,
+			"session_id":             sourceID,
+			"source_conversation_id": sourceID,
+			"notice_id":              notice.ID,
+			"created_at":             d.CreatedAt.UnixMilli(),
+		})
+	}
+	s.SetPetStateActionNoticeIfIdle("talking", truncateRunes(d.Body, 60), sourceID, "proactive", notice.ID)
+	s.SchedulePetIdleReset(6 * time.Second)
 	return nil
 }
 

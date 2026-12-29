@@ -51,16 +51,19 @@ const (
 
 // mcpHealth 单个 server 的连接健康记录（内存态，不持久化）。
 type mcpHealth struct {
-	Desired       bool      `json:"desired"`        // 用户希望它运行（手动停止后为 false）
-	EverConnected bool      `json:"ever_connected"` // 本会话成功连接过（自动重连前提）
-	Attempts      int       `json:"reconnect_attempts"`
-	NextRetryAt   time.Time `json:"next_retry_at,omitempty"`
-	ConnectedAt   time.Time `json:"connected_at,omitempty"`
-	LastError     string    `json:"last_error,omitempty"`
-	LastChangeAt  time.Time `json:"last_change_at,omitempty"`
-	Note          string    `json:"note,omitempty"` // 如工具名冲突未注册
-	lastProbeAt   time.Time
-	probing       bool
+	Desired         bool      `json:"desired"`        // 用户希望它运行（手动停止后为 false）
+	EverConnected   bool      `json:"ever_connected"` // 本会话成功连接过（自动重连前提）
+	Attempts        int       `json:"reconnect_attempts"`
+	NextRetryAt     time.Time `json:"next_retry_at,omitempty"`
+	ConnectedAt     time.Time `json:"connected_at,omitempty"`
+	LastError       string    `json:"last_error,omitempty"`
+	LastErrorCode   string    `json:"last_error_code,omitempty"`
+	LastErrorHint   string    `json:"last_error_hint,omitempty"`
+	LastErrorDetail string    `json:"last_error_detail,omitempty"` // 子进程 stderr 摘要
+	LastChangeAt    time.Time `json:"last_change_at,omitempty"`
+	Note            string    `json:"note,omitempty"` // 如工具名冲突未注册
+	lastProbeAt     time.Time
+	probing         bool
 }
 
 // mcpEcoState 生态层全部状态，自带锁；与 mcpMu 的锁序约定：
@@ -355,6 +358,9 @@ func (e *mcpEcoState) onStartSuccess(serverID string) {
 	h.NextRetryAt = time.Time{}
 	h.ConnectedAt = e.now()
 	h.LastError = ""
+	h.LastErrorCode = ""
+	h.LastErrorHint = ""
+	h.LastErrorDetail = ""
 	h.LastChangeAt = e.now()
 	h.lastProbeAt = e.now()
 	e.mu.Unlock()
@@ -362,10 +368,14 @@ func (e *mcpEcoState) onStartSuccess(serverID string) {
 }
 
 func (e *mcpEcoState) onStartFailure(serverID string, err error) {
+	se := asMCPStartError(err)
 	e.mu.Lock()
 	h := e.healthLocked(serverID)
 	h.Desired = true
-	h.LastError = err.Error()
+	h.LastError = se.Error()
+	h.LastErrorCode = se.Code
+	h.LastErrorHint = se.Hint
+	h.LastErrorDetail = se.Detail
 	h.LastChangeAt = e.now()
 	e.scheduleRetryLocked(h)
 	e.mu.Unlock()
@@ -570,6 +580,9 @@ type mcpHealthView struct {
 	Status       string            `json:"status"` // connected | connecting | disconnected | error
 	RawStatus    string            `json:"raw_status"`
 	Error        string            `json:"error,omitempty"`
+	ErrorCode    string            `json:"error_code,omitempty"`
+	ErrorHint    string            `json:"error_hint,omitempty"`
+	ErrorDetail  string            `json:"error_detail,omitempty"`
 	Health       *mcpHealth        `json:"health"`
 	OAuth        mcpOAuthStatus    `json:"oauth"`
 	Tools        []mcpToolPermView `json:"tools"`
@@ -630,12 +643,23 @@ func (s *Server) mcpHealthViews() []mcpHealthView {
 		if errMsg == "" {
 			errMsg = hCopy.LastError
 		}
+		errCode, errHint, errDetail := sv.ErrorCode, sv.ErrorHint, sv.ErrorDetail
+		if errCode == "" {
+			errCode = hCopy.LastErrorCode
+		}
+		if errHint == "" {
+			errHint = hCopy.LastErrorHint
+		}
+		if errDetail == "" {
+			errDetail = hCopy.LastErrorDetail
+		}
 		views = append(views, mcpHealthView{
 			ID: sv.ID, Name: sv.Name, Transport: sv.Transport, URL: sv.URL,
 			Status: mcpHealthStatusLabel(sv.Status), RawStatus: sv.Status,
-			Error: errMsg, Health: &hCopy,
-			OAuth: e.oauthStatus(sv.MCPServerSpec),
-			Tools: tools, ToolsCount: len(tools), ExposedCount: exposed,
+			Error: errMsg, ErrorCode: errCode, ErrorHint: errHint, ErrorDetail: errDetail,
+			Health: &hCopy,
+			OAuth:  e.oauthStatus(sv.MCPServerSpec),
+			Tools:  tools, ToolsCount: len(tools), ExposedCount: exposed,
 		})
 	}
 	return views

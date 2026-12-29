@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { api } from '@/lib/api';
 import type {
   ActiveView,
@@ -15,7 +16,7 @@ import type {
 export interface UIContextValue {
   theme: ThemeMode;
   setTheme: (t: ThemeMode) => void;
-  toggleTheme: () => void;
+  toggleTheme: (origin?: { x: number; y: number }) => void;
   leftCollapsed: boolean;
   setLeftCollapsed: React.Dispatch<React.SetStateAction<boolean>>;
   leftView: LeftView;
@@ -37,7 +38,10 @@ export interface UIContextValue {
   setChatsSectionOpen: (v: boolean) => void;
   /** 设置页当前分类；不常用功能入口都在设置内 */
   settingsSection: SettingsSection;
+  /** 设置大弹框开关：打开不切走当前视图，关后回到原对话不丢状态 */
+  settingsOpen: boolean;
   openSettings: (section?: SettingsSection) => void;
+  closeSettings: () => void;
 
   settings: UserSettings;
   updateSettings: (patch: Partial<UserSettings>) => void;
@@ -126,10 +130,17 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const [activeView, setActiveView] = useState<ActiveView>('chat');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
-  const openSettings = useCallback((section: SettingsSection = 'general') => {
-    setSettingsSection(section);
-    setActiveView('settings');
-  }, []);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const openSettings = useCallback(
+    (section: SettingsSection = 'general') => {
+      setSettingsSection(section);
+      setSettingsOpen(true);
+      // 旧一级视图（指标/剪贴板等）重定向进来时，背景落回对话，不留空白页
+      setActiveView((v) => (v === 'chat' || v === 'today' ? v : 'chat'));
+    },
+    []
+  );
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
   const [workbenchTab, setWorkbenchTabState] = useState<WorkbenchTab>(() => {
     const v = lsGet('flintway.rightTab') as WorkbenchTab | null;
     return v && ['preview', 'tasks', 'files', 'artifact'].includes(v) ? v : 'tasks';
@@ -215,9 +226,47 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
     void api.patchAppState({ theme: t }).catch(() => {});
   }, []);
 
-  const toggleTheme = useCallback(() => {
-    setTheme(theme === 'dark' ? 'light' : 'dark');
-  }, [theme, setTheme]);
+  // 主题切换圆形扩散：以点击点为圆心，新主题 clip-path circle 扩散覆盖。
+  // 兼容检测 document.startViewTransition（WebView2 支持、旧 WKWebView 可能没有）；
+  // 不支持 / 减少动效 / 无点击点（命令面板）时直接切换，持久化路径不变。
+  const toggleTheme = useCallback(
+    (origin?: { x: number; y: number }) => {
+      const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+      const reduceMotion =
+        document.documentElement.dataset.reduceMotion === '1' ||
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const startViewTransition = (
+        document as Document & {
+          startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+        }
+      ).startViewTransition?.bind(document);
+      if (!origin || reduceMotion || !startViewTransition) {
+        setTheme(next);
+        return;
+      }
+      const { x, y } = origin;
+      const radius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y)
+      );
+      const root = document.documentElement;
+      root.style.setProperty('--theme-x', `${x}px`);
+      root.style.setProperty('--theme-y', `${y}px`);
+      root.style.setProperty('--theme-r', `${radius}px`);
+      root.classList.add('fw-theme-vt');
+      try {
+        const vt = startViewTransition(() => {
+          // flushSync 让新主题在快照前完成渲染
+          flushSync(() => setTheme(next));
+        });
+        void vt.finished.finally(() => root.classList.remove('fw-theme-vt'));
+      } catch {
+        root.classList.remove('fw-theme-vt');
+        setTheme(next);
+      }
+    },
+    [theme, setTheme]
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -393,7 +442,9 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
       chatsSectionOpen,
       setChatsSectionOpen,
       settingsSection,
+      settingsOpen,
       openSettings,
+      closeSettings,
       settings,
       updateSettings,
       appSettings,
@@ -437,7 +488,9 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
       chatsSectionOpen,
       setChatsSectionOpen,
       settingsSection,
+      settingsOpen,
       openSettings,
+      closeSettings,
       settings,
       updateSettings,
       appSettings,

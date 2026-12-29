@@ -370,6 +370,7 @@ func (s *Server) handleMCPMarketInstall(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		Env       map[string]string `json:"env,omitempty"`
 		AutoStart *bool             `json:"auto_start,omitempty"`
+		Dir       string            `json:"dir,omitempty"` // Filesystem 类授权目录（可选）
 	}
 	_ = readJSONBody(r, &req)
 
@@ -416,12 +417,16 @@ func (s *Server) handleMCPMarketInstall(w http.ResponseWriter, r *http.Request) 
 		URL:       entry.URL,
 		AutoStart: true,
 	}
-	// filesystem/git 等以 "." 占位授权目录，安装时替换为当前工作区（与预设一致）。
+	// filesystem/git 等以 "." 占位授权目录：显式选择 > 当前工作区 >
+	// ~/Documents > 家目录（与预设一致）；都不可用时保留 "."，
+	// 启动自检报「请先选择目录」而非 transport closed。
+	dir := strings.TrimSpace(req.Dir)
+	if dir == "" {
+		dir = defaultAuthorizedDir(s.currentWorkDir())
+	}
 	for i, a := range sp.Args {
-		if a == "." {
-			if wd := s.currentWorkDir(); wd != "" {
-				sp.Args[i] = wd
-			}
+		if a == "." && dir != "" {
+			sp.Args[i] = dir
 		}
 	}
 	if entry.OAuth != nil {
@@ -439,20 +444,31 @@ func (s *Server) handleMCPMarketInstall(w http.ResponseWriter, r *http.Request) 
 
 	startNow := req.AutoStart == nil || *req.AutoStart
 	if !startNow {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "installed": true, "server": MCPServerStatus{MCPServerSpec: sp, Status: "stopped"}})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "installed": true, "self_check": mcpSelfCheck{Checked: false},
+			"server": MCPServerStatus{MCPServerSpec: sp, Status: "stopped"},
+		})
 		return
 	}
+	// 安装后立即试启动自检，结果随响应返回（self_check）。
 	st, err := s.startMCPServer(r.Context(), sp.ID)
+	check := selfCheckFromStart(st, err)
 	if err != nil {
 		// 远程 OAuth 服务首次启动大概率因未授权失败：安装仍成功，引导去授权。
 		hint := ""
 		if entry.Transport == "http" {
 			hint = "若该服务需要 OAuth 授权，请在下方健康面板点「连接授权」后再启动"
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "installed": true, "error": err.Error(), "hint": hint, "server": st})
+		if hint == "" {
+			hint = check.ErrorHint
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": false, "installed": true, "error": err.Error(), "hint": hint,
+			"error_code": check.ErrorCode, "self_check": check, "server": st,
+		})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "installed": true, "server": st})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "installed": true, "self_check": check, "server": st})
 }
 
 func errString(err error) string {

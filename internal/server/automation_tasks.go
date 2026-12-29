@@ -671,14 +671,14 @@ func (s *Server) runAutomationTask(ctx context.Context, t AutomationTask, trigge
 	}
 	// 投递：与定时 runner 同款（铃铛 + 桌宠 + 门控 toast/对话流）。
 	if runErr == nil {
-		s.addNotice("schedule_done", "自动化完成："+t.Name, summary, sessionID)
-		s.SetPetStateActionIfIdle("celebrating", "自动化完成："+truncateRunes(t.Name, 30), sessionID, "schedule")
+		n := s.addNoticeOpts(noticeOptions{Kind: "schedule_done", Title: "自动化完成："+t.Name, Body: summary})
+		s.SetPetStateActionNoticeIfIdle("celebrating", "自动化完成："+truncateRunes(t.Name, 30), "", "schedule", n.ID)
 		s.SchedulePetIdleReset(4 * time.Second)
 		s.triggerProactiveTaskDone("automation:"+t.ID+":"+fmt.Sprint(started.Unix()),
 			"自动化完成："+t.Name+"。"+summary, nil)
 	} else {
-		s.addNotice("schedule_failed", "自动化失败："+t.Name, summary, sessionID)
-		s.SetPetStateActionIfIdle("confused", "自动化失败："+truncateRunes(t.Name, 30), sessionID, "schedule")
+		n := s.addNoticeOpts(noticeOptions{Kind: "schedule_failed", Title: "自动化失败："+t.Name, Body: summary})
+		s.SetPetStateActionNoticeIfIdle("confused", "自动化失败："+truncateRunes(t.Name, 30), "", "schedule", n.ID)
 		s.SchedulePetIdleReset(4 * time.Second)
 		s.triggerProactiveTaskDone("automation:"+t.ID+":"+fmt.Sprint(started.Unix()),
 			"自动化失败："+t.Name, runErr)

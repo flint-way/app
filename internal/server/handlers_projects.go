@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"github.com/flint-way/app/internal/tools"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,11 @@ type ProjectSpec struct {
 	Instructions string `json:"instructions,omitempty"`
 	CreatedAt    int64  `json:"created_at"`
 	UpdatedAt    int64  `json:"updated_at"`
+	// PathAuthorized 表示绑定路径是用户显式选文件夹授权的。
+	// 旧版本曾把整个用户主目录当默认工作区存下来：这类记录没有显式授权，
+	// 加载时标 NeedsReauth 并收回访问（工作区回落默认目录），等用户重新选。
+	PathAuthorized bool `json:"path_authorized,omitempty"`
+	NeedsReauth    bool `json:"needs_reauth,omitempty"`
 }
 
 func (s *Server) resolveProjectsFile() string {
@@ -26,6 +32,40 @@ func (s *Server) resolveProjectsFile() string {
 		return s.projectsFile
 	}
 	return workspaceProjectsFile()
+}
+
+// projectPathKey 是「同一文件夹」的判定键：绝对路径 + 清理 + 解析符号链接
+// （存在时）+ 统一斜杠 + 大小写不敏感。Windows 上 C:\\Foo\\server、
+// c:/foo/server/、经 junction 指过去的路径都算同一个文件夹。
+func projectPathKey(path string) string {
+	p := filepath.Clean(strings.TrimSpace(path))
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		p = resolved
+	}
+	return "path:" + strings.ToLower(strings.ReplaceAll(p, "\\", "/"))
+}
+
+// mergeProjectInto 把重复项目 src 的信息并进保留项目 dst（同路径合并策略）：
+// 说明/图标取非空者，授权取并集，创建时间取最早、更新时间取最晚。
+// 对话归属的迁移在 loadProjectsLocked 里按 id 重映射完成，对话不丢。
+func mergeProjectInto(dst *ProjectSpec, src ProjectSpec) {
+	if strings.TrimSpace(dst.Instructions) == "" {
+		dst.Instructions = src.Instructions
+	}
+	if strings.TrimSpace(dst.Icon) == "" {
+		dst.Icon = src.Icon
+	}
+	dst.PathAuthorized = dst.PathAuthorized || src.PathAuthorized
+	dst.NeedsReauth = dst.NeedsReauth && src.NeedsReauth && !dst.PathAuthorized
+	if src.CreatedAt != 0 && (dst.CreatedAt == 0 || src.CreatedAt < dst.CreatedAt) {
+		dst.CreatedAt = src.CreatedAt
+	}
+	if src.UpdatedAt > dst.UpdatedAt {
+		dst.UpdatedAt = src.UpdatedAt
+	}
 }
 
 func (s *Server) loadProjectsLocked() {
@@ -51,6 +91,12 @@ func (s *Server) loadProjectsLocked() {
 
 	now := time.Now().Unix()
 	seen := make(map[string]bool)
+	// 同路径重复项目合并策略（旧版本切换工作区会自动建项目，同一文件夹
+	// 可能被建成多个项目）：保留第一条，其余并入它（mergeProjectInto），
+	// 被并掉项目下的对话按 remap 迁到保留项目，不丢对话、不自动删
+	// 不同路径的同名项目（那可能是两个真不同的文件夹，界面显示路径消歧）。
+	keptByPathKey := make(map[string]int)
+	remap := make(map[string]string)
 	var list []ProjectSpec
 	migrated := false
 
@@ -63,24 +109,27 @@ func (s *Server) loadProjectsLocked() {
 			if abs, err := filepath.Abs(p); err == nil {
 				p = abs
 			}
-			key := strings.ToLower(p)
+			key := projectPathKey(p)
 			if seen[key] {
+				migrated = true
 				continue
 			}
 			if info, err := os.Stat(p); err != nil || !info.IsDir() {
 				continue
 			}
 			seen[key] = true
+			keptByPathKey[key] = len(list)
 			name := filepath.Base(p)
 			if name == "." || name == string(filepath.Separator) || name == "" {
 				name = p
 			}
 			list = append(list, ProjectSpec{
-				ID:        newPersonalID("proj"),
-				Name:      name,
-				Path:      p,
-				CreatedAt: now,
-				UpdatedAt: now,
+				ID:          newPersonalID("proj"),
+				Name:        name,
+				Path:        p,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+				NeedsReauth: tools.IsHomeDir(p),
 			})
 			continue
 		}
@@ -95,14 +144,26 @@ func (s *Server) loadProjectsLocked() {
 				if abs, err := filepath.Abs(p); err == nil {
 					p = abs
 				}
-				key := "path:" + strings.ToLower(p)
-				if seen[key] {
+				key := projectPathKey(p)
+				if keptIdx, dup := keptByPathKey[key]; dup {
+					mergeProjectInto(&list[keptIdx], spec)
+					if strings.TrimSpace(spec.ID) != "" && spec.ID != list[keptIdx].ID {
+						remap[spec.ID] = list[keptIdx].ID
+					}
+					migrated = true
 					continue
 				}
 				seen[key] = true
+				keptByPathKey[key] = len(list)
 				spec.Path = p
 				if strings.TrimSpace(spec.Name) == "" {
 					spec.Name = filepath.Base(p)
+				}
+				// 迁移旧默认：绑的是整个主目录又没有显式授权记录 →
+				// 不静默保留大权限，标记需重新授权（applyProjectContext 不会再进 home）。
+				if tools.IsHomeDir(p) && !spec.PathAuthorized && !spec.NeedsReauth {
+					spec.NeedsReauth = true
+					migrated = true
 				}
 			}
 			if strings.TrimSpace(spec.ID) == "" {
@@ -127,12 +188,29 @@ func (s *Server) loadProjectsLocked() {
 		}
 	}
 	s.projects = list
+	if len(remap) > 0 {
+		// 对话迁移：被合并项目下的对话改归保留项目。锁序 projMu -> sessMu，
+		// 全仓没有反向嵌套（会话 handler 都是先放 projMu 再拿 sessMu）。
+		s.sessMu.Lock()
+		s.ensureSessionMetaLocked()
+		changed := false
+		for sid, pid := range s.sessProjects {
+			if kept, ok := remap[pid]; ok {
+				s.sessProjects[sid] = kept
+				changed = true
+			}
+		}
+		if changed {
+			s.saveSessionMetaLocked()
+		}
+		s.sessMu.Unlock()
+	}
 	// 同步旧的 wsProjects 视图以兼容 /api/workspace/*
 	s.wsMu.Lock()
 	s.wsLoaded = true
 	s.wsProjects = make([]string, 0, len(list))
 	for _, item := range list {
-		if item.Path == "" {
+		if item.Path == "" || item.NeedsReauth {
 			continue
 		}
 		if info, err := os.Stat(item.Path); err == nil && info.IsDir() {
@@ -171,9 +249,12 @@ func (s *Server) findProjectLocked(id string) *ProjectSpec {
 }
 
 func (s *Server) findProjectByPathLocked(path string) *ProjectSpec {
-	clean := filepath.Clean(strings.TrimSpace(path))
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	key := projectPathKey(path)
 	for i := range s.projects {
-		if strings.EqualFold(filepath.Clean(s.projects[i].Path), clean) {
+		if s.projects[i].Path != "" && projectPathKey(s.projects[i].Path) == key {
 			return &s.projects[i]
 		}
 	}
@@ -181,7 +262,8 @@ func (s *Server) findProjectByPathLocked(path string) *ProjectSpec {
 }
 
 // applyProjectContext 根据 projectID 切换工作目录与项目专属 SystemPrompt；
-// 当 projectID 为空时进入无绑定独立对话模式（默认 CWD 回到用户主目录）。
+// 当 projectID 为空（或项目没绑文件夹/待重新授权）时回落到 Flintway 自己的
+// 默认工作区，绝不默认进入整个用户主目录。
 func (s *Server) applyProjectContext(projectID string) {
 	projectID = strings.TrimSpace(projectID)
 
@@ -197,9 +279,11 @@ func (s *Server) applyProjectContext(projectID string) {
 			targetDir = p.Path
 			instructions = p.Instructions
 			s.activeProjectID = p.ID
-			if targetDir == "" {
-				if home, err := os.UserHomeDir(); err == nil {
-					targetDir = home
+			if targetDir == "" || p.NeedsReauth {
+				// 没绑文件夹，或旧默认 home 授权已被收回待重新授权：
+				// 只给默认工作区，不进 home。
+				if dir, err := tools.DefaultWorkspaceDir(); err == nil {
+					targetDir = dir
 				}
 			}
 		} else {
@@ -208,8 +292,8 @@ func (s *Server) applyProjectContext(projectID string) {
 	}
 	if projectID == "" {
 		s.activeProjectID = ""
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			targetDir = home
+		if dir, err := tools.DefaultWorkspaceDir(); err == nil && dir != "" {
+			targetDir = dir
 		}
 	}
 	s.projMu.Unlock()
@@ -284,21 +368,15 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 	s.projMu.Lock()
 	s.loadProjectsLocked()
 	if abs != "" {
+		// 同一文件夹只能绑一个项目：重复建直接冲突报错并指出已有项目，
+		// 不静默改名/覆盖已有项目（前端也会提前提示）。
 		if existing := s.findProjectByPathLocked(abs); existing != nil {
-			if strings.TrimSpace(req.Name) != "" {
-				existing.Name = strings.TrimSpace(req.Name)
-			}
-			if strings.TrimSpace(req.Icon) != "" {
-				existing.Icon = strings.TrimSpace(req.Icon)
-			}
-			if req.Instructions != "" {
-				existing.Instructions = req.Instructions
-			}
-			existing.UpdatedAt = now
 			spec := *existing
-			s.saveProjectsLocked()
 			s.projMu.Unlock()
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": spec})
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":   "这个文件夹已经是项目「" + spec.Name + "」了，不能重复建项目",
+				"project": spec,
+			})
 			return
 		}
 	}
@@ -314,13 +392,14 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		name = "新项目"
 	}
 	spec := ProjectSpec{
-		ID:           newPersonalID("proj"),
-		Name:         name,
-		Path:         abs,
-		Icon:         strings.TrimSpace(req.Icon),
-		Instructions: req.Instructions,
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		ID:             newPersonalID("proj"),
+		Name:           name,
+		Path:           abs,
+		Icon:           strings.TrimSpace(req.Icon),
+		Instructions:   req.Instructions,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		PathAuthorized: abs != "",
 	}
 	s.projects = append([]ProjectSpec{spec}, s.projects...)
 	s.saveProjectsLocked()
@@ -376,6 +455,8 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		next := strings.TrimSpace(*req.Path)
 		if next == "" {
 			p.Path = ""
+			p.PathAuthorized = false
+			p.NeedsReauth = false
 		} else {
 			abs, err := resolveUserPath(next)
 			if err != nil {
@@ -394,6 +475,9 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			p.Path = abs
+			// 显式选文件夹（含重新授权旧 home 记录）= 明确授权
+			p.PathAuthorized = true
+			p.NeedsReauth = false
 		}
 	}
 	p.UpdatedAt = time.Now().Unix()

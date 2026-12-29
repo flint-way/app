@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { PaneIntro } from '@/components/workbench/PaneIntro';
 
 interface ExecRecord {
   id: number;
@@ -75,6 +76,17 @@ export function TerminalPane() {
         )}
       </div>
 
+      <PaneIntro
+        title="终端"
+        what="在当前授权文件夹里直接运行电脑命令的小窗口，和你自己开系统终端敲命令是一回事。命令会真实执行，删改文件等操作不会再二次确认，不懂的命令别乱粘贴运行。"
+        steps={[
+          '在输入框打命令（如 git status），回车或点「运行」。',
+          '输出会显示在下方，带退出码（0 一般表示成功）。',
+          '看不懂报错，点那条记录的「发给 Flintway」，输出会自动填进对话输入框，让助理帮你分析。',
+        ]}
+        example="项目跑不起来时先在这里运行一遍构建命令，把报错一键发给助理定位问题。"
+      />
+
       <div className="truncate font-mono text-[10px] text-[var(--text-muted)]" title={workdir}>
         目录：{workdir || 'workspace'}
       </div>
@@ -101,7 +113,7 @@ export function TerminalPane() {
       <div className="flex-1 space-y-2.5 overflow-y-auto">
         {records.length === 0 ? (
           <div className="py-12 text-center text-xs text-[var(--text-muted)]">
-            在当前工作区直接运行 Shell 命令，支持一键把报错发给 Flintway 分析。
+            还没运行过命令。输入一条命令试试，或把报错一键发给 Flintway 分析。
           </div>
         ) : (
           records.map((r) => (
