@@ -5,6 +5,8 @@ import { onWailsEvent } from '@/lib/wails';
 import { describeDryRunPhase } from './helpers';
 import { formatToolIntent } from '@/lib/toolIntent';
 import { acceptOnce, shouldHandleInjected } from './injectDedup';
+import { decideBusySync, hasBackendChatRun } from './busySync';
+import { decideNoticeRoute } from './noticeRouting';
 import {
   enqueueApproval,
   isValidAskPayload,
@@ -283,6 +285,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const turnIdxRef = useRef(0);
   const busyRef = useRef(false);
   busyRef.current = busy;
+  /** busy 起始时刻 + 是否远端同步（看门狗/跨窗口同步用，见 busySync） */
+  const busySinceRef = useRef(0);
+  const busyRemoteRef = useRef(false);
 
   const loadSessionMessages = useCallback(async (id: string) => {
     try {
@@ -420,6 +425,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   /** 流结束统一清理：done/error/aborted 三条路径共用，busy 绝不卡死。 */
   const clearStreamState = useCallback(() => {
     activeTurnIdRef.current = null;
+    busyRemoteRef.current = false;
+    busySinceRef.current = 0;
+    busyRef.current = false;
     setBusy(false);
     // 不清审批队列：后台运行（自动化/定时）的审批与本轮聊天无关，
     // 聊天结束误清会让后台卡消失、运行白等超时。审批卡生命周期由
@@ -460,6 +468,61 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       stopStreaming,
     });
   }, [registerChatBridge, loadSessionMessages, resetSteps, stopStreaming]);
+
+  // busy 看门狗 + 跨窗口同步：后端铃铛 running 是真相源。
+  // bell:update 即时同步（另一窗口开始/结束生成本窗口立刻跟随），
+  // 5s 轮询兜底事件丢失；本地 busy 卡死（done 丢失/超上限）自愈
+  // 清除并把流式回合收尾，绝不让发送/切换永久无反应。
+  useEffect(() => {
+    const applySync = (backendChatRunning: boolean | null) => {
+      const action = decideBusySync({
+        localBusy: busyRef.current,
+        remoteBusy: busyRemoteRef.current,
+        backendChatRunning,
+        busyAgeMs: busySinceRef.current ? Date.now() - busySinceRef.current : 0,
+      });
+      if (action === 'set-remote') {
+        busyRemoteRef.current = true;
+        busySinceRef.current = Date.now();
+        busyRef.current = true;
+        setBusy(true);
+      } else if (action === 'clear-remote') {
+        busyRemoteRef.current = false;
+        busySinceRef.current = 0;
+        busyRef.current = false;
+        setBusy(false);
+        void loadSessions();
+      } else if (action === 'clear-stuck') {
+        const turnId = activeTurnIdRef.current;
+        if (turnId) {
+          setEntries((prev) =>
+            prev.map((item) =>
+              item.kind === 'assistant' && item.data.id === turnId && item.data.status === 'streaming'
+                ? { kind: 'assistant' as const, data: { ...item.data, status: 'done' as const, finishedAt: Date.now() } }
+                : item
+            )
+          );
+        }
+        clearStreamState();
+        void loadSessions();
+        toast.info('生成状态已同步重置，可以继续发送');
+      }
+    };
+    const offBell = onWailsEvent<{ running?: Array<{ kind?: string }> }>('bell:update', (payload) => {
+      if (!Array.isArray(payload.running)) return;
+      applySync(hasBackendChatRun(payload.running));
+    });
+    const timer = window.setInterval(() => {
+      void api
+        .getBell()
+        .then((bell) => applySync(hasBackendChatRun(bell.running)))
+        .catch(() => applySync(null));
+    }, 5_000);
+    return () => {
+      offBell();
+      window.clearInterval(timer);
+    };
+  }, [clearStreamState, loadSessions]);
 
   useEffect(() => {
     const updateTurn = (turnId: string, updater: (t: AssistantTurnData) => AssistantTurnData) => {
@@ -896,6 +959,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       // 扣减计数）；先清 deferred 标记，本轮再 deferred 会重新置位。
       queuedDeferredRef.current = 0;
       setQueuedDeferred(0);
+      busyRemoteRef.current = false;
+      busySinceRef.current = Date.now();
+      busyRef.current = true;
       setBusy(true);
       try {
         await api.startChatStream(text, atts);
@@ -917,6 +983,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
               : item
           )
         );
+        busyRemoteRef.current = false;
+        busySinceRef.current = 0;
+        busyRef.current = false;
         setBusy(false);
         // 同 clearStreamState：不清审批队列，后台审批卡不受聊天失败影响；
         // 排队提示保留 deferred 数，不把保留消息显示成已消失。
@@ -1019,8 +1088,37 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   );
 
   const answerInterview = useCallback(
-    (value: string) => runInterviewStep((id) => api.interviewAnswer(id, value), '提交回答'),
-    [runInterviewStep]
+    async (value: string) => {
+      const cur = interviewRef.current;
+      const decisionId = cur?.question?.decision_id || '';
+      if (!cur || !cur.interviewId || cur.busy) return;
+      if (!decisionId) {
+        toast.warning('问题已更新，请按当前问题重新作答');
+        return;
+      }
+      setInterview({ ...cur, busy: true, error: undefined });
+      try {
+        // 带 decision_id 幂等校验：重复提交同题同值后端返回当前
+        // 视图，答错题 409，绝不把答案记到下一题。
+        const res = await api.interviewAnswer(cur.interviewId, decisionId, value);
+        applyInterviewResponse(cur.goal, res);
+      } catch (e) {
+        const status = (e as { status?: number }).status;
+        if (status === 409) {
+          // 问题已更新（另一窗口已答/重复提交改值）：刷新当前题重答。
+          try {
+            const view = await api.interviewView(cur.interviewId);
+            applyInterviewResponse(cur.goal, view);
+            toast.warning('该题已提交或问题已更新，已刷新到当前问题');
+            return;
+          } catch {
+            // 刷新失败落到通用错误展示。
+          }
+        }
+        setInterview({ ...cur, busy: false, error: `提交回答失败：${(e as Error).message}` });
+      }
+    },
+    [applyInterviewResponse]
   );
   const justDoItInterview = useCallback(
     () => runInterviewStep((id) => api.interviewJustDoIt(id), '跳过提问'),
@@ -1114,8 +1212,13 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     }
   }, [entries, previewFile]);
 
+  // 提醒打开去重：同一提醒重复点击（铃铛连点/桌宠连点/两处同时点）
+  // 只执行一次，后续点击等同一次结果；已建分析对话由后端 dedup_key
+  // 复用跳转，不重复建会话、不重复发送。
+  const openNoticeInFlightRef = useRef<Map<string, Promise<void>>>(new Map());
+
   const openBellNotice = useCallback(
-    async (notice: {
+    (notice: {
       id: string;
       title: string;
       body?: string;
@@ -1123,21 +1226,68 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       session_id?: string;
       project_id?: string;
       prompt?: string;
-    }) => {
-      void api.markBellNoticesRead([notice.id]).catch(() => {});
-      setActiveView('chat');
-      const source = notice.source_conversation_id || notice.session_id || '';
-      if (source) {
-        if (source !== currentSessionIdRef.current) await switchSession(source);
-        return;
-      }
-      // 无源全局：新建对话（标题取提醒主题），自动发送分析指令。
-      const title = (notice.title || '主动提醒').replace(/^Flintway\s*/, '').slice(0, 40);
-      await createSession(title, notice.project_id || undefined);
-      const prompt =
-        notice.prompt ||
-        `系统主动提醒：${notice.title}${notice.body ? '\n' + notice.body : ''}\n\n请分析这条提醒：说明原因和影响，并给出可执行的处理建议；需要我确认的先问我。`;
-      await dispatchSend(prompt);
+    }): Promise<void> => {
+      const inFlight = openNoticeInFlightRef.current.get(notice.id);
+      if (inFlight) return inFlight;
+      const task = (async () => {
+        void api.markBellNoticesRead([notice.id]).catch(() => {});
+        setActiveView('chat');
+        const source = notice.source_conversation_id || notice.session_id || '';
+        // 源对话存在性判定：列表查不到时不误判删除（known=null 按切换走，
+        // 切换失败再复查降级）。
+        let known: Set<string> | null = null;
+        if (source && source !== currentSessionIdRef.current) {
+          try {
+            const data = await api.listSessions();
+            known = new Set((data.sessions || []).map((s) => s.id));
+            if (data.current) known.add(data.current);
+          } catch {
+            known = null;
+          }
+        }
+        const route = decideNoticeRoute({
+          sourceId: source,
+          currentSessionId: currentSessionIdRef.current,
+          knownSessionIds: known,
+        });
+        if (route === 'current') return;
+        if (route === 'switch') {
+          const ok = await switchSession(source, { quietError: true });
+          if (ok) return;
+          // 切换失败复查：源对话刚被删则降级新建，其它失败明确提示。
+          let stillKnown = true;
+          try {
+            const data = await api.listSessions();
+            stillKnown =
+              (data.sessions || []).some((s) => s.id === source) || data.current === source;
+          } catch {
+            stillKnown = true;
+          }
+          if (stillKnown) {
+            toast.error('打开提醒对话失败：当前可能有任务正在执行，请稍后重试');
+            return;
+          }
+          toast.warning('原对话已删除，已新建对话继续分析这条提醒');
+        } else if (route === 'create-source-deleted') {
+          toast.warning('原对话已删除，已新建对话继续分析这条提醒');
+        }
+        // 无源全局 / 源已删除降级：新建对话（dedup_key=提醒 id，
+        // 重复点击复用已建对话），首次才自动发送分析指令。
+        const title = (notice.title || '主动提醒').replace(/^Flintway\s*/, '').slice(0, 40);
+        const created = await createSession(title, notice.project_id || undefined, notice.id);
+        if (!created || created.existing) return;
+        const prompt =
+          notice.prompt ||
+          `系统主动提醒：${notice.title}${notice.body ? '\n' + notice.body : ''}\n\n请分析这条提醒：说明原因和影响，并给出可执行的处理建议；需要我确认的先问我。`;
+        await dispatchSend(prompt);
+      })();
+      openNoticeInFlightRef.current.set(notice.id, task);
+      void task.finally(() => {
+        if (openNoticeInFlightRef.current.get(notice.id) === task) {
+          openNoticeInFlightRef.current.delete(notice.id);
+        }
+      });
+      return task;
     },
     [createSession, dispatchSend, setActiveView, switchSession]
   );
@@ -1208,22 +1358,34 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           at,
         });
       }),
-      onWailsEvent<{ session_id?: string; kind?: string; notice_id?: string }>(
-        'app:navigate',
-        (payload) => {
+      onWailsEvent<{
+        session_id?: string;
+        kind?: string;
+        notice_id?: string;
+        source_deleted?: boolean;
+      }>('app:navigate', (payload) => {
           setActiveView('chat');
           if (payload.notice_id) {
-            // 桌宠气泡点击与铃铛一致：查提醒后按源路由（无源开新对话分析）。
+            // 桌宠气泡点击与铃铛一致：查提醒后按源路由（无源/源已
+            // 删除开新对话分析，重复点击去重，见 openBellNotice）。
             void api
               .getBell()
               .then((bell) => {
                 const notice = (bell.notices || []).find((n) => n.id === payload.notice_id);
                 if (notice) return openBellNotice(notice);
+                if (payload.source_deleted) {
+                  toast.warning('原对话已删除，这条提醒已过期');
+                  return undefined;
+                }
                 const sid = payload.session_id || '';
-                if (sid && sid !== currentSessionIdRef.current) return switchSession(sid);
+                if (sid && sid !== currentSessionIdRef.current) {
+                  return switchSession(sid).then(() => undefined);
+                }
                 return undefined;
               })
               .catch(() => {});
+          } else if (payload.source_deleted) {
+            toast.warning('原对话已删除，无法跳转');
           } else {
             const sid = payload.session_id || '';
             if (sid && sid !== currentSessionIdRef.current) {

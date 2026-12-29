@@ -75,12 +75,12 @@ func TestAssessVagueInterviewsWithTaskSpecificQuestions(t *testing.T) {
 	ivID := resp["interview_id"].(string)
 
 	if code, resp = postJSON(t, h, "/api/interview/answer", map[string]any{
-		"interview_id": ivID, "value": "personal",
+		"interview_id": ivID, "decision_id": "who", "value": "personal",
 	}); code != http.StatusOK || resp["stage"] != "questioning" {
 		t.Fatalf("answer1 code=%d resp=%v", code, resp)
 	}
 	code, resp = postJSON(t, h, "/api/interview/answer", map[string]any{
-		"interview_id": ivID, "value": "local",
+		"interview_id": ivID, "decision_id": "storage", "value": "local",
 	})
 	if code != http.StatusOK || resp["stage"] != "confirming" || resp["plan"] == nil {
 		t.Fatalf("答完应出计划 confirming: code=%d resp=%v", code, resp)

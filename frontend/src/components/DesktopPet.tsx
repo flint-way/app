@@ -171,7 +171,13 @@ export function DesktopPet() {
    * 无 action 时 session_id 传空、kind 传 "chat"。接口未就绪/失败时回退原生
    * window.showMain，保证点击至少能把主窗口唤起来。
    */
+  // 点击防抖：连点桌宠/气泡只发一次 pet/open，避免重复触发
+  // app:navigate 重复建分析对话（后端 dedup_key 再兜底一层）。
+  const lastOpenRef = useRef(0);
   const openPet = useCallback((action: PetBubbleAction | null) => {
+    const now = Date.now();
+    if (now - lastOpenRef.current < 1000) return;
+    lastOpenRef.current = now;
     const payload = action ?? DEFAULT_ACTION;
     void apiJSON<{ ok?: boolean }>('/api/pet/open', {
       method: 'POST',

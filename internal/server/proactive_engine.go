@@ -220,15 +220,7 @@ func (s *Server) triggerProactiveTaskDone(taskID, result string, err error) bool
 // 预置文案直接返回，其余走模型生成。
 func (s *Server) proactiveRun(ctx context.Context, w proactive.Wakeup) (string, error) {
 	runCtx, cancel := context.WithCancel(ctx)
-	s.proactiveMu.Lock()
-	s.proactiveRunCancel = cancel
-	s.proactiveMu.Unlock()
-	defer func() {
-		cancel()
-		s.proactiveMu.Lock()
-		s.proactiveRunCancel = nil
-		s.proactiveMu.Unlock()
-	}()
+	defer cancel()
 
 	sessionID := ""
 	if w.Metadata != nil {
@@ -238,22 +230,25 @@ func (s *Server) proactiveRun(ctx context.Context, w proactive.Wakeup) (string, 
 	if w.ID == "" {
 		runID = fmt.Sprintf("proactive_%d", time.Now().UnixNano())
 	}
+	// 定向取消：闭包只取消本轮自己的 ctx（旧实现读全局
+	// proactiveRunCancel，本轮已结束、下一轮已开始时会误杀下一轮）。
+	tok := &runToken{id: runID}
 	unregister := s.registerBellRun(BellRunning{
 		ID:        runID,
 		Title:     truncateRunes(firstLine(w.Reason), 60),
 		Kind:      "proactive",
 		SessionID: sessionID,
 	}, func() bool {
-		s.proactiveMu.Lock()
-		c := s.proactiveRunCancel
-		s.proactiveMu.Unlock()
-		if c == nil {
+		if tok.done.Load() {
 			return false
 		}
-		c()
+		cancel()
 		return true
 	})
-	defer unregister()
+	defer func() {
+		tok.finish()
+		unregister()
+	}()
 
 	// 预置文案路径：无模型也能投递（晨报/健康/任务完成/定时任务）。
 	if w.Metadata != nil {
@@ -364,19 +359,26 @@ func proactiveGateDecision(c proactive.Candidate) proactive.Decision {
 //     带 source_conversation_id，前端只插进该对话）；
 //   - 无源全局（晨报/系统健康/感知等）：只进铃铛，不进任何现有对话，
 //     点击铃铛/桌宠气泡新建对话自动发送 prompt 分析。
+//
 // toast/托盘保留作提醒层，点击行为以铃铛/桌宠为准。
 func (s *Server) proactiveDeliver(_ context.Context, d proactive.Delivery) error {
 	sourceID := ""
 	if d.Metadata != nil {
 		sourceID = strings.TrimSpace(d.Metadata["session_id"])
 	}
-	s.callHost("notify.send", map[string]any{
-		"title": d.Title,
-		"body":  d.Body,
-	})
-	s.callHost("tray.status", map[string]any{
-		"tooltip": "Flintway · " + truncateRunes(d.Title, 40),
-	})
+	// 投递时复检 quiet：Judge 通过后、投递前进入免打扰（或用户
+	// 刚开专注）时，只进铃铛不打扰——toast/托盘/气泡/对话插入
+	// 全部抑制，与气泡门控同一口径。
+	quiet := s.proactiveQuietNow()
+	if !quiet {
+		s.callHost("notify.send", map[string]any{
+			"title": d.Title,
+			"body":  d.Body,
+		})
+		s.callHost("tray.status", map[string]any{
+			"tooltip": "Flintway · " + truncateRunes(d.Title, 40),
+		})
+	}
 	// task_done 的铃铛 notice 已由 watcher/schedules/automation 生成，避免重复。
 	var notice BellNotice
 	if d.Kind != "task_done" {
@@ -387,6 +389,9 @@ func (s *Server) proactiveDeliver(_ context.Context, d proactive.Delivery) error
 		})
 	} else {
 		s.emitBellUpdate()
+	}
+	if quiet {
+		return nil
 	}
 	if sourceID != "" {
 		s.emitWailsEvent("proactive:message", map[string]any{
@@ -399,8 +404,9 @@ func (s *Server) proactiveDeliver(_ context.Context, d proactive.Delivery) error
 			"created_at":             d.CreatedAt.UnixMilli(),
 		})
 	}
-	s.SetPetStateActionNoticeIfIdle("talking", truncateRunes(d.Body, 60), sourceID, "proactive", notice.ID)
-	s.SchedulePetIdleReset(6 * time.Second)
+	if s.deliverPetNoticeBubble("talking", truncateRunes(d.Body, 60), sourceID, "proactive", notice.ID) {
+		s.SchedulePetIdleReset(6 * time.Second)
+	}
 	return nil
 }
 

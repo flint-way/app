@@ -12,11 +12,12 @@ import (
 
 func (s *Server) modelsPayload(extra map[string]interface{}) map[string]interface{} {
 	out := map[string]interface{}{
-		"current":    s.agent.Model,
-		"models":     s.agent.GetModels(),
-		"endpoints":  s.agent.GetModelEndpoints(),
-		"groups":     s.agent.GetModelGroups(),
-		"persistent": s.modelStoreOn.Load(),
+		"current":       s.agent.Model,
+		"models":        s.agent.GetModels(),
+		"endpoints":     s.agent.GetModelEndpoints(),
+		"groups":        s.agent.GetModelGroups(),
+		"persistent":    s.modelStoreOn.Load(),
+		"pending_model": s.pendingModelName(),
 	}
 	for k, v := range extra {
 		out[k] = v
@@ -72,11 +73,35 @@ func (s *Server) handleModelsSet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
 	}
-	if err := s.agent.SetModel(req.Model); err != nil {
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "模型名称不能为空"})
+		return
+	}
+	// SetModel 抢 core runMu：长 run 进行中旧实现无限阻塞、点击
+	// 无反应。现走 agentRunMu 有界等待；超时则排队 pending，
+	// run 结束后自动应用，点击立即得到「已排队」明确反馈。
+	err := s.withAgentRunMu(func() error {
+		// 本次切换是最新意图：清掉旧排队目标，防 withAgentRunMu
+		// 收尾 drain 把旧 pending 覆盖到本次结果上。
+		s.pendingModelMu.Lock()
+		s.pendingModel = ""
+		s.pendingModelMu.Unlock()
+		return s.agent.SetModel(model)
+	})
+	if err != nil {
+		if isAgentBusy(err) {
+			s.queuePendingModel(model)
+			writeJSON(w, http.StatusOK, s.modelsPayload(map[string]interface{}{
+				"ok": true, "pending": true, "pending_model": model,
+			}))
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.modelsPayload(nil))
+	s.emitWailsEvent("models:update", map[string]any{"current": s.agent.Model})
+	writeJSON(w, http.StatusOK, s.modelsPayload(map[string]interface{}{"ok": true, "pending": false}))
 }
 
 // handleRemoteModels 从当前生效的上游端点（GET /v1/models）拉取可用模型列表。
@@ -227,6 +252,9 @@ func (s *Server) handlePromptSet(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
+		if writeAgentBusy(w, err) {
+			return
+		}
 		writeInternalError(w, "保存系统提示词失败", err)
 		return
 	}

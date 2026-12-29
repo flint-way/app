@@ -276,7 +276,7 @@ func (s *Server) ProcessClipboardTextWithSource(text, sourceApp string) (Clipboa
 
 	if enabled && kind != "text" && len(actions) > 0 {
 		s.emitWailsEvent("desktop:clipboard_suggest", entry)
-		s.SetPetStateIfIdle("listening", "发现"+actions[0].Label+"内容，点我可以处理~")
+		s.deliverPetBubbleGated("listening", "发现"+actions[0].Label+"内容，点我可以处理~", "", "proactive")
 	}
 	// 自动化剪贴板触发（类型过滤/去重/门控在 onClipboardAutomation 内）。
 	s.onClipboardAutomation(entry)
@@ -482,7 +482,7 @@ func (s *Server) runArchiveRuleInternal(id string, dryRun bool, minAge time.Dura
 			"title": "Flintway 自动归档完成",
 			"body":  fmt.Sprintf("规则「%s」已整理 %d 个文件，可随时在自动管家中撤回", op.RuleName, len(op.Moves)),
 		})
-		s.SetPetStateIfIdle("celebrating", fmt.Sprintf("帮你整理了 %d 个文件！", len(op.Moves)))
+		s.deliverPetBubbleGated("celebrating", fmt.Sprintf("帮你整理了 %d 个文件！", len(op.Moves)), "", "schedule")
 	}
 	return op, nil
 }

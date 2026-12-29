@@ -576,11 +576,11 @@ export const api = {
     apiJSON<{ messages: ViewMessage[]; entries?: ChatEntry[] }>(
       `/api/sessions/${encodeURIComponent(id)}/messages`
     ),
-  createSession: (title: string, projectId?: string) =>
-    apiJSON<{ id: string; title: string; project_id?: string }>('/api/sessions', {
+  createSession: (title: string, projectId?: string, dedupKey?: string) =>
+    apiJSON<{ id: string; title: string; project_id?: string; existing?: boolean }>('/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, project_id: projectId || '' }),
+      body: JSON.stringify({ title, project_id: projectId || '', dedup_key: dedupKey || '' }),
     }),
   switchSession: (id: string) =>
     apiJSON<{ ok?: boolean; id?: string; project_id?: string }>('/api/sessions/switch', {
@@ -743,11 +743,17 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ goal, session_id: sessionId || '' }),
     }),
-  interviewAnswer: (interviewId: string, value: string) =>
+  interviewAnswer: (interviewId: string, decisionId: string, value: string) =>
     apiJSON<InterviewResponse>('/api/interview/answer', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ interview_id: interviewId, value }),
+      body: JSON.stringify({ interview_id: interviewId, decision_id: decisionId, value }),
+    }),
+  interviewView: (interviewId: string) =>
+    apiJSON<InterviewResponse>('/api/interview/view', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interview_id: interviewId }),
     }),
   interviewJustDoIt: (interviewId: string) =>
     apiJSON<InterviewResponse>('/api/interview/just-do-it', {

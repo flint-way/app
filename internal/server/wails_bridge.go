@@ -37,6 +37,7 @@ type WailsBridge struct {
 
 	streamMu     sync.Mutex
 	streamCancel context.CancelFunc
+	streamGen    uint64
 }
 
 // NewWailsBridge 创建 Wails v3 服务桥接实例（全程内存内调度，不监听任何 TCP 端口）。
@@ -180,10 +181,17 @@ func (b *WailsBridge) StartChatStream(message string, attachments []agent2.Attac
 		return errors.New("未配置 BASE_URL / API_KEY / MODEL 环境变量")
 	}
 
-	b.StopChatStream()
+	// 跨窗口守卫：已有未取消的 chat 运行（可能在另一窗口）时明确
+	// 报错，绝不像旧实现那样先 StopChatStream 误停对方的生成。
+	// 已取消的 unwind 中运行放行（停后立即重发排队等锁）。
+	if id, cancelled := b.srv.chatRunActive(); id != "" && !cancelled {
+		return errors.New("已有对话正在生成中（可能在另一个窗口），请等它完成或先停止")
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	b.streamMu.Lock()
+	b.streamGen++
+	gen := b.streamGen
 	b.streamCancel = cancel
 	b.streamMu.Unlock()
 
@@ -191,7 +199,10 @@ func (b *WailsBridge) StartChatStream(message string, attachments []agent2.Attac
 		defer func() {
 			cancel()
 			b.streamMu.Lock()
-			b.streamCancel = nil
+			// 只清自己代次的登记，不抹掉后来者的 cancel 句柄。
+			if b.streamGen == gen {
+				b.streamCancel = nil
+			}
 			b.streamMu.Unlock()
 		}()
 		b.srv.runChatStream(ctx, 0, msg, attachments, func(ev string, payload any) {

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	coremcp "github.com/flint-way/core/mcp"
@@ -498,22 +500,86 @@ func (s *Server) listMCPStatusLocked() ([]MCPServerStatus, []MCPPresetSpec) {
 	return servers, presets
 }
 
-func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus, error) {
+// --- MCP 启停生命周期：代际校验防并发泄漏/复活 ---
+//
+// 历史问题：start 在连接期间（最长 60s+）不持锁且无代际校验——
+// 并发两次 start 各拉一个子进程，后完成者覆盖 map，先完成者泄漏
+// 永不关闭；start 期间 stop/delete，完成后仍写回 running +
+// Enabled=true，删除的服务「复活」并落盘；client.Close 在 mcpMu
+// 内串行无超时，一个挂死子进程堵住全部 MCP 操作与退出。
+//
+// 修复：每次 start/stop/delete/upsert/close 递增该 server 的代际
+// 并取消在途启动的 ctx；连接完成提交时校验代际仍为当前、spec
+// 仍存在、未关闭，过期结果关闭其 client 后丢弃（不写状态、不
+// 注册工具、不触发自动重连）；Close 一律锁外有界执行。
+
+var errMCPStartSuperseded = errors.New("MCP 启动已被停止/删除/新的启动取代")
+
+// mcpClientCloseTimeout 单个 client Close 的最长等待（测试可调小）。
+var mcpClientCloseTimeout = 5 * time.Second
+
+// closeMCPClientBounded 有界关闭 client：挂死的子进程不拖住
+// 启停 handler 与应用退出（超时放弃等待，进程退出兜底）。
+func closeMCPClientBounded(cli coremcp.Client) {
+	if cli == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = cli.Close()
+	}()
+	select {
+	case <-done:
+	case <-time.After(mcpClientCloseTimeout):
+	}
+}
+
+// bumpMCPGenLocked 递增代际并取消在途启动，返回新代际。持 mcpMu 调用。
+func (s *Server) bumpMCPGenLocked(id string) uint64 {
+	if s.mcpGen == nil {
+		s.mcpGen = make(map[string]uint64)
+	}
+	if s.mcpStartCancel == nil {
+		s.mcpStartCancel = make(map[string]context.CancelFunc)
+	}
+	s.mcpGen[id]++
+	if cancel, ok := s.mcpStartCancel[id]; ok {
+		cancel()
+		delete(s.mcpStartCancel, id)
+	}
+	return s.mcpGen[id]
+}
+
+// mcpGenCurrentLocked 代际仍当前、spec 仍存在且未关闭才可提交。持 mcpMu 调用。
+func (s *Server) mcpGenCurrentLocked(id string, gen uint64) bool {
+	if s.mcpClosed || s.mcpGen[id] != gen {
+		return false
+	}
+	_, ok := s.mcpSpecs[id]
+	return ok
+}
+
+func (s *Server) mcpGenCurrent(id string, gen uint64) bool {
 	s.mcpMu.Lock()
-	s.loadMCPLocked()
-	sp, ok := s.mcpSpecs[id]
-	if !ok {
-		s.mcpMu.Unlock()
-		return MCPServerStatus{}, fmt.Errorf("未找到 MCP 服务: %s", id)
-	}
-	if prev, exists := s.mcpClients[id]; exists && prev != nil && prev.client != nil {
-		_ = prev.client.Close()
-	}
-	s.mcpClients[id] = &mcpRuntimeEntry{status: "starting"}
-	s.mcpMu.Unlock()
+	defer s.mcpMu.Unlock()
+	return s.mcpGenCurrentLocked(id, gen)
+}
 
-	s.emitMCPStatus(sp.ID, sp.Name, "starting", "", 0)
+// mcpStatusSnapshotLocked 当前状态快照（不存在返回 stopped 占位）。持 mcpMu 调用。
+func (s *Server) mcpStatusSnapshotLocked(id string, fallback MCPServerSpec) MCPServerStatus {
+	servers, _ := s.listMCPStatusLocked()
+	for _, item := range servers {
+		if item.ID == id {
+			return item
+		}
+	}
+	return MCPServerStatus{MCPServerSpec: fallback, Status: "stopped"}
+}
 
+// connectMCPServer 真实连接（http/stdio），start 的连接缝默认实现。
+func (s *Server) connectMCPServer(ctx context.Context, sp MCPServerSpec) (coremcp.Client, error) {
+	id := sp.ID
 	var cli coremcp.Client
 	var err error
 	if strings.EqualFold(sp.Transport, "http") {
@@ -575,6 +641,57 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 		}
 	}
 
+	return cli, err
+}
+
+func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus, error) {
+	s.mcpMu.Lock()
+	s.loadMCPLocked()
+	sp, ok := s.mcpSpecs[id]
+	if !ok {
+		s.mcpMu.Unlock()
+		return MCPServerStatus{}, fmt.Errorf("未找到 MCP 服务: %s", id)
+	}
+	if s.mcpClosed {
+		s.mcpMu.Unlock()
+		return MCPServerStatus{}, fmt.Errorf("应用正在退出，不再启动 MCP 服务")
+	}
+	// 新代际取代在途启动（取消其 ctx）；旧 client 摘下锁外关闭，
+	// 不在 mcpMu 内等子进程退出。
+	gen := s.bumpMCPGenLocked(id)
+	startCtx, cancel := context.WithCancel(ctx)
+	s.mcpStartCancel[id] = cancel
+	var prev coremcp.Client
+	if rt, exists := s.mcpClients[id]; exists && rt != nil {
+		prev = rt.client
+	}
+	s.mcpClients[id] = &mcpRuntimeEntry{status: "starting"}
+	s.mcpMu.Unlock()
+	defer func() {
+		cancel()
+		s.mcpMu.Lock()
+		if s.mcpGen[id] == gen {
+			delete(s.mcpStartCancel, id)
+		}
+		s.mcpMu.Unlock()
+	}()
+
+	s.emitMCPStatus(sp.ID, sp.Name, "starting", "", 0)
+	closeMCPClientBounded(prev)
+	if !s.mcpGenCurrent(id, gen) {
+		// 关闭旧 client 期间被 stop/delete/新 start 取代：不再拉子进程。
+		s.mcpMu.Lock()
+		st := s.mcpStatusSnapshotLocked(id, sp)
+		s.mcpMu.Unlock()
+		return st, errMCPStartSuperseded
+	}
+
+	connect := s.mcpConnectFn
+	if connect == nil {
+		connect = s.connectMCPServer
+	}
+	cli, err := connect(startCtx, sp)
+
 	if err != nil {
 		se := asMCPStartError(err)
 		if strings.EqualFold(sp.Transport, "http") && se.Code == "start_failed" {
@@ -586,26 +703,26 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 			}
 		}
 		s.mcpMu.Lock()
+		if !s.mcpGenCurrentLocked(id, gen) {
+			st := s.mcpStatusSnapshotLocked(id, sp)
+			s.mcpMu.Unlock()
+			return st, errMCPStartSuperseded
+		}
 		s.mcpClients[id] = &mcpRuntimeEntry{
 			status: "error", errMsg: se.Error(),
 			errCode: se.Code, errHint: se.Hint, errDetail: se.Detail,
 		}
-		sp.Enabled = false
-		s.mcpSpecs[id] = sp
+		cur := s.mcpSpecs[id]
+		cur.Enabled = false
+		s.mcpSpecs[id] = cur
 		s.saveMCPLocked()
-		servers, _ := s.listMCPStatusLocked()
+		st := s.mcpStatusSnapshotLocked(id, sp)
+		// eco 回调与提交同持 mcpMu（锁序 mcpMu -> eco.mu），
+		// 防 stop 的 onStop 与此处 onStartFailure 乱序复活自动重连。
+		s.eco().onStartFailure(id, se)
 		s.mcpMu.Unlock()
 		s.emitMCPStartError(sp.ID, sp.Name, se)
-		s.eco().onStartFailure(id, se)
-		for _, item := range servers {
-			if item.ID == id {
-				return item, se
-			}
-		}
-		return MCPServerStatus{
-			MCPServerSpec: sp, Status: "error", Error: se.Error(),
-			ErrorCode: se.Code, ErrorHint: se.Hint, ErrorDetail: se.Detail,
-		}, se
+		return st, se
 	}
 
 	specs := cli.Tools()
@@ -613,31 +730,36 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 	for _, ts := range specs {
 		toolNames = append(toolNames, ts.Name)
 	}
-	// 按工具级权限注册代理（禁用不注册/不暴露，见 mcp_eco.go）。
-	s.registerMCPTools(sp, specs)
 	info := cli.ServerInfo()
 
 	s.mcpMu.Lock()
+	if !s.mcpGenCurrentLocked(id, gen) {
+		// 已被 stop/delete/新 start/close 取代：关闭刚拉起的子进程，
+		// 不写状态、不注册工具、不落盘——删除后不复活、并发不泄漏。
+		st := s.mcpStatusSnapshotLocked(id, sp)
+		s.mcpMu.Unlock()
+		closeMCPClientBounded(cli)
+		return st, errMCPStartSuperseded
+	}
 	s.mcpClients[id] = &mcpRuntimeEntry{
 		client:     cli,
 		status:     "running",
 		tools:      toolNames,
 		serverName: info.Name,
 	}
-	sp.Enabled = true
-	s.mcpSpecs[id] = sp
+	cur := s.mcpSpecs[id]
+	cur.Enabled = true
+	s.mcpSpecs[id] = cur
 	s.saveMCPLocked()
-	servers, _ := s.listMCPStatusLocked()
+	st := s.mcpStatusSnapshotLocked(id, sp)
+	// 工具注册与 eco 回调在代际校验同一临界区内完成（锁序
+	// mcpMu -> eco.mu）：stop/delete 无法插入校验与注册之间。
+	s.registerMCPTools(cur, specs)
+	s.eco().onStartSuccess(id)
 	s.mcpMu.Unlock()
 
-	s.eco().onStartSuccess(id)
 	s.emitMCPStatus(sp.ID, sp.Name, "running", "", len(toolNames))
-	for _, item := range servers {
-		if item.ID == id {
-			return item, nil
-		}
-	}
-	return MCPServerStatus{MCPServerSpec: sp, Status: "running", ToolsCount: len(toolNames), Tools: toolNames, ServerName: info.Name}, nil
+	return st, nil
 }
 
 func (s *Server) stopMCPServer(id string) error {
@@ -648,8 +770,12 @@ func (s *Server) stopMCPServer(id string) error {
 		s.mcpMu.Unlock()
 		return fmt.Errorf("未找到 MCP 服务: %s", id)
 	}
-	if rt, exists := s.mcpClients[id]; exists && rt != nil && rt.client != nil {
-		_ = rt.client.Close()
+	// 代际递增 + 取消在途启动：迟到完成的连接将被丢弃并关闭，
+	// 不会把已停止的服务写回 running。
+	s.bumpMCPGenLocked(id)
+	var cli coremcp.Client
+	if rt, exists := s.mcpClients[id]; exists && rt != nil {
+		cli = rt.client
 	}
 	s.mcpClients[id] = &mcpRuntimeEntry{status: "stopped"}
 	sp.Enabled = false
@@ -657,14 +783,32 @@ func (s *Server) stopMCPServer(id string) error {
 	s.saveMCPLocked()
 	s.mcpMu.Unlock()
 
+	closeMCPClientBounded(cli)
 	s.eco().onStop(id) // 手动停止后不再自动重连
 	s.emitMCPStatus(sp.ID, sp.Name, "stopped", "", 0)
 	return nil
 }
 
+// closeAllMCPServers 关闭全部 MCP：标记 closed 拒绝新启动，代际
+// 失效全部在途启动并取消，并行有界关闭已连接 client。
 func (s *Server) closeAllMCPServers() {
 	s.mcpMu.Lock()
-	clients := make([]coremcp.Client, 0, len(s.mcpClients))
+	s.loadMCPLocked()
+	s.mcpClosed = true
+	ids := make(map[string]bool)
+	for id := range s.mcpSpecs {
+		ids[id] = true
+	}
+	for id := range s.mcpClients {
+		ids[id] = true
+	}
+	for id := range s.mcpStartCancel {
+		ids[id] = true
+	}
+	var clients []coremcp.Client
+	for id := range ids {
+		s.bumpMCPGenLocked(id)
+	}
 	for id, rt := range s.mcpClients {
 		if rt != nil && rt.client != nil {
 			clients = append(clients, rt.client)
@@ -674,9 +818,16 @@ func (s *Server) closeAllMCPServers() {
 		}
 	}
 	s.mcpMu.Unlock()
+
+	var wg sync.WaitGroup
 	for _, c := range clients {
-		_ = c.Close()
+		wg.Add(1)
+		go func(cli coremcp.Client) {
+			defer wg.Done()
+			closeMCPClientBounded(cli)
+		}(c)
 	}
+	wg.Wait()
 }
 
 func (s *Server) handleMCPRuntimes(w http.ResponseWriter, r *http.Request) {
@@ -773,6 +924,11 @@ func (s *Server) handleMCPServerUpsert(w http.ResponseWriter, r *http.Request) {
 		}
 		sp.Env = mergeMCPEnv(prev.Env, sp.Env)
 	}
+	if _, exists := s.mcpSpecs[sp.ID]; exists {
+		// 配置已变更：取消按旧配置在途的启动，迟到结果按代际丢弃。
+		// 运行中 client 不强停（重启后新配置生效，与历史行为一致）。
+		s.bumpMCPGenLocked(sp.ID)
+	}
 	s.mcpSpecs[sp.ID] = sp
 	saveErr := s.saveMCPLocked()
 	servers, _ := s.listMCPStatusLocked()
@@ -800,13 +956,18 @@ func (s *Server) handleMCPServerDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mcpMu.Lock()
 	s.loadMCPLocked()
-	if rt, ok := s.mcpClients[id]; ok && rt != nil && rt.client != nil {
-		_ = rt.client.Close()
+	// 代际递增 + 取消在途启动：启动迟到完成时按代际丢弃并关闭
+	// 子进程，删除的服务不复活、不落盘。gen 墓碑保留防同 id 重建撞号。
+	s.bumpMCPGenLocked(id)
+	var cli coremcp.Client
+	if rt, ok := s.mcpClients[id]; ok && rt != nil {
+		cli = rt.client
 	}
 	delete(s.mcpClients, id)
 	delete(s.mcpSpecs, id)
 	saveErr := s.saveMCPLocked()
 	s.mcpMu.Unlock()
+	closeMCPClientBounded(cli)
 	if saveErr != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存 MCP 服务配置失败：" + saveErr.Error()})
 		return

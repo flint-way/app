@@ -10,6 +10,7 @@ import (
 	"github.com/flint-way/app/internal/tools"
 	"github.com/flint-way/app/internal/ui"
 	agent2 "github.com/flint-way/core/agent"
+	coremcp "github.com/flint-way/core/mcp"
 	"github.com/flint-way/core/proactive"
 	"github.com/flint-way/core/scheduler"
 	"io"
@@ -108,12 +109,18 @@ type Server struct {
 	streamSeq        atomic.Uint64
 
 	// 会话扩展元数据（归档标记 + 置顶 + 项目归属 + 占位标题自动生成）：桥接层维护，不改变核心会话文件格式。
-	sessMu         sync.Mutex
-	sessArchived   map[string]bool
-	sessPinned     map[string]bool
-	sessProjects   map[string]string
-	sessMetaLoaded bool
-	sessMetaFile   string // 仅测试注入：覆盖默认的 axis/sessions_meta.json 路径
+	sessMu       sync.Mutex
+	sessArchived map[string]bool
+	sessPinned   map[string]bool
+	sessProjects map[string]string
+	// sessNoticeSessions 提醒 -> 已为其新建的分析对话（铃铛/桌宠
+	// 重复点击去重，跨窗口同源；持久化在 sessions_meta.json）。
+	sessNoticeSessions map[string]string
+	sessMetaLoaded     bool
+	sessMetaFile       string // 仅测试注入：覆盖默认的 axis/sessions_meta.json 路径
+	// noticeDedupMu 串行化带 dedup_key 的新建会话（查映射+建会话+
+	// 记映射原子化，防两窗口同时点同一提醒建两个对话）。
+	noticeDedupMu sync.Mutex
 
 	// Project + Conversation 双轨组织模型
 	projMu          sync.Mutex
@@ -163,12 +170,25 @@ type Server struct {
 	eventSinkMu sync.RWMutex
 	eventSink   func(name string, data any)
 
+	// app 侧后台任务管理器（runtime 注入；nil 时回退 core agent.Tasks，
+	// 供直接构造 agent 的测试/宿主）。关闭时整树回收。
+	bgTasks *tools.BackgroundTasks
+
 	// 标准 MCP 进程与服务管理器
 	mcpMu         sync.Mutex
 	mcpLoaded     bool
 	mcpConfigPath string
 	mcpSpecs      map[string]MCPServerSpec
 	mcpClients    map[string]*mcpRuntimeEntry
+	// MCP 启停代际（handlers_mcp.go）：每次 start/stop/delete/close
+	// 递增代际并取消在途启动，迟到完成的连接按代际校验丢弃并关闭，
+	// 防并发启停泄漏子进程、删除后复活。gen 表保留墓碑不删（同 id
+	// 重建时防旧代际撞号）。
+	mcpGen         map[string]uint64
+	mcpStartCancel map[string]context.CancelFunc
+	mcpClosed      bool
+	// MCP 连接缝（测试注入阻塞式 fake 连接编排竞态）；nil 用真实连接。
+	mcpConnectFn func(ctx context.Context, sp MCPServerSpec) (coremcp.Client, error)
 	mcpEco        *mcpEcoState // MCP 生态层（市场/OAuth/工具权限/健康，见 mcp_eco.go）
 	mcpEcoOnce    sync.Once
 
@@ -182,6 +202,18 @@ type Server struct {
 	pendingPromptSet    bool
 	promptDrainerActive bool
 	contextTokensCache  atomic.Int64
+	// agentOpWaitTimeout 用户操作（新建/删除会话、切模型等）等
+	// agentRunMu 的上限（0 = 默认 2s；仅测试注入短时长）。超时
+	// 返回 errAgentBusy 明确反馈，绝不被长 run 无限阻塞。
+	agentOpWaitTimeout time.Duration
+	// 当前真正在 agentRunMu 内执行的 run 登记（铃铛 run id）：
+	// Interrupt 前校验 runID 匹配，防取消已结束/排队的任务时
+	// 误杀后来者（见 agent_run.go interruptRun）。
+	activeRunMu    sync.Mutex
+	activeRunID    string
+	interruptFn    func(reason string) bool // 仅测试注入：替代 agent.Interrupt 观测调用
+	pendingModelMu sync.Mutex
+	pendingModel   string // run 进行中排队的切模型，run 结束后应用
 
 	// 个人画像、长期记忆与待办中枢
 	personalMu                sync.Mutex
@@ -240,7 +272,6 @@ type Server struct {
 	proactiveEngine    *proactive.Engine
 	proactiveEventTrig *proactive.EventTrigger
 	proactiveTaskTrig  *proactive.TaskDoneTrigger
-	proactiveRunCancel context.CancelFunc
 	proactiveNow       func() time.Time // 仅测试注入时钟
 	completerOverride  modelCompleter   // 仅测试注入模型补全器
 
@@ -248,12 +279,14 @@ type Server struct {
 	chatRunMu     sync.Mutex
 	chatRunID     string
 	chatRunCancel context.CancelFunc
+	chatRunCtx    context.Context
 
 	// 感知+记忆（perception.go）：默认全关，逐项授权；尾注注入不进前缀。
 	percMu           sync.Mutex
 	perc             perceptionState
 	percCancel       context.CancelFunc
 	percNow          func() time.Time // 仅测试注入时钟
+	closeOnce        sync.Once // Shutdown/Close 幂等
 	percForegroundFn func() (app, title string, supported bool, err error)
 	percClipboardFn  func() (string, error)
 }
@@ -327,29 +360,7 @@ func New(ag *agent2.Agent, mode string) *Server {
 	return s
 }
 
-// Close 释放服务持有的后台订阅、数据库与外部 MCP 进程。
-func (s *Server) Close() {
-	s.stopAutomation()
-	s.stopPerception()
-	s.stopProactiveCore()
-	if s.bellStop != nil {
-		s.bellStop()
-		s.bellStop = nil
-	}
-	s.eco().close() // 停健康监督与 OAuth 回调监听
-	s.closeAllMCPServers()
-	if s.sched != nil {
-		s.sched.Stop()
-	}
-	if s.nativeUnsub != nil {
-		s.nativeUnsub()
-		s.nativeUnsub = nil
-	}
-	if s.assistantDB != nil {
-		_ = s.assistantDB.Close()
-		s.assistantDB = nil
-	}
-}
+// Close/Shutdown 见 shutdown.go（有界优雅关闭，含 agent 与子进程整树回收）。
 
 func (s *Server) currentWorkDir() string {
 	s.wsMu.Lock()
@@ -621,6 +632,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/interview/assess", s.handleInterviewAssess)
 	mux.HandleFunc("POST /api/interview/start", s.handleInterviewStart)
 	mux.HandleFunc("POST /api/interview/answer", s.handleInterviewAnswer)
+	mux.HandleFunc("POST /api/interview/view", s.handleInterviewView)
 	mux.HandleFunc("POST /api/interview/just-do-it", s.handleInterviewJustDoIt)
 	mux.HandleFunc("POST /api/interview/confirm", s.handleInterviewConfirm)
 	mux.HandleFunc("GET /api/bell", s.handleBellGet)

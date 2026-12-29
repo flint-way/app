@@ -17,7 +17,13 @@ func (s *Server) handleCheckpointsSave(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = readJSONBody(r, &req)
 	var cp agent2.CheckpointSummary
-	_ = s.withAgentRunMu(func() error { cp = s.agent.SaveCheckpoint(req.Label); return nil })
+	if err := s.withAgentRunMu(func() error { cp = s.agent.SaveCheckpoint(req.Label); return nil }); err != nil {
+		if writeAgentBusy(w, err) {
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	writeJSON(w, http.StatusOK, cp)
 }
 

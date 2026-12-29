@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { onWailsEvent } from '@/lib/wails';
 import { computeCaps } from './helpers';
 import { useUIStore } from './uiStore';
 import type {
@@ -123,8 +124,12 @@ export interface WorkbenchContextValue {
   currentSessionTitle: string;
   sessionTabs: string[];
   loadSessions: () => Promise<string>;
-  switchSession: (id: string) => Promise<void>;
-  createSession: (title: string, projectId?: string) => Promise<void>;
+  switchSession: (id: string, opts?: { quietError?: boolean }) => Promise<boolean>;
+  createSession: (
+    title: string,
+    projectId?: string,
+    dedupKey?: string
+  ) => Promise<{ id: string; existing: boolean } | null>;
   renameSession: (id: string, title: string) => Promise<void>;
   archiveSession: (id: string, archived: boolean) => Promise<void>;
   moveSession: (sessionId: string, projectId: string) => Promise<void>;
@@ -312,8 +317,19 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       const data = await api.setModel(m);
       setCurrentModel(data.current);
       setModels(data.models || []);
-      setModelsData((prev) => ({ ...prev, current: data.current, models: data.models || prev.models }));
-      toast.success(`已切换模型：${data.current}`);
+      setModelsData((prev) => ({
+        ...prev,
+        current: data.current,
+        models: data.models || prev.models,
+        pending: data.pending,
+        pending_model: data.pending_model,
+      }));
+      if (data.pending) {
+        // 长 run 进行中：后端已排队，任务结束后自动切换，点击不阻塞。
+        toast.info(`当前任务正在执行，模型已排队：任务结束后切换到 ${data.pending_model || m}`);
+      } else {
+        toast.success(`已切换模型：${data.current}`);
+      }
     } catch (e) {
       toast.error('切换模型失败: ' + (e as Error).message);
     }
@@ -517,10 +533,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const switchSession = useCallback(
-    async (id: string) => {
+    async (id: string, opts?: { quietError?: boolean }): Promise<boolean> => {
       if (!id) {
-        toast.error('无法切换：这个对话不存在或已失效');
-        return;
+        if (!opts?.quietError) toast.error('无法切换：这个对话不存在或已失效');
+        return false;
       }
       const seq = ++switchSeqRef.current;
       // 生成中点别的对话（左侧列表 / 铃铛跳转 / 标签页都走这里）：
@@ -529,7 +545,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       if (chatBridgeRef.current?.isBusy()) {
         if (id === currentSessionIdRef.current) {
           toast.info('当前对话正在生成中');
-          return;
+          return true;
         }
         toast.info('已停止当前生成，正在切换对话');
         const outcome = await stopGenerationBeforeSwitch({
@@ -544,14 +560,14 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
             return (bell.running || []).some((t) => t.kind === 'chat');
           },
         });
-        if (seq !== switchSeqRef.current) return; // 已被更新的点击取代
+        if (seq !== switchSeqRef.current) return false; // 已被更新的点击取代
         if (outcome === 'forced') {
           toast.info('生成状态已重置，已为你切换对话');
         }
       }
       try {
         const res = await api.switchSession(id);
-        if (seq !== switchSeqRef.current) return;
+        if (seq !== switchSeqRef.current) return false;
         const nextPid = res.project_id || '';
         setCurrentSessionId(id);
         setActiveProjectId(nextPid);
@@ -569,17 +585,43 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         if (nextPid) {
           void Promise.all([loadFileTree(), loadChanges(), loadWorkspaceFiles()]);
         }
+        return true;
       } catch (e) {
-        toast.error('切换会话失败: ' + (e as Error).message);
+        // 后端长 run 占锁时 409 明确反馈（自动化/定时运行中切换），
+        // 源对话已删除时 404，调用方可据返回值降级新建。
+        if (!opts?.quietError) toast.error('切换会话失败: ' + (e as Error).message);
+        return false;
       }
     },
     [loadProjects, setLeftView]
   );
 
   const createSession = useCallback(
-    async (title: string, projectId?: string) => {
+    async (
+      title: string,
+      projectId?: string,
+      dedupKey?: string
+    ): Promise<{ id: string; existing: boolean } | null> => {
+      // 生成中点新建：与切换一致先停当前生成并明确提示，不被后端
+      // runMu 无限阻塞（旧实现点击几分钟无反应）。自动化/定时长
+      // run 占锁时后端 409，toast 明确说明。
+      if (chatBridgeRef.current?.isBusy()) {
+        toast.info('已停止当前生成，正在新建对话');
+        await stopGenerationBeforeSwitch({
+          isBusy: () => Boolean(chatBridgeRef.current?.isBusy()),
+          stopStream: async () => {
+            chatBridgeRef.current?.stopStreaming?.();
+            await api.stopChatStream();
+          },
+          hasBackendChatRun: async () => {
+            const bell = await api.getBell();
+            return (bell.running || []).some((t) => t.kind === 'chat');
+          },
+        });
+      }
       try {
-        const res = await api.createSession(title || '新会话', projectId);
+        const res = await api.createSession(title || '新会话', projectId, dedupKey);
+        const existing = Boolean(res.existing);
         const nextPid = res.project_id || projectId || '';
         setActiveProjectId(nextPid);
         if (!nextPid) {
@@ -587,14 +629,23 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         }
         await Promise.all([loadSessions(), loadProjects()]);
         setCurrentSessionId(res.id);
-        chatBridgeRef.current?.setEntries([]);
+        if (existing) {
+          // 提醒重复点击复用已建分析对话：加载已有消息跳转，
+          // 不清屏、不重复发送分析指令。
+          await chatBridgeRef.current?.loadMessages(res.id);
+          toast.info('已打开这条提醒之前的分析对话');
+        } else {
+          chatBridgeRef.current?.setEntries([]);
+          toast.success(nextPid ? '已在项目里新建对话' : '已新建对话');
+        }
         chatBridgeRef.current?.clearLiveSteps();
         if (nextPid) {
           void Promise.all([loadFileTree(), loadChanges(), loadWorkspaceFiles()]);
         }
-        toast.success(nextPid ? '已在项目里新建对话' : '已新建对话');
+        return { id: res.id, existing };
       } catch (e) {
         toast.error('创建会话失败: ' + (e as Error).message);
+        return null;
       }
     },
     [loadSessions, loadProjects, setLeftView]
@@ -661,6 +712,22 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const deleteSession = useCallback(
     async (id: string) => {
+      // 删除当前对话且生成中：先停生成再删；删除其它对话时若有
+      // 长 run 占锁，后端 409 明确反馈，不无限阻塞无反应。
+      if (id === currentSessionId && chatBridgeRef.current?.isBusy()) {
+        toast.info('已停止当前生成，正在删除对话');
+        await stopGenerationBeforeSwitch({
+          isBusy: () => Boolean(chatBridgeRef.current?.isBusy()),
+          stopStream: async () => {
+            chatBridgeRef.current?.stopStreaming?.();
+            await api.stopChatStream();
+          },
+          hasBackendChatRun: async () => {
+            const bell = await api.getBell();
+            return (bell.running || []).some((t) => t.kind === 'chat');
+          },
+        });
+      }
       try {
         await api.deleteSession(id);
         const remaining = sessions.filter((s) => s.id !== id);
@@ -813,6 +880,39 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     loadChanges,
     loadFileTree,
   ]);
+
+  // 跨窗口状态同步：其它窗口新建/删除/切换会话、切换模型（含排队
+  // 模型生效）后广播，本窗口刷新列表/模型显示。会话只刷新列表不
+  // 抢当前视图；本窗口当前对话被其它窗口删除时才跟随后端当前。
+  useEffect(() => {
+    const offSessions = onWailsEvent<{ current?: string }>('sessions:update', (payload) => {
+      void (async () => {
+        try {
+          const data = await api.listSessions();
+          const list = data.sessions || [];
+          setSessions(list);
+          const localCurrent = currentSessionIdRef.current;
+          if (localCurrent && !list.some((s) => s.id === localCurrent)) {
+            const next = payload.current || data.current || list[0]?.id || '';
+            if (next && next !== localCurrent) {
+              toast.info('当前对话已在另一个窗口删除，已为你切换');
+              setCurrentSessionId(next);
+              await chatBridgeRef.current?.loadMessages(next);
+            }
+          }
+        } catch {
+          // 刷新失败保持现状，下次事件/手动操作再同步。
+        }
+      })();
+    });
+    const offModels = onWailsEvent('models:update', () => {
+      void loadModels();
+    });
+    return () => {
+      offSessions();
+      offModels();
+    };
+  }, [loadModels]);
 
   const currentSessionTitle = useMemo(() => {
     const found = sessions.find((s) => s.id === currentSessionId);

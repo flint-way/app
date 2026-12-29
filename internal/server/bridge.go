@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/flint-way/app/internal/tools"
 	"net/http"
 	"os"
 	"os/exec"
@@ -606,8 +607,17 @@ func (s *Server) serveDesktopExec(w http.ResponseWriter, r *http.Request) {
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	// 超时整树强杀（Windows Job Object / Unix 进程组），
+	// 防孙进程孤儿与握管道悬挂。
+	tree := tools.PrepareProcessTree(cmd)
+	cmd.WaitDelay = 2 * time.Second
 	start := time.Now()
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		_ = tree.Attach()
+		err = cmd.Wait()
+		tree.Release()
+	}
 	durMs := time.Since(start).Milliseconds()
 
 	exitCode := 0

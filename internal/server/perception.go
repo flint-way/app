@@ -321,7 +321,7 @@ func (s *Server) perceptionClipboardTick(st PerceptionSettings, foregroundApp st
 			s.TriggerProactive("event", "剪贴板出现报错文本", "",
 				"看到你刚复制了一段报错信息，需要我帮你诊断原因并给出修复建议吗？打开 Flintway 把它发给我就行。",
 				"需要帮忙看报错吗？", "")
-			s.SetPetStateActionIfIdle("listening", "复制了报错？点我可以帮你看~", "", "proactive")
+			s.deliverPetBubbleGated("listening", "复制了报错？点我可以帮你看~", "", "proactive")
 		}
 	}
 }
@@ -360,7 +360,7 @@ func (s *Server) perceptionProactiveCheck(st PerceptionSettings, now time.Time) 
 		s.TriggerProactive("event", "长时间停留在同一应用", "",
 			fmt.Sprintf("你已经在 %s 里待了约 %d 分钟，需要我帮忙处理手头的事，或者提醒你起来活动一下吗？", app, mins),
 			"需要帮忙吗？", "")
-		s.SetPetStateActionIfIdle("listening", fmt.Sprintf("在 %s 待了好久啦，需要帮忙吗？", app), "", "proactive")
+		s.deliverPetBubbleGated("listening", fmt.Sprintf("在 %s 待了好久啦，需要帮忙吗？", app), "", "proactive")
 	}
 	if candidate {
 		s.addMemoryCandidate("工作", "工作时常用应用："+app, "perception")

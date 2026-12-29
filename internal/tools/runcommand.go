@@ -1,12 +1,15 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/flint-way/core/platform"
 	"github.com/flint-way/core/tool"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -227,8 +230,25 @@ func (r *RunCommand) Execute(ctx context.Context, argument string) (string, erro
 		WorkDir: workDir,
 		Bypass:  args.BypassSandbox,
 	}, args.Command, cmdArgs...)
-
-	output, err := cmd.CombinedOutput()
+	// 进程树清理：core 在 Windows 上不配置 Job Object，超时只杀根
+	// 进程、孙进程变孤儿；这里统一挂 Job Object/进程组，超时整树
+	// 强杀，WaitDelay 防孙进程握管道悬挂 CombinedOutput。
+	tree := PrepareProcessTree(cmd)
+	cmd.WaitDelay = 2 * time.Second
+	var outBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &outBuf
+	var output []byte
+	var err error
+	if err = cmd.Start(); err == nil {
+		_ = tree.Attach()
+		err = cmd.Wait()
+		tree.Release()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			err = nil // 根已退出，孙进程握管道触发 WaitDelay 且已被回收
+		}
+		output = outBuf.Bytes()
+	}
 	outStr := platform.NormalizeNewlines(string(output))
 	if r.MaxOutput > 0 && len(outStr) > r.MaxOutput {
 		outStr = outStr[:r.MaxOutput] + fmt.Sprintf("\n... [输出过长，已截断至 %d 字符]", r.MaxOutput)

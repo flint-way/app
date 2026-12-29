@@ -417,6 +417,9 @@ export interface ModelsResponse {
   groups?: ModelGroup[];
   persistent?: boolean;
   added?: number;
+  /** run 进行中切模型已排队，当前任务结束后自动应用 */
+  pending?: boolean;
+  pending_model?: string;
 }
 
 export interface ToolDef {

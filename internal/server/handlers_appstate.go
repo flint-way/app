@@ -324,6 +324,7 @@ func (s *Server) handleTaskHistoryAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 // IsQuietNow 判断当前是否处于专注免打扰或夜间免打扰时段。
+// 时钟走 proactiveClock（测试可注入，与 proactive 门控同一时钟）。
 func (s *Server) IsQuietNow() bool {
 	st := s.snapshotAppState()
 	if st.FocusDND {
@@ -332,7 +333,18 @@ func (s *Server) IsQuietNow() bool {
 	if !st.QuietHoursEnabled {
 		return false
 	}
-	return isTimeInQuietWindow(time.Now(), st.QuietStart, st.QuietEnd)
+	return isTimeInQuietWindow(s.proactiveClock(), st.QuietStart, st.QuietEnd)
+}
+
+// proactiveQuietNow 主动投递的完整 quiet 门控：用户专注/夜间设置
+// （IsQuietNow）+ core RuleGate 的固定免打扰 23:00–07:00，与
+// proactiveJudge 同一口径。桌宠气泡、toast 等主动提醒层必须走
+// 这里，旧实现气泡直投旁路 quiet、半夜照样蹦出来打扰。
+func (s *Server) proactiveQuietNow() bool {
+	if s.IsQuietNow() {
+		return true
+	}
+	return isTimeInQuietWindow(s.proactiveClock(), "23:00", "07:00")
 }
 
 func isTimeInQuietWindow(now time.Time, startHHMM, endHHMM string) bool {

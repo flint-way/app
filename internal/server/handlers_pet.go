@@ -158,6 +158,30 @@ func (s *Server) SetPetStateActionNoticeIfIdle(state, bubble, actionSessionID, a
 	}
 }
 
+// deliverPetNoticeBubble 主动提醒气泡的统一门控投递：与 proactive
+// toast 同一 quiet 门控（proactiveQuietNow）。quiet 时段只进铃铛
+// （调用方已 addNotice），气泡不投、桌宠不蹦；返回是否已投递，
+// 调用方据此决定是否安排 idle 复位。后台任务/定时/自动化完成、
+// proactive 投递都必须走这里，禁止直调 SetPetStateActionNoticeIfIdle
+// 旁路门控。用户主动发起的对话完成/审批等待不走这里（非主动打扰）。
+func (s *Server) deliverPetNoticeBubble(state, bubble, actionSessionID, actionKind, noticeID string) bool {
+	if s.proactiveQuietNow() {
+		return false
+	}
+	s.SetPetStateActionNoticeIfIdle(state, bubble, actionSessionID, actionKind, noticeID)
+	return true
+}
+
+// deliverPetBubbleGated 无 notice 的主动建议气泡（感知/剪贴板等）
+// 同样过 quiet 门控。
+func (s *Server) deliverPetBubbleGated(state, bubble, actionSessionID, actionKind string) bool {
+	if s.proactiveQuietNow() {
+		return false
+	}
+	s.SetPetStateActionIfIdle(state, bubble, actionSessionID, actionKind)
+	return true
+}
+
 func (s *Server) setPetState(state, bubble, toolName, detail, actionSessionID, actionKind, actionNoticeID string) {
 	now := time.Now()
 	s.petMu.Lock()
@@ -394,16 +418,26 @@ func (s *Server) handlePetOpen(w http.ResponseWriter, r *http.Request) {
 			sessionID = n.SourceConversationID
 		}
 	}
+	// 源对话已删除：降级为无源路由（前端新建对话分析并提示），
+	// 绝不把用户带到不存在的会话死路。审批跳转不降级（审批卡
+	// 在当前窗口停靠区，session 只是定位辅助）。
+	sourceDeleted := false
+	if sessionID != "" && kind != "approval" && !s.sessionExists(sessionID) {
+		sourceDeleted = true
+		sessionID = ""
+	}
 	s.callHost("window.showMain", nil)
 	s.emitWailsEvent("app:navigate", map[string]any{
-		"session_id": sessionID,
-		"kind":       kind,
-		"notice_id":  noticeID,
+		"session_id":     sessionID,
+		"kind":           kind,
+		"notice_id":      noticeID,
+		"source_deleted": sourceDeleted,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"session_id": sessionID,
-		"kind":       kind,
-		"notice_id":  noticeID,
+		"ok":             true,
+		"session_id":     sessionID,
+		"kind":           kind,
+		"notice_id":      noticeID,
+		"source_deleted": sourceDeleted,
 	})
 }

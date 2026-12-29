@@ -61,20 +61,29 @@ func (s *Server) initScheduler() {
 		if s.agent != nil {
 			sessionID = s.agent.CurrentSessionID()
 		}
-		// 铃铛运行态（kind=schedule）；取消走 agent 硬中断。
+		// 铃铛运行态（kind=schedule）；取消定向本轮 runID：已结束
+		// 返回 false 不误杀，排队中只取消自己 ctx 不 Interrupt
+		// 正在跑的其它 run（见 interruptRun）。
+		runID := fmt.Sprintf("schedule_%s_%d", job.ID, time.Now().UnixNano())
+		tok := &runToken{id: runID}
+		runCtx = withRunID(runCtx, runID)
 		unregisterBell := s.registerBellRun(BellRunning{
-			ID:        fmt.Sprintf("schedule_%s_%d", job.ID, time.Now().UnixNano()),
+			ID:        runID,
 			Title:     truncateRunes(job.Name, 60),
 			Kind:      "schedule",
 			SessionID: sessionID,
 		}, func() bool {
-			cancel()
-			if s.agent != nil {
-				return s.agent.Interrupt("铃铛取消定时任务")
+			if tok.done.Load() {
+				return false
 			}
+			cancel()
+			s.interruptRun(runID, "铃铛取消定时任务")
 			return true
 		})
-		defer unregisterBell()
+		defer func() {
+			tok.finish()
+			unregisterBell()
+		}()
 		started := time.Now()
 		// 自动化 direct 配方（晨报/下载建议）本地聚合，无需模型；
 		// 其余任务 agent 带当前会话记忆后台跑。
@@ -107,14 +116,16 @@ func (s *Server) initScheduler() {
 		}
 		if err == nil {
 			n := s.addNoticeOpts(noticeOptions{Kind: "schedule_done", Title: "定时任务完成：" + job.Name, Body: summary})
-			s.SetPetStateActionNoticeIfIdle("celebrating", "定时任务完成："+truncateRunes(job.Name, 30), "", "schedule", n.ID)
-			s.SchedulePetIdleReset(4 * time.Second)
+			if s.deliverPetNoticeBubble("celebrating", "定时任务完成："+truncateRunes(job.Name, 30), "", "schedule", n.ID) {
+				s.SchedulePetIdleReset(4 * time.Second)
+			}
 			s.triggerProactiveTaskDone("schedule:"+job.ID+":"+fmt.Sprint(time.Now().Unix()),
 				"定时任务完成："+job.Name+"。"+summary, nil)
 		} else {
 			n := s.addNoticeOpts(noticeOptions{Kind: "schedule_failed", Title: "定时任务失败：" + job.Name, Body: summary})
-			s.SetPetStateActionNoticeIfIdle("confused", "定时任务失败："+truncateRunes(job.Name, 30), "", "schedule", n.ID)
-			s.SchedulePetIdleReset(4 * time.Second)
+			if s.deliverPetNoticeBubble("confused", "定时任务失败："+truncateRunes(job.Name, 30), "", "schedule", n.ID) {
+				s.SchedulePetIdleReset(4 * time.Second)
+			}
 			s.triggerProactiveTaskDone("schedule:"+job.ID+":"+fmt.Sprint(time.Now().Unix()),
 				"定时任务失败："+job.Name, err)
 		}

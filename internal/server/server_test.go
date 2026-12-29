@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	agent2 "github.com/flint-way/core/agent"
 	"github.com/flint-way/app/internal/tools"
+	agent2 "github.com/flint-way/core/agent"
 )
 
 func TestServerRoutesAndStaticAssets(t *testing.T) {
@@ -1301,7 +1301,9 @@ func TestServerConcurrentWorkDirAndStreamRace(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
-			if rec.Code != http.StatusOK {
+			// 跨窗口守卫：并发 stream 只允许一条运行，其余明确
+			// 409 chat_busy（旧实现排队但覆盖 chat 登记、停止误伤）。
+			if rec.Code != http.StatusOK && rec.Code != http.StatusConflict {
 				t.Errorf("POST /api/chat/stream status = %d", rec.Code)
 			}
 		}()

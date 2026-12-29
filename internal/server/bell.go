@@ -238,19 +238,17 @@ func (s *Server) registerBellRun(info BellRunning, cancel func() bool) func() {
 // bellState 组装当前铃铛状态（running 新->旧按开始时间倒序，notices 新->旧）。
 func (s *Server) bellState() BellState {
 	running := []BellRunning{}
-	if s.agent != nil && s.agent.Tasks != nil {
-		for _, t := range s.agent.Tasks.List() {
-			if t.State != agent2.TaskRunning {
-				continue
-			}
-			running = append(running, BellRunning{
-				ID:        t.ID,
-				Title:     truncateRunes(t.Command, 80),
-				Kind:      "task",
-				Status:    "running",
-				StartedAt: t.StartedAt.UnixMilli(),
-			})
+	for _, t := range s.backgroundTaskList() {
+		if t.State != agent2.TaskRunning {
+			continue
 		}
+		running = append(running, BellRunning{
+			ID:        t.ID,
+			Title:     truncateRunes(t.Command, 80),
+			Kind:      "task",
+			Status:    "running",
+			StartedAt: t.StartedAt.UnixMilli(),
+		})
 	}
 	b := s.bell()
 	b.mu.Lock()
@@ -336,11 +334,13 @@ func (s *Server) emitBellUpdate() {
 }
 
 // cancelBellRun 取消一条运行中任务：后台任务走 Tasks.Kill，
-// chat/proactive/schedule 走登记的 cancel。返回是否找到并执行取消。
-func (s *Server) cancelBellRun(id string) bool {
+// chat/proactive/schedule 走登记的定向 cancel（闭包内校验
+// runID/token，目标已结束或已切换到新 run 时不误杀当前运行）。
+// 返回是否取消成功及失败原因（供前端明确提示，绝不静默）。
+func (s *Server) cancelBellRun(id string) (bool, string) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return false
+		return false, "任务不存在或不可取消"
 	}
 	b := s.bell()
 	b.mu.Lock()
@@ -348,17 +348,20 @@ func (s *Server) cancelBellRun(id string) bool {
 	b.mu.Unlock()
 	if ok {
 		if entry.cancel == nil {
-			return false
+			return false, "该任务不可取消"
 		}
-		return entry.cancel()
-	}
-	if s.agent != nil && s.agent.Tasks != nil {
-		if err := s.agent.Tasks.Kill(id); err == nil {
-			s.emitBellUpdate()
-			return true
+		if entry.cancel() {
+			return true, ""
 		}
+		// 定向校验未通过：目标 run 已结束/已切换，未动当前运行。
+		s.emitBellUpdate()
+		return false, "该任务已结束或已切换到新的运行，未取消当前运行"
 	}
-	return false
+	if err := s.killBackgroundTask(id); err == nil {
+		s.emitBellUpdate()
+		return true, ""
+	}
+	return false, "任务不存在或已结束，未取消当前运行"
 }
 
 // ---------------------------------------------------------------------------
@@ -384,10 +387,7 @@ func (s *Server) startBellWatcher(ctx context.Context) {
 }
 
 func (s *Server) pollBackgroundTasks() {
-	if s.agent == nil || s.agent.Tasks == nil {
-		return
-	}
-	tasks := s.agent.Tasks.List()
+	tasks := s.backgroundTaskList()
 	b := s.bell()
 	type finished struct {
 		info agent2.TaskInfo
@@ -395,6 +395,17 @@ func (s *Server) pollBackgroundTasks() {
 	var done []finished
 	runningChanged := false
 	b.mu.Lock()
+	// 任务表回收后 id 消失：同步清理 watcher 记录，防 seen/noticed 无界增长。
+	present := make(map[string]bool, len(tasks))
+	for _, t := range tasks {
+		present[t.ID] = true
+	}
+	for id := range b.seenTask {
+		if !present[id] {
+			delete(b.seenTask, id)
+			delete(b.noticed, id)
+		}
+	}
 	for _, t := range tasks {
 		prev, seen := b.seenTask[t.ID]
 		b.seenTask[t.ID] = t.State
@@ -438,14 +449,16 @@ func (s *Server) onBackgroundTaskFinished(t agent2.TaskInfo) {
 	case agent2.TaskExited:
 		if t.ExitCode == 0 {
 			n := s.addNoticeOpts(noticeOptions{Kind: "task_done", Title: "后台任务已完成", Body: cmd, DedupKey: "task:" + t.ID + ":done"})
-			s.SetPetStateActionNoticeIfIdle("celebrating", "后台任务搞定啦："+cmd, sessionID, "task", n.ID)
-			s.SchedulePetIdleReset(4 * time.Second)
+			if s.deliverPetNoticeBubble("celebrating", "后台任务搞定啦："+cmd, sessionID, "task", n.ID) {
+				s.SchedulePetIdleReset(4 * time.Second)
+			}
 			s.triggerProactiveTaskDone(t.ID, fmt.Sprintf("后台任务已完成：%s", cmd), nil)
 		} else {
 			body := fmt.Sprintf("%s（退出码 %d）", cmd, t.ExitCode)
 			n := s.addNoticeOpts(noticeOptions{Kind: "task_failed", Title: "后台任务失败", Body: body, DedupKey: "task:" + t.ID + ":failed"})
-			s.SetPetStateActionNoticeIfIdle("confused", "后台任务失败了："+cmd, sessionID, "task", n.ID)
-			s.SchedulePetIdleReset(4 * time.Second)
+			if s.deliverPetNoticeBubble("confused", "后台任务失败了："+cmd, sessionID, "task", n.ID) {
+				s.SchedulePetIdleReset(4 * time.Second)
+			}
 			s.triggerProactiveTaskDone(t.ID, "后台任务失败："+body, fmt.Errorf("exit code %d", t.ExitCode))
 		}
 	case agent2.TaskFailed:
@@ -454,8 +467,9 @@ func (s *Server) onBackgroundTaskFinished(t agent2.TaskInfo) {
 			body += "（" + truncateRunes(t.Error, 120) + "）"
 		}
 		n := s.addNoticeOpts(noticeOptions{Kind: "task_failed", Title: "后台任务失败", Body: body, DedupKey: "task:" + t.ID + ":failed"})
-		s.SetPetStateActionNoticeIfIdle("confused", "后台任务失败了："+cmd, sessionID, "task", n.ID)
-		s.SchedulePetIdleReset(4 * time.Second)
+		if s.deliverPetNoticeBubble("confused", "后台任务失败了："+cmd, sessionID, "task", n.ID) {
+			s.SchedulePetIdleReset(4 * time.Second)
+		}
 		s.triggerProactiveTaskDone(t.ID, "后台任务失败："+body, fmt.Errorf("%s", t.Error))
 	case agent2.TaskKilled:
 		// 用户主动取消（铃铛/任务面板）不算失败提醒，只刷新铃铛。
@@ -473,8 +487,9 @@ func (s *Server) handleBellGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBellTaskCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.cancelBellRun(id) {
-		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "任务不存在或不可取消"})
+	ok, reason := s.cancelBellRun(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": reason})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cancelled": id})

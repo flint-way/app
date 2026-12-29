@@ -24,6 +24,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/flint-way/app/internal/tools"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -418,7 +419,15 @@ func probeStdioFailure(ctx context.Context, cmd stdioCommand, env []string) (std
 	stdout := &boundedBuffer{limit: 8 * 1024}
 	c.Stderr = stderr
 	c.Stdout = stdout
-	err := c.Run()
+	// 探针超时整树强杀，防 npx/uvx 孙进程孤儿。
+	tree := tools.PrepareProcessTree(c)
+	c.WaitDelay = 2 * time.Second
+	err := c.Start()
+	if err == nil {
+		_ = tree.Attach()
+		err = c.Wait()
+		tree.Release()
+	}
 	stderrText = strings.TrimSpace(decodeConsoleOutput(stderr.buf.Bytes()))
 	switch {
 	case probeCtx.Err() == context.DeadlineExceeded:

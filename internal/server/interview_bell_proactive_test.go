@@ -77,7 +77,7 @@ func TestInterviewModelFlow(t *testing.T) {
 
 	// 回答一题后模拟中断：新 service 从同一持久化文件恢复续问。
 	code, resp = postJSON(t, h, "/api/interview/answer", map[string]any{
-		"interview_id": ivID, "value": "personal",
+		"interview_id": ivID, "decision_id": "who", "value": "personal",
 	})
 	if code != http.StatusOK || resp["stage"] != "questioning" {
 		t.Fatalf("answer code=%d resp=%v", code, resp)
@@ -119,12 +119,12 @@ func TestInterviewModelFlow(t *testing.T) {
 
 	// 错误映射：不存在 404，阶段冲突 409，空 goal 400。
 	if code, _ := postJSON(t, h, "/api/interview/answer", map[string]any{
-		"interview_id": "nope", "value": "x",
+		"interview_id": "nope", "decision_id": "who", "value": "x",
 	}); code != http.StatusNotFound {
 		t.Fatalf("不存在会话应 404, got %d", code)
 	}
 	if code, _ := postJSON(t, h, "/api/interview/answer", map[string]any{
-		"interview_id": ivID, "value": "x",
+		"interview_id": ivID, "decision_id": "storage", "value": "x",
 	}); code != http.StatusConflict {
 		t.Fatalf("ready 后 answer 应 409, got %d", code)
 	}

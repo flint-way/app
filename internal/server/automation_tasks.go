@@ -614,18 +614,27 @@ func (s *Server) runAutomationTask(ctx context.Context, t AutomationTask, trigge
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	// 定向取消：token 已结束返回 false 不误杀；排队中只取消自己
+	// ctx，interruptRun 校验 active runID 后才硬中断。
+	runID := fmt.Sprintf("automation_%s_%d", t.ID, started.UnixNano())
+	tok := &runToken{id: runID}
+	runCtx = withRunID(runCtx, runID)
 	unregister := s.registerBellRun(BellRunning{
-		ID:    fmt.Sprintf("automation_%s_%d", t.ID, started.UnixNano()),
+		ID:    runID,
 		Title: truncateRunes(t.Name, 60),
 		Kind:  "schedule",
 	}, func() bool {
-		cancel()
-		if s.agent != nil {
-			return s.agent.Interrupt("铃铛取消自动化任务")
+		if tok.done.Load() {
+			return false
 		}
+		cancel()
+		s.interruptRun(runID, "铃铛取消自动化任务")
 		return true
 	})
-	defer unregister()
+	defer func() {
+		tok.finish()
+		unregister()
+	}()
 
 	prompt := t.Prompt
 	if strings.Contains(prompt, "{{content}}") {
@@ -669,14 +678,16 @@ func (s *Server) runAutomationTask(ctx context.Context, t AutomationTask, trigge
 	// 投递：与定时 runner 同款（铃铛 + 桌宠 + 门控 toast/对话流）。
 	if runErr == nil {
 		n := s.addNoticeOpts(noticeOptions{Kind: "schedule_done", Title: "自动化完成：" + t.Name, Body: summary})
-		s.SetPetStateActionNoticeIfIdle("celebrating", "自动化完成："+truncateRunes(t.Name, 30), "", "schedule", n.ID)
-		s.SchedulePetIdleReset(4 * time.Second)
+		if s.deliverPetNoticeBubble("celebrating", "自动化完成："+truncateRunes(t.Name, 30), "", "schedule", n.ID) {
+			s.SchedulePetIdleReset(4 * time.Second)
+		}
 		s.triggerProactiveTaskDone("automation:"+t.ID+":"+fmt.Sprint(started.Unix()),
 			"自动化完成："+t.Name+"。"+summary, nil)
 	} else {
 		n := s.addNoticeOpts(noticeOptions{Kind: "schedule_failed", Title: "自动化失败：" + t.Name, Body: summary})
-		s.SetPetStateActionNoticeIfIdle("confused", "自动化失败："+truncateRunes(t.Name, 30), "", "schedule", n.ID)
-		s.SchedulePetIdleReset(4 * time.Second)
+		if s.deliverPetNoticeBubble("confused", "自动化失败："+truncateRunes(t.Name, 30), "", "schedule", n.ID) {
+			s.SchedulePetIdleReset(4 * time.Second)
+		}
 		s.triggerProactiveTaskDone("automation:"+t.ID+":"+fmt.Sprint(started.Unix()),
 			"自动化失败："+t.Name, runErr)
 	}

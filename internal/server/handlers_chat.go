@@ -179,27 +179,52 @@ func (s *Server) handleChatStop(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// StopChatRun 停止当前 chat stream（HTTP stop / 铃铛取消 / Wails
-// StopChatStream 共用）。返回是否确实有运行被中断。
+// StopChatRun 停止当前 chat stream（HTTP stop / Wails
+// StopChatStream 共用，用户显式点停止）。返回是否确实有运行被中断。
 func (s *Server) StopChatRun(reason string) bool {
 	s.chatRunMu.Lock()
+	id := s.chatRunID
+	s.chatRunMu.Unlock()
+	if id == "" {
+		return false
+	}
+	return s.StopChatRunID(id, reason)
+}
+
+// StopChatRunID 定向停止指定 chat run（铃铛取消用）：登记的
+// chatRunID 与目标不一致（目标已结束、已是另一轮对话）时不做
+// 任何动作返回 false，绝不误杀后来者。硬中断同样经
+// interruptRun 校验 active run——本轮 chat 还在排队等
+// agentRunMu 时只取消自己的 ctx，不 Interrupt 正在跑的
+// 定时/自动化任务。
+func (s *Server) StopChatRunID(expectedID, reason string) bool {
+	s.chatRunMu.Lock()
+	if expectedID == "" || s.chatRunID != expectedID {
+		s.chatRunMu.Unlock()
+		return false
+	}
 	cancel := s.chatRunCancel
 	s.chatRunMu.Unlock()
-	stopped := false
-	if cancel != nil {
-		cancel()
-		stopped = true
-		// 仅当确有 chat 运行登记时才硬中断 agent，避免误伤正在跑的
-		// 定时任务/proactive 运行（它们各自有取消路径）。
-		if s.agent != nil {
-			s.agent.Interrupt(reason)
-		}
+	if cancel == nil {
+		return false
 	}
-	if stopped {
-		s.SetPetState("idle", "已停止", "", "")
-		s.SchedulePetIdleReset(2 * time.Second)
+	cancel()
+	s.interruptRun(expectedID, reason)
+	s.SetPetState("idle", "已停止", "", "")
+	s.SchedulePetIdleReset(2 * time.Second)
+	return true
+}
+
+// chatRunActive 返回当前登记的 chat run id 与其 ctx 是否已取消
+// （停止 unwind 中）。跨窗口守卫：已有未取消的 chat 运行时新
+// stream 应明确报错，而不是悄悄停掉另一窗口的生成。
+func (s *Server) chatRunActive() (id string, cancelled bool) {
+	s.chatRunMu.Lock()
+	defer s.chatRunMu.Unlock()
+	if s.chatRunID == "" {
+		return "", false
 	}
-	return stopped
+	return s.chatRunID, s.chatRunCtx != nil && s.chatRunCtx.Err() != nil
 }
 
 func (s *Server) handleChatQueueClear(w http.ResponseWriter, r *http.Request) {
@@ -223,6 +248,15 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.agent.ApiKey == "" || s.agent.BaseUrl == "" || s.agent.Model == "" {
 		http.Error(w, "未配置 BASE_URL / API_KEY / MODEL 环境变量", http.StatusBadRequest)
+		return
+	}
+	// 跨窗口守卫：已有未取消的 chat 运行（可能在另一窗口）时明确
+	// 409，不覆盖登记、不误停对方；已取消的 unwind 中运行放行排队。
+	if id, cancelled := s.chatRunActive(); id != "" && !cancelled {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok": false, "busy": true, "code": "chat_busy",
+			"error": "已有对话正在生成中（可能在另一个窗口），请等它完成或先停止",
+		})
 		return
 	}
 
@@ -381,24 +415,29 @@ func (s *Server) runChatStream(
 	defer cancel()
 
 	// 登记铃铛运行态（kind=chat，可经铃铛/POST /api/chat/stop 取消）。
+	// 铃铛取消定向本轮 chatRunID：本轮已结束/已切换到新一轮时
+	// StopChatRunID 校验不匹配直接返回 false，绝不误杀后来者。
 	runStarted := time.Now()
 	chatRunID := fmt.Sprintf("chat_%d", streamID)
+	ctx = withRunID(ctx, chatRunID)
 	s.chatRunMu.Lock()
 	s.chatRunID = chatRunID
 	s.chatRunCancel = cancel
+	s.chatRunCtx = ctx
 	s.chatRunMu.Unlock()
 	unregisterBell := s.registerBellRun(BellRunning{
 		ID:        chatRunID,
 		Title:     truncateRunes(message, 60),
 		Kind:      "chat",
 		SessionID: s.agent.CurrentSessionID(),
-	}, func() bool { return s.StopChatRun("铃铛取消") })
+	}, func() bool { return s.StopChatRunID(chatRunID, "铃铛取消") })
 	defer func() {
 		unregisterBell()
 		s.chatRunMu.Lock()
 		if s.chatRunID == chatRunID {
 			s.chatRunID = ""
 			s.chatRunCancel = nil
+			s.chatRunCtx = nil
 		}
 		s.chatRunMu.Unlock()
 	}()

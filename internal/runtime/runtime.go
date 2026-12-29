@@ -51,7 +51,9 @@ func parseEnvIntDefault(key string, def int) int {
 	return n
 }
 
-func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
+// NewAgent 构造 agent 并返回 app 侧后台任务管理器（进程树清理与
+// 任务表回收见 tools.BackgroundTasks；调用方须交给 server 关闭）。
+func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, *tools.BackgroundTasks, error) {
 	_ = godotenv.Load()
 
 	ag := agent2.NewAgent()
@@ -199,10 +201,14 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 		&tools.PCDocumentWriteTool{},
 		&tools.PCSceneMacroTool{},
 	}
+	// 后台任务用 app 侧管理器替代 core 工具：Windows Job Object /
+	// Unix 进程组整树清理 + 终态任务表回收（core 版 Windows 只杀
+	// 根进程、任务表无界）。工具名/schema 与 core 一致。
+	bgTasks := tools.NewBackgroundTasks()
 	if runCmd.AllowShell {
 		standardTools = append(standardTools,
-			agent2.NewRunBackgroundTaskTool(ag),
-			agent2.NewManageTaskTool(ag),
+			&tools.RunBackgroundTaskTool{Tasks: bgTasks, WorkDir: func() string { return ag.WorkDir }},
+			&tools.ManageTaskTool{Tasks: bgTasks},
 		)
 	}
 	for _, t := range standardTools {
@@ -222,7 +228,7 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, error) {
 	ag.EnableModelFailover(60 * time.Second)
 	ag.EnableOTLPFromEnv()
 	ag.Hooks = agent2.NewHookEngine(ag.WorkDir, agent2.LoadHooksConfig(ag.WorkDir))
-	return ag, nil
+	return ag, bgTasks, nil
 }
 
 // applySystemPrompt 组装系统提示：默认桌面提示，或用户 SYSTEM_PROMPT

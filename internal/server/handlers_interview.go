@@ -12,7 +12,10 @@ package server
 //	     direct 且不调用模型。
 //	POST /api/interview/start      {goal, session_id}（兼容旧客户端：
 //	     强制进入访谈，问题仍由模型动态生成）
-//	POST /api/interview/answer     {interview_id, value}
+//	POST /api/interview/answer     {interview_id, decision_id, value}
+//	                               decision_id 必须与当前问题一致：重复提交
+//	                               同题同值幂等返回当前视图，答错题 409。
+//	POST /api/interview/view       {interview_id} -> 当前视图（409 后刷新）
 //	POST /api/interview/just-do-it {interview_id}
 //	  -> {interview_id, stage, question?, sheet?, plan?, reason?, session_id?}
 //	     question = {decision_id, question, why, options:[{id,label,
@@ -48,6 +51,17 @@ var (
 	errInterviewNotFound = errors.New("访谈会话不存在或已过期")
 	errInterviewInvalid  = errors.New("访谈请求参数不合法")
 )
+
+// interviewStaleAnswerError 表示 decision_id 与当前问题不匹配
+// （重复提交改值/答错题，HTTP 409）：答案未被记到别的题上。
+type interviewStaleAnswerError struct{ CurrentDecisionID string }
+
+func (e *interviewStaleAnswerError) Error() string {
+	if e.CurrentDecisionID != "" {
+		return "该题已提交或问题已更新，未把答案记到别的题上，请按当前问题重新作答"
+	}
+	return "该题已提交，访谈已进入下一阶段"
+}
 
 // interviewConflictError 表示当前阶段不允许该操作（HTTP 409）。
 type interviewConflictError struct{ Stage string }
@@ -589,6 +603,11 @@ func (svc *interviewService) viewLocked(ctx context.Context, entry *interviewEnt
 	}
 	resp.Sheet = sess.Sheet
 	resp.Plan = sess.Plan
+	if sess.Stage == interview.StageReady {
+		// 幂等重复提交/view 刷新拿到 ready 时也带执行指令，
+		// 前端可直接执行不卡在空卡片。
+		resp.ExecutionPrompt = buildExecutionPrompt(sess)
+	}
 	return resp, nil
 }
 
@@ -689,9 +708,20 @@ func unstickPlanning(entry *interviewEntry) {
 	}
 }
 
-func (svc *interviewService) answer(ctx context.Context, id, value string) (interviewResponse, error) {
-	if strings.TrimSpace(value) == "" {
+// answer 提交一题答案。decisionID 幂等校验（防重复提交答错题）：
+//   - decisionID 已答且 value 相同：重复提交，幂等返回当前视图，
+//     绝不把同一答案再记到下一题；
+//   - decisionID 已答但 value 不同 / 不是当前题：409 stale，
+//     答案不落任何题，前端刷新当前问题后重答；
+//   - decisionID 为空：400（旧客户端无幂等保护，明确拒绝）。
+func (svc *interviewService) answer(ctx context.Context, id, decisionID, value string) (interviewResponse, error) {
+	value = strings.TrimSpace(value)
+	decisionID = strings.TrimSpace(decisionID)
+	if value == "" {
 		return interviewResponse{}, fmt.Errorf("%w: value 不能为空", errInterviewInvalid)
+	}
+	if decisionID == "" {
+		return interviewResponse{}, fmt.Errorf("%w: decision_id 不能为空（请刷新问题后重新作答）", errInterviewInvalid)
 	}
 	entry := svc.get(id)
 	if entry == nil {
@@ -699,12 +729,43 @@ func (svc *interviewService) answer(ctx context.Context, id, value string) (inte
 	}
 	entry.mu.Lock()
 	unstickPlanning(entry)
+	// 已答题判定（含持久化恢复的 Answers）：同值幂等、异值 stale。
+	if prev, answered := entry.session.Answers[decisionID]; answered {
+		if prev.Value == value {
+			resp, err := svc.viewLocked(ctx, entry)
+			entry.mu.Unlock()
+			if err != nil {
+				return interviewResponse{}, err
+			}
+			return resp, nil
+		}
+		currentID := svc.currentDecisionIDLocked(ctx, entry)
+		entry.mu.Unlock()
+		return interviewResponse{}, &interviewStaleAnswerError{CurrentDecisionID: currentID}
+	}
 	if entry.session.Stage != interview.StageQuestioning {
 		stage := string(entry.session.Stage)
 		entry.mu.Unlock()
 		return interviewResponse{}, &interviewConflictError{Stage: stage}
 	}
-	err := entry.session.Answer(strings.TrimSpace(value))
+	// 当前题校验：decisionID 必须是正在问的这道题。
+	q, err := entry.session.Next(ctx)
+	if err != nil {
+		entry.mu.Unlock()
+		return interviewResponse{}, err
+	}
+	if q == nil {
+		// 问完自动出计划转 confirming：本次提交无题可答。
+		stage := string(entry.session.Stage)
+		entry.mu.Unlock()
+		return interviewResponse{}, &interviewConflictError{Stage: stage}
+	}
+	if q.Decision.ID != decisionID {
+		currentID := q.Decision.ID
+		entry.mu.Unlock()
+		return interviewResponse{}, &interviewStaleAnswerError{CurrentDecisionID: currentID}
+	}
+	err = entry.session.Answer(value)
 	if err != nil {
 		// 上一轮答完后计划生成失败：答案已落盘，本次提交视为重试出计划。
 		err = entry.session.JustDoIt(ctx)
@@ -713,6 +774,36 @@ func (svc *interviewService) answer(ctx context.Context, id, value string) (inte
 	if err == nil {
 		resp, err = svc.viewLocked(ctx, entry)
 	}
+	entry.mu.Unlock()
+	if err != nil {
+		return interviewResponse{}, err
+	}
+	svc.persist()
+	return resp, nil
+}
+
+// currentDecisionIDLocked 返回当前待答题 id（非 questioning 时为空）。
+// 须持有 entry.mu。Next 在问完时会生成计划转阶段，此处仅 questioning 调用。
+func (svc *interviewService) currentDecisionIDLocked(ctx context.Context, entry *interviewEntry) string {
+	if entry.session.Stage != interview.StageQuestioning {
+		return ""
+	}
+	q, err := entry.session.Next(ctx)
+	if err != nil || q == nil {
+		return ""
+	}
+	return q.Decision.ID
+}
+
+// view 返回当前访谈视图（answer 409 后前端刷新当前问题用）。
+func (svc *interviewService) view(ctx context.Context, id string) (interviewResponse, error) {
+	entry := svc.get(id)
+	if entry == nil {
+		return interviewResponse{}, errInterviewNotFound
+	}
+	entry.mu.Lock()
+	unstickPlanning(entry)
+	resp, err := svc.viewLocked(ctx, entry)
 	entry.mu.Unlock()
 	if err != nil {
 		return interviewResponse{}, err
@@ -799,7 +890,13 @@ func buildExecutionPrompt(sess *interview.Session) string {
 
 func writeInterviewError(w http.ResponseWriter, err error) {
 	var conflict *interviewConflictError
+	var stale *interviewStaleAnswerError
 	switch {
+	case errors.As(err, &stale):
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": err.Error(), "code": "stale_decision",
+			"current_decision_id": stale.CurrentDecisionID,
+		})
 	case errors.Is(err, errInterviewNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 	case errors.Is(err, errInterviewInvalid):
@@ -849,13 +946,30 @@ func (s *Server) handleInterviewStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleInterviewAnswer(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		InterviewID string `json:"interview_id"`
+		DecisionID  string `json:"decision_id"`
 		Value       string `json:"value"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	resp, err := s.interviews().answer(r.Context(), req.InterviewID, req.Value)
+	resp, err := s.interviews().answer(r.Context(), req.InterviewID, req.DecisionID, req.Value)
+	if err != nil {
+		writeInterviewError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleInterviewView(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		InterviewID string `json:"interview_id"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	resp, err := s.interviews().view(r.Context(), req.InterviewID)
 	if err != nil {
 		writeInterviewError(w, err)
 		return

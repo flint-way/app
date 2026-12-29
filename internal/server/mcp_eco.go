@@ -521,7 +521,7 @@ func (e *mcpEcoState) probeServer(serverID string) {
 		return
 	}
 	// 连接已断：关闭旧 client，状态置 error，安排退避重连。
-	e.srv.markMCPDisconnected(serverID, err)
+	e.srv.markMCPDisconnected(serverID, cli, err)
 	e.mu.Lock()
 	h = e.healthLocked(serverID)
 	h.LastError = err.Error()
@@ -531,15 +531,18 @@ func (e *mcpEcoState) probeServer(serverID string) {
 	e.srv.emitMCPStatus(serverID, e.srv.mcpServerName(serverID), "error", err.Error(), 0)
 }
 
-func (s *Server) markMCPDisconnected(id string, err error) {
+// markMCPDisconnected 标记断开：仅当当前 client 仍是被探测的那个
+// 才生效——探测期间用户已重启/重连时，旧连接的失败不能误杀新连接。
+func (s *Server) markMCPDisconnected(id string, cli coremcp.Client, err error) {
 	s.mcpMu.Lock()
-	defer s.mcpMu.Unlock()
-	if rt, ok := s.mcpClients[id]; ok && rt != nil {
-		if rt.client != nil {
-			_ = rt.client.Close()
-		}
-		s.mcpClients[id] = &mcpRuntimeEntry{status: "error", errMsg: err.Error(), tools: rt.tools, serverName: rt.serverName}
+	rt, ok := s.mcpClients[id]
+	if !ok || rt == nil || rt.client != cli {
+		s.mcpMu.Unlock()
+		return
 	}
+	s.mcpClients[id] = &mcpRuntimeEntry{status: "error", errMsg: err.Error(), tools: rt.tools, serverName: rt.serverName}
+	s.mcpMu.Unlock()
+	closeMCPClientBounded(cli)
 }
 
 func (s *Server) mcpServerName(id string) string {

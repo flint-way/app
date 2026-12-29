@@ -6,6 +6,9 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/flint-way/app/internal/runtime"
 	"github.com/flint-way/app/internal/server"
@@ -32,7 +35,7 @@ func main() {
 		opts.WorkDir = dir
 	}
 
-	ag, err := runtime.NewAgent(context.Background(), opts)
+	ag, bgTasks, err := runtime.NewAgent(context.Background(), opts)
 	if err != nil {
 		log.Fatalf("初始化 Agent 失败: %v", err)
 	}
@@ -43,7 +46,7 @@ func main() {
 		log.Fatalf("加载嵌入前端资源失败: %v", err)
 	}
 	srv := server.New(ag, "desktop")
-	defer srv.Close()
+	srv.SetBackgroundTasks(bgTasks)
 
 	url := "/"
 	host := &desktopHost{cfg: cfg, srv: srv, url: url}
@@ -138,11 +141,9 @@ func main() {
 		func() { _, _ = host.Call("window.quickbar", nil) },
 		func() { _, _ = host.Call("window.quickbar", map[string]any{"mode": "clipboard"}) },
 	)
-	defer stopHotkey()
 
 	// 后台智能伴侣监听：剪贴板感知 + 自动归档目录巡检 + 桌宠空闲打盹
 	bgCtx, bgCancel := context.WithCancel(context.Background())
-	defer bgCancel()
 	srv.StartClipboardWatcherWithSource(bgCtx, func() (string, string) {
 		if app.Clipboard == nil {
 			return "", ""
@@ -219,7 +220,25 @@ func main() {
 		win.Focus()
 	})
 
-	if err := app.Run(); err != nil {
-		log.Fatal(err)
+	// 系统信号（终端 Ctrl+C / kill）走与托盘退出相同的优雅关闭，
+	// 不直接消亡留孤儿子进程。
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		host.quitting.Store(true)
+		app.Quit()
+	}()
+
+	runErr := app.Run()
+
+	// 优雅关闭（有界）：停常驻监听与热键，关 agent/后台任务整树/
+	// MCP 子进程；超时阶段放弃等待强行退出。不能用 log.Fatal 跳过。
+	bgCancel()
+	stopHotkey()
+	srv.Shutdown(10 * time.Second)
+	if runErr != nil {
+		log.Printf("应用运行错误: %v", runErr)
+		os.Exit(1)
 	}
 }

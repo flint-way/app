@@ -137,10 +137,14 @@ func (s *Server) ensureSessionMetaLocked() {
 	if s.sessProjects == nil {
 		s.sessProjects = make(map[string]string)
 	}
+	if s.sessNoticeSessions == nil {
+		s.sessNoticeSessions = make(map[string]string)
+	}
 	var meta struct {
 		Archived        []string          `json:"archived"`
 		Pinned          []string          `json:"pinned"`
 		SessionProjects map[string]string `json:"session_projects"`
+		NoticeSessions  map[string]string `json:"notice_sessions"`
 	}
 	if !s.loadJSONFile(s.sessionMetaPath(), &meta) {
 		return
@@ -158,6 +162,11 @@ func (s *Server) ensureSessionMetaLocked() {
 	for sid, pid := range meta.SessionProjects {
 		if strings.TrimSpace(sid) != "" && strings.TrimSpace(pid) != "" {
 			s.sessProjects[sid] = strings.TrimSpace(pid)
+		}
+	}
+	for nid, sid := range meta.NoticeSessions {
+		if strings.TrimSpace(nid) != "" && strings.TrimSpace(sid) != "" {
+			s.sessNoticeSessions[nid] = strings.TrimSpace(sid)
 		}
 	}
 }
@@ -190,10 +199,18 @@ func (s *Server) saveSessionMetaLocked() error {
 		}
 	}
 
+	noticeMap := make(map[string]string, len(s.sessNoticeSessions))
+	for nid, sid := range s.sessNoticeSessions {
+		if strings.TrimSpace(nid) != "" && strings.TrimSpace(sid) != "" {
+			noticeMap[nid] = sid
+		}
+	}
+
 	return s.writeJSONAtomically(path, map[string]any{
 		"archived":         archivedIDs,
 		"pinned":           pinnedIDs,
 		"session_projects": projMap,
+		"notice_sessions":  noticeMap,
 	})
 }
 
@@ -234,6 +251,33 @@ func (s *Server) sessionArchivedSet() map[string]bool {
 		}
 	}
 	return out
+}
+
+// sessionExists 会话是否仍存在（记忆未启用时无法判定，返回 true
+// 不误判删除；当前会话恒存在）。
+func (s *Server) sessionExists(id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	if s.agent == nil || !s.agent.EnableMemory || s.agent.MemoryStore == nil {
+		return true
+	}
+	if id == s.agent.CurrentSessionID() {
+		return true
+	}
+	_, ok := s.agent.MemoryStore.Get(id)
+	return ok
+}
+
+// emitSessionsUpdate 跨窗口同步：会话增删/切换后广播，其它窗口
+// 据此刷新会话列表（不抢当前视图，见前端 workbenchStore）。
+func (s *Server) emitSessionsUpdate() {
+	current := ""
+	if s.agent != nil {
+		current = s.agent.CurrentSessionID()
+	}
+	s.emitWailsEvent("sessions:update", map[string]any{"current": current})
 }
 
 // writeSessionFile 把会话写回核心会话目录（保持 UpdatedAt 不变，用于重命名与自动标题）。
@@ -320,14 +364,24 @@ func (s *Server) handleArchiveSession(w http.ResponseWriter, r *http.Request) {
 	s.sessMu.Unlock()
 
 	// 归档当前会话时自动切换：优先切到最近的非归档会话，没有则新建一个会话。
+	// 长 run 进行中切换会等锁超时 -> 409 明确反馈（归档标记已保存，
+	// 用户停任务后可手动切换），绝不静默吞掉。
 	if archived && req.ID == s.agent.CurrentSessionID() {
+		var err error
 		if next := s.pickNextActiveSession(req.ID); next != "" {
-			_ = s.withAgentRunMu(func() error { return s.agent.SwitchSession(next) })
-		} else if err := s.withAgentRunMu(func() error { return s.agent.NewSession("新会话") }); err != nil {
+			err = s.withAgentRunMu(func() error { return s.agent.SwitchSession(next) })
+		} else {
+			err = s.withAgentRunMu(func() error { return s.agent.NewSession("新会话") })
+		}
+		if err != nil {
+			if writeAgentBusy(w, err) {
+				return
+			}
 			writeInternalError(w, "切换会话失败", err)
 			return
 		}
 	}
+	s.emitSessionsUpdate()
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":       true,
 		"archived": archived,
@@ -415,6 +469,9 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return rerr
 	})
 	if err != nil {
+		if writeAgentBusy(w, err) {
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
 	}
@@ -438,6 +495,10 @@ func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Title     string `json:"title"`
 		ProjectID string `json:"project_id"`
+		// DedupKey 提醒 id：铃铛/桌宠重复点击同一提醒时，已建的
+		// 分析对话直接复用跳转（existing=true），不重复建会话、
+		// 不重复发送分析指令。跨窗口同源去重。
+		DedupKey string `json:"dedup_key"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
@@ -458,7 +519,55 @@ func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	dedupKey := strings.TrimSpace(req.DedupKey)
+	if dedupKey != "" {
+		// 查映射+建会话+记映射串行化：两窗口同时点同一提醒也只建一个。
+		s.noticeDedupMu.Lock()
+		defer s.noticeDedupMu.Unlock()
+		s.sessMu.Lock()
+		s.ensureSessionMetaLocked()
+		existingID := s.sessNoticeSessions[dedupKey]
+		s.sessMu.Unlock()
+		if existingID != "" && s.sessionExists(existingID) {
+			// 已有分析对话：切过去复用。已是当前会话则免切换
+			// （run 进行中也不阻塞）；切换等锁超时给 409 反馈。
+			if existingID != s.agent.CurrentSessionID() {
+				if err := s.withAgentRunMu(func() error { return s.agent.SwitchSession(existingID) }); err != nil {
+					if writeAgentBusy(w, err) {
+						return
+					}
+					writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+					return
+				}
+			}
+			s.sessMu.Lock()
+			s.ensureSessionMetaLocked()
+			existingPID := s.sessProjects[existingID]
+			s.sessMu.Unlock()
+			s.applyProjectContext(existingPID)
+			s.touchSessionTab(existingID)
+			s.emitSessionsUpdate()
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"id":         existingID,
+				"title":      title,
+				"project_id": existingPID,
+				"existing":   true,
+			})
+			return
+		}
+		// 映射指向的会话已被删除：清映射后按新建走（提醒点击不死路）。
+		if existingID != "" {
+			s.sessMu.Lock()
+			s.ensureSessionMetaLocked()
+			delete(s.sessNoticeSessions, dedupKey)
+			s.saveSessionMetaLocked()
+			s.sessMu.Unlock()
+		}
+	}
 	if err := s.withAgentRunMu(func() error { return s.agent.NewSession(title) }); err != nil {
+		if writeAgentBusy(w, err) {
+			return
+		}
 		writeInternalError(w, "创建会话失败", err)
 		return
 	}
@@ -468,18 +577,31 @@ func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 	if s.sessProjects == nil {
 		s.sessProjects = make(map[string]string)
 	}
+	changed := false
 	if pid != "" {
 		s.sessProjects[sid] = pid
+		changed = true
+	}
+	if dedupKey != "" {
+		if s.sessNoticeSessions == nil {
+			s.sessNoticeSessions = make(map[string]string)
+		}
+		s.sessNoticeSessions[dedupKey] = sid
+		changed = true
+	}
+	if changed {
 		s.saveSessionMetaLocked()
 	}
 	s.sessMu.Unlock()
 
 	s.applyProjectContext(pid)
 	s.touchSessionTab(sid)
+	s.emitSessionsUpdate()
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"id":         sid,
 		"title":      title,
 		"project_id": pid,
+		"existing":   false,
 	})
 }
 
@@ -492,7 +614,15 @@ func (s *Server) handleSwitchSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.withAgentRunMu(func() error { return s.agent.SwitchSession(req.ID) }); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
+		if writeAgentBusy(w, err) {
+			return
+		}
+		// 源对话已删除等：404 + 人话，前端据此降级新建而非死路。
+		status := http.StatusBadRequest
+		if !s.sessionExists(req.ID) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]interface{}{"error": err.Error()})
 		return
 	}
 	sid := s.agent.CurrentSessionID()
@@ -503,6 +633,7 @@ func (s *Server) handleSwitchSession(w http.ResponseWriter, r *http.Request) {
 
 	s.applyProjectContext(pid)
 	s.touchSessionTab(sid)
+	s.emitSessionsUpdate()
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"id":         sid,
 		"project_id": pid,
@@ -518,6 +649,9 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.withAgentRunMu(func() error { return s.agent.DeleteSession(req.ID) }); err != nil {
+		if writeAgentBusy(w, err) {
+			return
+		}
 		writeInternalError(w, "删除会话失败", err)
 		return
 	}
@@ -536,9 +670,18 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		delete(s.sessProjects, req.ID)
 		changed = true
 	}
+	// 清掉指向已删会话的提醒去重映射：下次点该提醒重新建分析
+	// 对话，而不是跳到不存在的会话死路。
+	for nid, sid := range s.sessNoticeSessions {
+		if sid == req.ID {
+			delete(s.sessNoticeSessions, nid)
+			changed = true
+		}
+	}
 	if changed {
 		s.saveSessionMetaLocked()
 	}
 	s.sessMu.Unlock()
+	s.emitSessionsUpdate()
 	writeJSON(w, http.StatusOK, map[string]interface{}{"deleted": req.ID})
 }

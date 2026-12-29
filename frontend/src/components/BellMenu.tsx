@@ -188,6 +188,7 @@ export function BellMenu() {
         )}
         <button
           type="button"
+          disabled={Boolean(opening)}
           onClick={() => void openNotice(notice)}
           title={source ? '跳到对应对话' : '新建对话，让 agent 分析这条提醒'}
           className="min-w-0 flex-1 text-left cursor-pointer"

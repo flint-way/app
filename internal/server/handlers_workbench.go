@@ -293,20 +293,12 @@ func (s *Server) handleExperiencesDelete(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleTasksList(w http.ResponseWriter, r *http.Request) {
-	if s.agent.Tasks == nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"tasks": []agent2.TaskInfo{}})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{"tasks": s.agent.Tasks.List()})
+	writeJSON(w, http.StatusOK, map[string]interface{}{"tasks": s.backgroundTaskList()})
 }
 
 func (s *Server) handleTaskStatus(w http.ResponseWriter, r *http.Request) {
-	if s.agent.Tasks == nil {
-		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "任务管理器未启用"})
-		return
-	}
 	id := r.PathValue("id")
-	info, logText, err := s.agent.Tasks.Status(id, 8192)
+	info, logText, err := s.backgroundTaskStatus(id, 8192)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": err.Error()})
 		return
@@ -315,12 +307,8 @@ func (s *Server) handleTaskStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleTaskKill(w http.ResponseWriter, r *http.Request) {
-	if s.agent.Tasks == nil {
-		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "任务管理器未启用"})
-		return
-	}
 	id := r.PathValue("id")
-	if err := s.agent.Tasks.Kill(id); err != nil {
+	if err := s.killBackgroundTask(id); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": err.Error()})
 		return
 	}
