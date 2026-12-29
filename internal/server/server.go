@@ -663,6 +663,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/projects", s.handleProjectImport)
 	mux.HandleFunc("PUT /api/projects", s.handleProjectUpdate)
 	mux.HandleFunc("DELETE /api/projects", s.handleProjectDelete)
+	mux.HandleFunc("POST /api/projects/cleanup", s.handleProjectsCleanup)
 	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	mux.HandleFunc("GET /api/sessions/{id}/messages", s.handleSessionMessages)
 	mux.HandleFunc("POST /api/sessions", s.handleNewSession)

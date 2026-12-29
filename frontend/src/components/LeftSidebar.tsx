@@ -64,6 +64,7 @@ export function LeftSidebar() {
     importProject,
     updateProject,
     deleteProject,
+    cleanupAutoProjects,
     sessions,
     currentSessionId,
     switchSession,
@@ -394,6 +395,31 @@ export function LeftSidebar() {
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
+          )}
+          {projectsSectionOpen && projectItems.some((p) => p.auto_candidate) && (
+            <div className="mx-1 mb-1.5 rounded-lg border border-[var(--warning)]/35 bg-[var(--warning)]/8 px-2.5 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              <div>
+                发现 {projectItems.filter((p) => p.auto_candidate).length} 个旧版本自动创建的项目（
+                {projectItems.filter((p) => p.auto_candidate).map((p) => p.name).join('、')}
+                ），不是你手动建的。删掉后里面的对话会回到对话区，不会丢。
+              </div>
+              <div className="mt-1.5 flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void cleanupAutoProjects('delete')}
+                  className="cursor-pointer rounded-md bg-[var(--accent)] px-2 py-1 font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+                >
+                  一键清理
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void cleanupAutoProjects('keep')}
+                  className="cursor-pointer rounded-md border border-[var(--border-subtle)] px-2 py-1 hover:bg-[var(--bg-hover)]"
+                >
+                  保留，别再提示
+                </button>
+              </div>
+            </div>
           )}
           {projectsSectionOpen &&
             (projectItems.length === 0 ? (

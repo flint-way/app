@@ -52,6 +52,7 @@ export interface WorkbenchContextValue {
   importProject: (payload: { path?: string; name?: string; icon?: string; instructions?: string }) => Promise<ProjectItem | null>;
   updateProject: (payload: { id: string; name?: string; icon?: string; instructions?: string; path?: string }) => Promise<boolean>;
   deleteProject: (id: string) => Promise<void>;
+  cleanupAutoProjects: (action: 'delete' | 'keep') => Promise<void>;
   changeWorkspace: (path: string) => Promise<boolean>;
   removeProject: (path: string) => Promise<void>;
   workspaceFiles: string[];
@@ -387,6 +388,23 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [activeProjectId, loadProjects, setLeftView]
+  );
+
+  const cleanupAutoProjects = useCallback(
+    async (action: 'delete' | 'keep') => {
+      try {
+        const res = await api.cleanupProjects(action);
+        await Promise.all([loadProjects(), loadSessions()]);
+        toast.success(
+          action === 'delete'
+            ? `已清理 ${res.deleted} 个自动项目，里面的对话已回到对话区`
+            : '已保留这些项目，以后不再提示'
+        );
+      } catch (e) {
+        toast.error('处理失败: ' + (e as Error).message);
+      }
+    },
+    [loadProjects]
   );
 
   const previewFile = useCallback(
@@ -736,6 +754,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       importProject,
       updateProject,
       deleteProject,
+      cleanupAutoProjects,
       changeWorkspace,
       removeProject,
       workspaceFiles,
@@ -809,6 +828,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       importProject,
       updateProject,
       deleteProject,
+      cleanupAutoProjects,
       changeWorkspace,
       removeProject,
       workspaceFiles,

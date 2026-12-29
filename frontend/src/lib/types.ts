@@ -462,6 +462,10 @@ export interface ProjectItem {
   path_authorized?: boolean;
   /** 旧默认把整个主目录当工作区，已收回，需用户重新选文件夹授权 */
   needs_reauth?: boolean;
+  /** 来源：manual=用户新建/认领，auto=旧版本自动创建，空=未知存量 */
+  source?: string;
+  /** 疑似旧版本自动建的项目，可一键清理（对话保留） */
+  auto_candidate?: boolean;
   created_at?: number;
   updated_at?: number;
 }

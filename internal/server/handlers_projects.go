@@ -25,6 +25,34 @@ type ProjectSpec struct {
 	// 加载时标 NeedsReauth 并收回访问（工作区回落默认目录），等用户重新选。
 	PathAuthorized bool `json:"path_authorized,omitempty"`
 	NeedsReauth    bool `json:"needs_reauth,omitempty"`
+	// Source: manual=用户显式新建/编辑认领；auto=旧版本自动创建；
+	// 空=来源未知存量，按启发式判断是否疑似自动项目（AutoCandidate）。
+	Source string `json:"source,omitempty"`
+	// AutoCandidate 是计算字段（不落盘）：疑似旧版本自动建的项目，
+	// 前端据此弹一次性清理提示，用户确认后才删，保留则认领为 manual。
+	AutoCandidate bool `json:"auto_candidate,omitempty"`
+}
+
+// isAutoCandidateProject 判断存量项目是否疑似旧版本自动创建：
+// 来源未知/自动、绑了文件夹、名字就是文件夹名、且没有用户写过的
+// 说明或图标。手动建但恰好同名的也会命中，所以只作清理提示候选，
+// 绝不自动删除；用户点「保留」即认领为 manual，以后不再提示。
+func isAutoCandidateProject(p ProjectSpec) bool {
+	if p.Source == "manual" {
+		return false
+	}
+	if p.Source == "auto" {
+		return true
+	}
+	if strings.TrimSpace(p.Path) == "" || strings.TrimSpace(p.Instructions) != "" || strings.TrimSpace(p.Icon) != "" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(p.Name), filepath.Base(filepath.Clean(p.Path)))
+}
+
+func withAutoCandidate(p ProjectSpec) ProjectSpec {
+	p.AutoCandidate = isAutoCandidateProject(p)
+	return p
 }
 
 func (s *Server) resolveProjectsFile() string {
@@ -57,6 +85,9 @@ func mergeProjectInto(dst *ProjectSpec, src ProjectSpec) {
 	}
 	if strings.TrimSpace(dst.Icon) == "" {
 		dst.Icon = src.Icon
+	}
+	if src.Source == "manual" {
+		dst.Source = "manual"
 	}
 	dst.PathAuthorized = dst.PathAuthorized || src.PathAuthorized
 	dst.NeedsReauth = dst.NeedsReauth && src.NeedsReauth && !dst.PathAuthorized
@@ -130,6 +161,7 @@ func (s *Server) loadProjectsLocked() {
 				CreatedAt:   now,
 				UpdatedAt:   now,
 				NeedsReauth: tools.IsHomeDir(p),
+				Source:      "auto",
 			})
 			continue
 		}
@@ -326,7 +358,9 @@ func (s *Server) handleProjectsList(w http.ResponseWriter, r *http.Request) {
 	s.projMu.Lock()
 	s.loadProjectsLocked()
 	out := make([]ProjectSpec, len(s.projects))
-	copy(out, s.projects)
+	for i, p := range s.projects {
+		out[i] = withAutoCandidate(p)
+	}
 	activeID := s.activeProjectID
 	s.projMu.Unlock()
 
@@ -400,6 +434,7 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:      now,
 		UpdatedAt:      now,
 		PathAuthorized: abs != "",
+		Source:         "manual",
 	}
 	s.projects = append([]ProjectSpec{spec}, s.projects...)
 	s.saveProjectsLocked()
@@ -480,6 +515,7 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 			p.NeedsReauth = false
 		}
 	}
+	p.Source = "manual" // 用户编辑过 = 认领，不再进自动清理候选
 	p.UpdatedAt = time.Now().Unix()
 	spec := *p
 	isActive := s.activeProjectID == id
@@ -570,6 +606,79 @@ func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
 		s.applyProjectContext("")
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleProjectsCleanup 处理存量自动项目的一次性清理提示：
+// action=delete 只删仍是自动候选的项目（对话回对话区，不丢）；
+// action=keep 把它们认领为 manual，以后不再提示。手动项目永不受影响。
+func (s *Server) handleProjectsCleanup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string   `json:"action"`
+		IDs    []string `json:"ids"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if req.Action != "delete" && req.Action != "keep" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "action 必须是 delete 或 keep"})
+		return
+	}
+	want := make(map[string]bool, len(req.IDs))
+	for _, id := range req.IDs {
+		want[strings.TrimSpace(id)] = true
+	}
+	var removedIDs []string
+	kept := 0
+	s.projMu.Lock()
+	s.loadProjectsLocked()
+	next := make([]ProjectSpec, 0, len(s.projects))
+	for _, p := range s.projects {
+		targeted := len(want) == 0 || want[p.ID]
+		if targeted && isAutoCandidateProject(p) {
+			if req.Action == "delete" {
+				removedIDs = append(removedIDs, p.ID)
+				continue
+			}
+			p.Source = "manual"
+			p.UpdatedAt = time.Now().Unix()
+			kept++
+		}
+		next = append(next, p)
+	}
+	s.projects = next
+	wasActive := false
+	for _, id := range removedIDs {
+		if s.activeProjectID == id {
+			wasActive = true
+		}
+	}
+	s.saveProjectsLocked()
+	s.projMu.Unlock()
+
+	if len(removedIDs) > 0 {
+		removed := make(map[string]bool, len(removedIDs))
+		for _, id := range removedIDs {
+			removed[id] = true
+		}
+		s.sessMu.Lock()
+		s.ensureSessionMetaLocked()
+		changed := false
+		for sid, pid := range s.sessProjects {
+			if removed[pid] {
+				delete(s.sessProjects, sid)
+				changed = true
+			}
+		}
+		if changed {
+			s.saveSessionMetaLocked()
+		}
+		s.sessMu.Unlock()
+		if wasActive {
+			s.applyProjectContext("")
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": len(removedIDs), "kept": kept})
 }
 
 func (s *Server) handleMoveSession(w http.ResponseWriter, r *http.Request) {

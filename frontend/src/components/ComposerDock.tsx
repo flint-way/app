@@ -10,6 +10,8 @@ import {
   Eye,
   FileText,
   Flame,
+  Folder,
+  FolderPlus,
   MessagesSquare,
   MoreHorizontal,
   Paperclip,
@@ -94,6 +96,12 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
     setInterviewMode,
     interview,
     pendingAsk,
+    projectItems,
+    sessions,
+    currentSessionId,
+    moveSession,
+    importProject,
+    createSession,
   } = useFlintway();
 
   const [input, setInput] = useState('');
@@ -102,6 +110,8 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
   const [customModel, setCustomModel] = useState('');
   const [mentionIdx, setMentionIdx] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [projOpen, setProjOpen] = useState(false);
+  const [newProjName, setNewProjName] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   // 工具栏按输入框自身宽度分档收敛（右栏开/关、窗口缩放都会改变它），
   // 而不是按视口宽度：<720 紧凑（短标签/图标化），<600 次要控件进「更多」菜单。
@@ -226,6 +236,25 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
     }
     setInput('');
     void sendMessage(trimmed);
+  };
+
+  const currentProject = projectItems.find(
+    (proj) => proj.id === sessions.find((sess) => sess.id === currentSessionId)?.project_id
+  );
+  const chooseProject = async (projectId: string) => {
+    // 还没有当前对话时先建一个并归属所选项目，发送即在该项目里
+    if (currentSessionId) await moveSession(currentSessionId, projectId);
+    else await createSession('新对话', projectId || undefined);
+  };
+  const createProjectAndMove = async () => {
+    const name = newProjName.trim();
+    if (!name) return;
+    const created = await importProject({ name });
+    if (created) {
+      await chooseProject(created.id);
+      setNewProjName('');
+      setProjOpen(false);
+    }
   };
 
   const activePerm = PERM_OPTIONS.find((p) => p.mode === permissionMode) || PERM_OPTIONS[1];
@@ -467,6 +496,87 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                   </PopoverContent>
                 </Popover>
               )}
+
+
+              {/* 项目选择器：当前对话归属哪个项目，点选即改（已有对话也生效） */}
+              <Popover open={projOpen} onOpenChange={setProjOpen}>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    title={
+                      currentProject
+                        ? `当前对话在项目「${currentProject.name}」里，点击切换归属`
+                        : '当前对话未归属项目，点击选择项目'
+                    }
+                    className={cn(
+                      'inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer',
+                      currentProject
+                        ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--accent-hover)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    )}
+                  >
+                    <Folder className="h-3 w-3 shrink-0" />
+                    {!compact && (
+                      <span className="max-w-[96px] truncate">{currentProject ? currentProject.name : '选择项目'}</span>
+                    )}
+                    <ChevronUp className="h-3 w-3 shrink-0 opacity-60" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent side="top" align="start" className="w-60 p-1.5">
+                  <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                    当前对话归属
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => { void chooseProject(''); setProjOpen(false); }}
+                    className={cn(
+                      'flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs',
+                      !currentProject ? 'bg-[var(--accent-soft)] text-[var(--accent-hover)] font-medium' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                    )}
+                  >
+                    <MessagesSquare className="h-3.5 w-3.5 shrink-0" />
+                    <span className="flex-1">不归属（对话区）</span>
+                    {!currentProject && <Check className="h-3.5 w-3.5 shrink-0" />}
+                  </button>
+                  <div className="max-h-48 overflow-y-auto">
+                    {projectItems.map((proj) => (
+                      <button
+                        key={proj.id}
+                        type="button"
+                        onClick={() => { void chooseProject(proj.id); setProjOpen(false); }}
+                        className={cn(
+                          'flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs',
+                          currentProject?.id === proj.id ? 'bg-[var(--accent-soft)] text-[var(--accent-hover)] font-medium' : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                        )}
+                      >
+                        <Folder className="h-3.5 w-3.5 shrink-0" />
+                        <span className="min-w-0 flex-1 truncate">{proj.name}</span>
+                        {currentProject?.id === proj.id && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      </button>
+                    ))}
+                    {projectItems.length === 0 && (
+                      <div className="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">还没有项目，在下面新建一个</div>
+                    )}
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
+                    <Input
+                      value={newProjName}
+                      onChange={(e) => setNewProjName(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void createProjectAndMove(); } }}
+                      placeholder="新项目名，回车创建"
+                      className="h-7 flex-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void createProjectAndMove()}
+                      title="新建项目并把当前对话移进去"
+                      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[var(--accent)] px-2 text-[11px] font-medium text-[var(--accent-fg)] hover:bg-[var(--accent-hover)]"
+                    >
+                      <FolderPlus className="h-3.5 w-3.5" /> 新建
+                    </button>
+                  </div>
+                </PopoverContent>
+              </Popover>
 
               <MasterModeRadio compact={compact} />
 

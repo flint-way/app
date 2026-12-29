@@ -685,6 +685,11 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  cleanupProjects: (action: 'delete' | 'keep', ids?: string[]) =>
+    apiJSON<{ ok: boolean; deleted: number; kept: number }>('/api/projects/cleanup', {
+      method: 'POST',
+      body: JSON.stringify({ action, ids: ids || [] }),
+    }),
   deleteProject: (id: string) =>
     apiJSON<{ ok: boolean }>(`/api/projects?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
