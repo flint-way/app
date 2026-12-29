@@ -18,7 +18,7 @@ import (
 )
 
 // newInteractionTestServer 构造隔离配置目录的测试 Server（无模型配置，
-// interview/proactive 走降级路径，除非注入 completerOverride）。
+// interview 无模型时 assess 降级 direct、start 报错，除非注入 completerOverride）。
 func newInteractionTestServer(t *testing.T) *Server {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -47,31 +47,28 @@ func postJSON(t *testing.T, h http.Handler, path string, body any) (int, map[str
 	return rec.Code, out
 }
 
-// TestInterviewDegradedFlow 无模型时通用决策点 + DefaultPlan 全流程，
-// 且会话持久化后可中断续问。
-func TestInterviewDegradedFlow(t *testing.T) {
+// TestInterviewModelFlow 强制访谈（旧 /start）全流程：问题与计划都由
+// 模型动态生成，会话持久化后可中断续问；无模型时报错而非模板题库。
+func TestInterviewModelFlow(t *testing.T) {
 	srv := newInteractionTestServer(t)
+	comp := &seqCompleter{outs: []string{
+		`{"points":[
+		 {"id":"who","question":"记账工具记谁的账？","why":"决定分账","importance":20,"options":[{"id":"personal","label":"个人"},{"id":"shared","label":"多人分账"}],"default":"personal"},
+		 {"id":"storage","question":"账目放本地还是同步？","why":"决定存储","importance":10,"options":[{"id":"local","label":"本地"},{"id":"sync","label":"同步"}],"default":"local"}]}`,
+		planJSON, planJSON,
+	}}
+	srv.completerOverride = comp
 	h := srv.Handler()
 
 	code, resp := postJSON(t, h, "/api/interview/start", map[string]any{
 		"goal": "帮我做个记账工具", "session_id": "sess-1",
 	})
-	if code != http.StatusOK {
+	if code != http.StatusOK || resp["stage"] != "questioning" {
 		t.Fatalf("start code=%d resp=%v", code, resp)
 	}
-	if resp["degraded"] != true {
-		t.Fatalf("无模型应标注 degraded: %v", resp)
-	}
-	if resp["stage"] != "questioning" {
-		t.Fatalf("stage=%v, want questioning", resp["stage"])
-	}
 	q, _ := resp["question"].(map[string]any)
-	if q == nil || q["decision_id"] != "scope" {
-		t.Fatalf("首问应为 scope 决策点: %v", resp)
-	}
-	opts, _ := q["options"].([]any)
-	if len(opts) == 0 {
-		t.Fatalf("question 应带 options: %v", q)
+	if q == nil || q["decision_id"] != "who" {
+		t.Fatalf("首问应为模型产出的 who: %v", resp)
 	}
 	ivID, _ := resp["interview_id"].(string)
 	if ivID == "" {
@@ -80,7 +77,7 @@ func TestInterviewDegradedFlow(t *testing.T) {
 
 	// 回答一题后模拟中断：新 service 从同一持久化文件恢复续问。
 	code, resp = postJSON(t, h, "/api/interview/answer", map[string]any{
-		"interview_id": ivID, "value": "mvp",
+		"interview_id": ivID, "value": "personal",
 	})
 	if code != http.StatusOK || resp["stage"] != "questioning" {
 		t.Fatalf("answer code=%d resp=%v", code, resp)
@@ -89,7 +86,7 @@ func TestInterviewDegradedFlow(t *testing.T) {
 	srv.interviewSvc = nil // 强制从文件重载
 	srv.interviewMu.Unlock()
 
-	// 逃生口直接出计划（降级 DefaultPlan）。
+	// 逃生口直接出模型计划。
 	code, resp = postJSON(t, h, "/api/interview/just-do-it", map[string]any{
 		"interview_id": ivID,
 	})
@@ -135,6 +132,14 @@ func TestInterviewDegradedFlow(t *testing.T) {
 		"goal": "  ",
 	}); code != http.StatusBadRequest {
 		t.Fatalf("空 goal 应 400, got %d", code)
+	}
+
+	// 无模型强制访谈：报错，不产出模板问题。
+	srv.completerOverride = nil
+	if code, resp := postJSON(t, h, "/api/interview/start", map[string]any{
+		"goal": "帮我做个记账工具",
+	}); code == http.StatusOK || resp["question"] != nil {
+		t.Fatalf("无模型 start 应报错且无模板问题: code=%d resp=%v", code, resp)
 	}
 }
 

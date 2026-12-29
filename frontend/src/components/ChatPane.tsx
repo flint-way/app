@@ -461,6 +461,183 @@ function ProcessTimeline({ data }: { data: AssistantTurnData }) {
   );
 }
 
+
+/** chat:error 结构化载荷（后端 classifyChatError / core ModelError 同口径）。
+ * chatStore 接线后把 payload 存入 turn.errorDetail；未接线时本文件
+ * 从旧 error 字符串推导分类，错误卡照样分层展示。 */
+export interface ChatErrorDetail {
+  category?: string;
+  title?: string;
+  suggestion?: string;
+  detail?: string;
+  status_code?: number;
+}
+
+const CHAT_ERROR_COPY: Record<string, { title: string; suggestion: string }> = {
+  connection: {
+    title: '连不上模型服务',
+    suggestion: '检查网络与模型服务地址（BASE_URL）后重试；服务商宕机时可切换备用模型。',
+  },
+  timeout: {
+    title: '模型服务响应超时',
+    suggestion: '稍后重试，或换一个响应更快的模型；长任务可拆小再发。',
+  },
+  auth: {
+    title: 'API Key 无效（401）',
+    suggestion: '到设置里检查 API Key 是否填对、是否已过期，修正后重试。',
+  },
+  forbidden: {
+    title: '无权访问该模型（403）',
+    suggestion: '确认该 Key 有权访问所选模型、所在地区不受限，或切换其他模型。',
+  },
+  quota: {
+    title: '模型账户额度不足（402）',
+    suggestion: '充值或切换到免费/有额度的模型后重试。',
+  },
+  not_found: {
+    title: '模型或接口地址不存在（404）',
+    suggestion: '检查模型名称与接口地址（BASE_URL）是否正确，修正后重试。',
+  },
+  rate_limit: {
+    title: '请求被限流（429）',
+    suggestion: '等一会儿再重试，或切换到其他模型分担请求。',
+  },
+  server: {
+    title: '模型服务暂时不可用',
+    suggestion: '上游服务暂时不可用，稍后重试；持续失败可切换备用模型。',
+  },
+  bad_request: {
+    title: '请求不被当前模型支持（400）',
+    suggestion: '调整输入或附件格式后重试，或换一个支持该输入的模型。',
+  },
+  empty_response: {
+    title: '模型没有返回内容',
+    suggestion: '模型这次没有产出任何内容，直接重试原任务即可；反复出现可切换模型。',
+  },
+  canceled: {
+    title: '已停止生成',
+    suggestion: '需要时点重试即可继续原任务。',
+  },
+  unknown: {
+    title: '模型请求失败',
+    suggestion: '重试原任务；持续失败时展开原始错误排查，或切换模型。',
+  },
+};
+
+/** 从旧版 error 字符串推导分类（结构化载荷未接线时的兜底）。 */
+function deriveChatError(raw: string): Required<Omit<ChatErrorDetail, 'status_code'>> & { status_code?: number } {
+  const low = raw.toLowerCase();
+  const statusMatch = raw.match(/HTTP (\d{3})/) || raw.match(/（(\d{3})）/);
+  const status = statusMatch ? Number(statusMatch[1]) : undefined;
+  let category = 'unknown';
+  if (status === 401 || low.includes('api 密钥无效') || low.includes('api key 无效')) category = 'auth';
+  else if (status === 403 || raw.includes('无权访问')) category = 'forbidden';
+  else if (status === 402 || raw.includes('额度不足')) category = 'quota';
+  else if (status === 404 || raw.includes('模型名称或接口地址')) category = 'not_found';
+  else if (status === 429 || raw.includes('限流') || raw.includes('过于频繁')) category = 'rate_limit';
+  else if (status === 400) category = 'bad_request';
+  else if (status && status >= 500) category = 'server';
+  else if (raw.includes('没有返回内容')) category = 'empty_response';
+  else if (raw.includes('请求已取消') || raw.includes('已停止')) category = 'canceled';
+  else if (raw.includes('超时')) category = 'timeout';
+  else if (
+    raw.includes('连不上') ||
+    raw.includes('无法连接') ||
+    raw.includes('连接异常') ||
+    raw.includes('意外中断') ||
+    raw.includes('网络异常')
+  )
+    category = 'connection';
+  const copy = CHAT_ERROR_COPY[category];
+  const title =
+    category === 'server' && status ? `模型服务暂时不可用（${status}）` : copy.title;
+  return { category, title, suggestion: copy.suggestion, detail: raw, status_code: status };
+}
+
+/** 空白 assistant 回合：已结束、无正文、无工具执行（禁止静默空白）。 */
+function isBlankTurn(data: AssistantTurnData): boolean {
+  return data.status === 'done' && !data.content?.trim() && data.toolGroups.length === 0;
+}
+
+function ChatErrorCard({ data }: { data: AssistantTurnData }) {
+  const { sendMessage, busy } = useFlintway();
+  const [showDetail, setShowDetail] = useState(false);
+  const structured = (data as AssistantTurnData & { errorDetail?: ChatErrorDetail }).errorDetail;
+  const blank = isBlankTurn(data);
+  const derived = blank
+    ? {
+        category: 'empty_response',
+        title: CHAT_ERROR_COPY.empty_response.title,
+        suggestion: CHAT_ERROR_COPY.empty_response.suggestion,
+        detail: '本轮已结束，但没有收到模型文本，也没有工具执行记录。',
+        status_code: undefined as number | undefined,
+      }
+    : deriveChatError(data.error || '执行出错');
+  const category = structured?.category || derived.category;
+  const copy = CHAT_ERROR_COPY[category] || CHAT_ERROR_COPY.unknown;
+  const title = structured?.title || (structured?.category ? copy.title : derived.title);
+  const suggestion = structured?.suggestion || copy.suggestion;
+  const detail = structured?.detail || derived.detail;
+  const canceled = category === 'canceled';
+
+  return (
+    <div
+      role="alert"
+      className={cn(
+        'rounded-xl border px-3.5 py-3',
+        canceled
+          ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+          : 'border-[color-mix(in_srgb,var(--danger)_38%,transparent)] bg-[color-mix(in_srgb,var(--danger)_7%,var(--bg-surface))]'
+      )}
+    >
+      <div className="flex items-start gap-2.5">
+        <AlertCircle
+          className={cn(
+            'mt-0.5 h-4 w-4 shrink-0',
+            canceled ? 'text-[var(--text-muted)]' : 'text-[var(--danger)]'
+          )}
+        />
+        <div className="min-w-0 flex-1">
+          <div className="text-[13.5px] font-semibold leading-snug text-[var(--text-primary)]">
+            {title}
+          </div>
+          <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+            {suggestion}
+          </p>
+          {detail && detail !== title && (
+            <div className="mt-2">
+              <button
+                type="button"
+                onClick={() => setShowDetail((v) => !v)}
+                className="inline-flex cursor-pointer items-center gap-1 text-[11.5px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)]"
+              >
+                {showDetail ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                原始错误
+              </button>
+              {showDetail && (
+                <pre className="mt-1.5 max-h-36 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-[var(--bg-elevated)] px-2.5 py-2 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {detail}
+                </pre>
+              )}
+            </div>
+          )}
+          {data.promptForRetry && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void sendMessage(data.promptForRetry)}
+              className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              重试原任务
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function AssistantBubble({ data }: { data: AssistantTurnData }) {
   const { sendMessage, busy } = useFlintway();
   const [copied, setCopied] = useState(false);
@@ -491,12 +668,7 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
           </div>
         ) : null}
 
-        {data.status === 'error' && data.error && (
-          <div className="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--danger)]" />
-            <span>{data.error}</span>
-          </div>
-        )}
+        {(data.status === 'error' || isBlankTurn(data)) && <ChatErrorCard data={data} />}
 
         {data.status === 'aborted' && (
           <div className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
@@ -517,7 +689,7 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
                 <span>复制</span>
               </button>
             )}
-            {data.promptForRetry && !busy && (
+            {data.promptForRetry && !busy && data.status !== 'error' && !isBlankTurn(data) && (
               <button
                 type="button"
                 onClick={() => void sendMessage(data.promptForRetry)}
@@ -611,7 +783,7 @@ export function ChatPane() {
       } else if (entry.kind === 'assistant' && qs.length > 0) {
         const q = qs[qs.length - 1];
         if (!q.at && entry.data.startedAt) q.at = entry.data.startedAt;
-        if (entry.data.status === 'error') q.status = 'failed';
+        if (entry.data.status === 'error' || isBlankTurn(entry.data)) q.status = 'failed';
         else if (entry.data.toolGroups.some((g) => g.calls.some((c) => c.phase === 'confirm')))
           q.status = 'pending';
         else if (entry.data.status === 'streaming' && q.status === 'done') q.status = 'streaming';

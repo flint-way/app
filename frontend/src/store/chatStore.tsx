@@ -30,7 +30,6 @@ import type {
 } from '@/lib/types';
 
 
-const INTERVIEW_MODE_STORAGE_KEY = 'flintway_interview_mode';
 const PROACTIVE_SEEN_STORAGE_KEY = 'flintway_proactive_seen_ids';
 
 /** confirm 未返回 execution_prompt 时，按计划/需求单在前端合成执行指令（与 web 一致）。 */
@@ -115,11 +114,12 @@ export interface ChatContextValue {
   submitPlan: (approved: boolean, feedback: string) => Promise<void>;
   approvalHistory: ApprovalRecord[];
 
-  /** 「先问清再做」开关：开启后发送走 interview/start 而非普通 chat */
-  interviewMode: boolean;
-  setInterviewMode: (enabled: boolean) => void;
+  /** 自动反问评估中（发送前判断是否需要先确认）；可取消改直接发送 */
+  assessing: boolean;
+  cancelAssessAndSend: () => void;
   interview: InterviewState | null;
-  startInterview: (goal: string) => Promise<void>;
+  /** 放弃访谈并把原目标直接发送（计划生成失败等逃生口） */
+  abandonInterviewAndSend: () => Promise<void>;
   answerInterview: (value: string) => Promise<void>;
   justDoItInterview: () => Promise<void>;
   confirmInterviewPlan: (approved: boolean, feedback?: string) => Promise<void>;
@@ -225,24 +225,14 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const submittedApprovalIdsRef = useRef<Set<string>>(new Set());
   const [approvalHistory, setApprovalHistory] = useState<ApprovalRecord[]>([]);
 
-  const [interviewMode, setInterviewModeState] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(INTERVIEW_MODE_STORAGE_KEY) === '1';
-    } catch {
-      return false;
-    }
-  });
   const [interview, setInterview] = useState<InterviewState | null>(null);
   const interviewRef = useRef<InterviewState | null>(null);
   interviewRef.current = interview;
-  const setInterviewMode = useCallback((enabled: boolean) => {
-    setInterviewModeState(enabled);
-    try {
-      localStorage.setItem(INTERVIEW_MODE_STORAGE_KEY, enabled ? '1' : '0');
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
+  // 自动反问评估：assessing 期间 Composer 显示轻量状态；代次令牌让
+  // 取消/超时后迟到的评估结果作废（Wails 桥无 abort）。
+  const [assessing, setAssessing] = useState(false);
+  const assessSeqRef = useRef(0);
+  const assessingGoalRef = useRef('');
 
   const currentSessionIdRef = useRef('');
   currentSessionIdRef.current = currentSessionId;
@@ -279,25 +269,16 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  useEffect(() => {
-    registerChatBridge({
-      setEntries,
-      clearLiveSteps: resetSteps,
-      isBusy: () => busyRef.current,
-      loadMessages: loadSessionMessages,
-    });
-  }, [registerChatBridge, loadSessionMessages, resetSteps]);
-
   const defaultsAppliedRef = useRef(false);
   useEffect(() => {
     if (!appSettings || defaultsAppliedRef.current) return;
     defaultsAppliedRef.current = true;
-    // settings.json 里的默认：主人模式默认关（排队），除非用户改过；反问默认同理
+    // settings.json 里的默认：主人模式默认关（排队），除非用户改过。
+    // 自动反问无本地开关状态，发送时直接读 appSettings.agent.auto_interview。
     if (appSettings.agent.master_mode_default) {
       void api.setMasterMode(true).then((res) => setMasterMode(Boolean(res.master_mode))).catch(() => {});
     }
-    if (appSettings.agent.interview_default) setInterviewMode(true);
-  }, [appSettings, setInterviewMode]);
+  }, [appSettings]);
 
   useEffect(() => {
     void api
@@ -405,6 +386,17 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  /** 流结束统一清理：done/error/aborted 三条路径共用，busy 绝不卡死。 */
+  const clearStreamState = useCallback(() => {
+    activeTurnIdRef.current = null;
+    setBusy(false);
+    setConfirmQueue([]);
+    setPendingAsk(null);
+    setPlanQueue([]);
+    setQueuedCount(0);
+    setSteered(false);
+  }, []);
+
   const stopStreaming = useCallback(() => {
     void api.stopChatStream().catch(() => {});
     const turnId = activeTurnIdRef.current;
@@ -420,13 +412,21 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         )
       );
     }
-    setBusy(false);
-    setConfirmQueue([]);
-    setPendingAsk(null);
-    setPlanQueue([]);
-    setQueuedCount(0);
-    setSteered(false);
-  }, []);
+    // 清 activeTurnId：迟到的 chunk/done 不再命中已中止的回合，
+    // 也不会误伤切换后新开的回合。
+    clearStreamState();
+    void loadSessions();
+  }, [clearStreamState, loadSessions]);
+
+  useEffect(() => {
+    registerChatBridge({
+      setEntries,
+      clearLiveSteps: resetSteps,
+      isBusy: () => busyRef.current,
+      loadMessages: loadSessionMessages,
+      stopStreaming,
+    });
+  }, [registerChatBridge, loadSessionMessages, resetSteps, stopStreaming]);
 
   useEffect(() => {
     const updateTurn = (turnId: string, updater: (t: AssistantTurnData) => AssistantTurnData) => {
@@ -440,13 +440,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     };
 
     const finishStream = () => {
-      activeTurnIdRef.current = null;
-      setBusy(false);
-      setConfirmQueue([]);
-      setPendingAsk(null);
-      setPlanQueue([]);
-      setQueuedCount(0);
-      setSteered(false);
+      clearStreamState();
       void loadSessions();
     };
 
@@ -676,16 +670,34 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         setContextTokens(Number(payload.tokens || 0));
         setMaxContextTokens(Number(payload.max_tokens || 24000));
       }),
-      onWailsEvent<{ error?: string }>('chat:error', (payload) => {
+      onWailsEvent<{
+        error?: string;
+        category?: string;
+        title?: string;
+        suggestion?: string;
+        detail?: string;
+        status_code?: number;
+      }>('chat:error', (payload) => {
         const turnId = activeTurnIdRef.current;
         if (turnId) {
           updateTurn(turnId, (t) => ({
             ...t,
-            status: 'error',
-            error: String(payload.error || '执行出错'),
+            status: payload.category === 'canceled' ? 'aborted' : 'error',
+            error: String(payload.error || payload.title || '执行出错'),
+            errorDetail: {
+              category: payload.category,
+              title: payload.title,
+              suggestion: payload.suggestion,
+              detail: payload.detail,
+              status_code: payload.status_code,
+            },
             finishedAt: Date.now(),
           }));
         }
+        // error 是终态：立即清 busy 等状态，不能只等 chat:done
+        //（done 丢失时 busy 卡死会让左侧/铃铛点击全灭）。随后若
+        // done 到达，turnId 已清、finishStream 幂等，无副作用。
+        finishStream();
       }),
       onWailsEvent('chat:done', () => {
         const turnId = activeTurnIdRef.current;
@@ -703,6 +715,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       unsubs.forEach((off) => off());
     };
   }, [
+    clearStreamState,
     loadChanges,
     loadFileTree,
     loadSessions,
@@ -798,7 +811,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   );
 
 
-  /* ---------- 反问式需求摸底（interview） ---------- */
+  /* ---------- 自动反问（interview）：发送前评估，模糊/高风险才问 ---------- */
 
   /** 把后端访谈响应落到卡片状态；已就绪且带执行指令时直接发出执行。 */
   const applyInterviewResponse = useCallback(
@@ -820,30 +833,58 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         question: res.question || null,
         sheet: res.sheet || null,
         plan: res.plan || null,
-        degraded: Boolean(res.degraded),
+        reason: res.reason || interviewRef.current?.reason,
         busy: false,
       });
     },
     [dispatchSend]
   );
 
-  const startInterview = useCallback(
+  /**
+   * 发送前评估：一次后端调用判断 direct / interview。
+   * direct（含无模型/评估失败的降级）直接发送，降级时 toast 说明；
+   * interview 进入反问卡片（问题已由模型基于任务动态生成）。
+   * 评估本身失败/超时也不丢消息，一律改直接发送。
+   */
+  const assessAndSend = useCallback(
     async (goal: string) => {
       const text = goal.trim();
       if (!text) return;
-      setInterview({ interviewId: '', goal: text, stage: 'decompose', busy: true });
+      const seq = ++assessSeqRef.current;
+      assessingGoalRef.current = text;
+      setAssessing(true);
       try {
-        const res = await api.interviewStart(text, currentSessionIdRef.current || undefined);
-        applyInterviewResponse(text, res);
+        const res = await Promise.race([
+          api.interviewAssess(text, currentSessionIdRef.current || undefined),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('评估超时')), 45_000)
+          ),
+        ]);
+        if (seq !== assessSeqRef.current) return; // 已取消/超时作废
+        setAssessing(false);
+        if (res.decision === 'interview' && res.interview_id) {
+          applyInterviewResponse(text, res);
+          return;
+        }
+        if (res.degraded && res.degraded_reason) toast.warning(res.degraded_reason);
+        await dispatchSend(text);
       } catch (e) {
-        // 优雅降级：反问后端不可用时不丢消息，改按普通对话发送
-        setInterview(null);
-        toast.warning(`「先问清再做」暂不可用（${(e as Error).message}），已按普通消息发送`);
+        if (seq !== assessSeqRef.current) return;
+        setAssessing(false);
+        toast.warning(`自动判断是否需要先确认失败（${(e as Error).message}），已直接发送`);
         await dispatchSend(text);
       }
     },
     [applyInterviewResponse, dispatchSend]
   );
+
+  /** 取消评估、直接发送（Composer 评估状态条上的按钮）。 */
+  const cancelAssessAndSend = useCallback(() => {
+    const text = assessingGoalRef.current;
+    assessSeqRef.current += 1; // 迟到的评估结果作废
+    setAssessing(false);
+    if (text) void dispatchSend(text);
+  }, [dispatchSend]);
 
   const runInterviewStep = useCallback(
     async (fn: (id: string) => Promise<InterviewResponse>, failLabel: string) => {
@@ -907,17 +948,33 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
 
   const dismissInterview = useCallback(() => setInterview(null), []);
 
+  const abandonInterviewAndSend = useCallback(async () => {
+    const cur = interviewRef.current;
+    setInterview(null);
+    if (cur?.goal) await dispatchSend(cur.goal);
+  }, [dispatchSend]);
+
   const sendMessage = useCallback(
     async (overrideText?: string) => {
       const text = (overrideText ?? '').trim();
-      // 「先问清再做」开启且空闲时走访谈；生成中的插话/排队、带附件发送仍走普通 chat
-      if (interviewMode && text && attachments.length === 0 && !busy && !interviewRef.current) {
-        await startInterview(text);
+      // 自动反问：空闲、无附件、设置未关时先评估再决定直接做还是
+      // 先反问；生成中的插话/排队、带附件发送仍走普通 chat。
+      // 设置未加载完时默认评估，后端会按设置再把关一次。
+      const autoInterview = appSettings?.agent.auto_interview !== false;
+      if (
+        autoInterview &&
+        text &&
+        attachments.length === 0 &&
+        !busy &&
+        !interviewRef.current &&
+        !assessing
+      ) {
+        await assessAndSend(text);
         return;
       }
       await dispatchSend(overrideText);
     },
-    [attachments.length, busy, dispatchSend, interviewMode, startInterview]
+    [appSettings, assessing, assessAndSend, attachments.length, busy, dispatchSend]
   );
 
   // 有文件产出才唤起右栏预览：回合刚完成且工具产出了文件时自动打开，
@@ -1267,10 +1324,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       planQueueCount: planQueue.length,
       submitPlan,
       approvalHistory,
-      interviewMode,
-      setInterviewMode,
+      assessing,
+      cancelAssessAndSend,
       interview,
-      startInterview,
+      abandonInterviewAndSend,
       answerInterview,
       justDoItInterview,
       confirmInterviewPlan,
@@ -1304,10 +1361,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       planQueue,
       submitPlan,
       approvalHistory,
-      interviewMode,
-      setInterviewMode,
+      assessing,
+      cancelAssessAndSend,
       interview,
-      startInterview,
+      abandonInterviewAndSend,
       answerInterview,
       justDoItInterview,
       confirmInterviewPlan,

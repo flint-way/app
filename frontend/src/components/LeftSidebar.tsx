@@ -251,8 +251,9 @@ export function LeftSidebar() {
     return (
       <div
         key={s.id}
+        data-session-row={s.id}
         {...dnd.draggableProps(s.id, { disabled: isRenaming })}
-        title="拖到项目上归属；拖回「对话」区移出项目"
+        title="点击打开对话；拖到项目上归属，拖回「对话」区移出项目"
         onClick={() => {
           if (!isRenaming) openChat(s.id);
         }}

@@ -19,6 +19,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -567,6 +569,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/chat/queue", s.handleChatQueue)
 	mux.HandleFunc("POST /api/chat/preempt", s.handleChatPreempt)
 	mux.HandleFunc("POST /api/chat/stop", s.handleChatStop)
+	mux.HandleFunc("POST /api/interview/assess", s.handleInterviewAssess)
 	mux.HandleFunc("POST /api/interview/start", s.handleInterviewStart)
 	mux.HandleFunc("POST /api/interview/answer", s.handleInterviewAnswer)
 	mux.HandleFunc("POST /api/interview/just-do-it", s.handleInterviewJustDoIt)
@@ -781,6 +784,259 @@ func sanitizeClientError(err error) string {
 		if strings.Contains(low, kw) {
 			return "模型服务连接异常，请稍后重试"
 		}
+	}
+	return msg
+}
+
+// chatErrorInfo 是 chat:error 事件的结构化载荷：分类 + 人话标题 +
+// 建议动作 + 脱敏原始错误。前端错误卡据此展示，禁止再把连接异常
+// 一律压成「请稍后重试」丢掉分类。category 与 core
+// agent.ModelErrorCategory 同口径（跨端契约）。
+type chatErrorInfo struct {
+	Category   string `json:"category"`
+	Title      string `json:"title"`
+	Suggestion string `json:"suggestion"`
+	Detail     string `json:"detail,omitempty"`
+	StatusCode int    `json:"status_code,omitempty"`
+}
+
+// chatErrorPayload 构造 chat:error 载荷。error 字段保留兼容旧前端
+// （人话标题 + 友好文案），新字段供错误卡分层展示。
+func chatErrorPayload(err error) map[string]interface{} {
+	info := classifyChatError(err)
+	return map[string]interface{}{
+		"error":       info.Title + "：" + sanitizeClientError(err),
+		"category":    info.Category,
+		"title":       info.Title,
+		"suggestion":  info.Suggestion,
+		"detail":      info.Detail,
+		"status_code": info.StatusCode,
+	}
+}
+
+// emptyChatErrorInfo 空白回合（done 但无内容无工具）的异常载荷。
+func emptyChatErrorInfo() chatErrorInfo {
+	return chatErrorInfo{
+		Category:   "empty_response",
+		Title:      "模型没有返回内容",
+		Suggestion: "模型这次没有产出任何内容，直接重试原任务即可；反复出现可切换模型。",
+		Detail:     "本轮已结束，但没有收到模型文本，也没有工具执行记录",
+	}
+}
+
+func emptyChatErrorPayload() map[string]interface{} {
+	info := emptyChatErrorInfo()
+	return map[string]interface{}{
+		"error":       info.Title,
+		"category":    info.Category,
+		"title":       info.Title,
+		"suggestion":  info.Suggestion,
+		"detail":      info.Detail,
+		"status_code": 0,
+	}
+}
+
+var httpStatusInErrorRe = regexp.MustCompile(`HTTP (\d{3})`)
+
+// classifyChatError 把 core 返回的错误归类。优先读 core ModelError
+// 的鸭子类型接口（ErrorCategory/ModelStatusCode，core 升级后自动
+// 生效）；旧 core 则从错误链与文案推断（HTTP 码/连接类关键词），
+// 保证分类不丢。
+func classifyChatError(err error) chatErrorInfo {
+	if err == nil {
+		return chatErrorInfo{Category: "unknown", Title: "模型请求失败", Suggestion: "重试原任务。"}
+	}
+	msg := err.Error()
+	low := strings.ToLower(msg)
+
+	category, status := "", 0
+	var catIface interface{ ErrorCategory() string }
+	if errors.As(err, &catIface) {
+		category = catIface.ErrorCategory()
+	}
+	var statusIface interface{ ModelStatusCode() int }
+	if errors.As(err, &statusIface) {
+		status = statusIface.ModelStatusCode()
+	}
+	if status == 0 {
+		if m := httpStatusInErrorRe.FindStringSubmatch(msg); m != nil {
+			status, _ = strconv.Atoi(m[1])
+		}
+	}
+	if category == "" || category == "unknown" {
+		category = inferChatErrorCategory(err, low, status)
+	}
+	if status == 0 {
+		status = statusForChatCategory(category)
+	}
+	return chatErrorInfo{
+		Category:   category,
+		Title:      chatErrorTitle(category, status),
+		Suggestion: chatErrorSuggestion(category),
+		Detail:     sanitizeErrorDetail(msg),
+		StatusCode: status,
+	}
+}
+
+func inferChatErrorCategory(err error, low string, status int) string {
+	if errors.Is(err, context.Canceled) || strings.Contains(low, "请求已取消") {
+		return "canceled"
+	}
+	switch {
+	case status == 400:
+		return "bad_request"
+	case status == 401:
+		return "auth"
+	case status == 402:
+		return "quota"
+	case status == 403:
+		return "forbidden"
+	case status == 404:
+		return "not_found"
+	case status == 408:
+		return "timeout"
+	case status == 429:
+		return "rate_limit"
+	case status >= 500:
+		return "server"
+	}
+	var urlErr *url.Error
+	var netOpErr *net.OpError
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded),
+		strings.Contains(low, "响应超时"), strings.Contains(low, "流式响应超时"),
+		strings.Contains(low, "请求处理超时"):
+		return "timeout"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
+	case strings.Contains(low, "模型没有返回内容"), strings.Contains(low, "empty_response"):
+		return "empty_response"
+	case strings.Contains(low, "api 密钥无效"), strings.Contains(low, "api key"):
+		return "auth"
+	case strings.Contains(low, "无权访问"):
+		return "forbidden"
+	case strings.Contains(low, "额度不足"):
+		return "quota"
+	case strings.Contains(low, "模型名称或接口地址"), strings.Contains(low, "不存在"):
+		return "not_found"
+	case strings.Contains(low, "限流"), strings.Contains(low, "过于频繁"):
+		return "rate_limit"
+	case errors.As(err, &urlErr), errors.As(err, &netOpErr),
+		strings.Contains(low, "无法连接到"), strings.Contains(low, "意外中断"),
+		strings.Contains(low, "连接异常"), strings.Contains(low, "网络异常"),
+		strings.Contains(low, "connection refused"), strings.Contains(low, "connection reset"),
+		strings.Contains(low, "no such host"), strings.Contains(low, "dial tcp"),
+		strings.Contains(low, "x509:"), strings.Contains(low, "tls:"), strings.Contains(low, "eof"):
+		return "connection"
+	}
+	return "unknown"
+}
+
+func statusForChatCategory(category string) int {
+	switch category {
+	case "bad_request":
+		return 400
+	case "auth":
+		return 401
+	case "quota":
+		return 402
+	case "forbidden":
+		return 403
+	case "not_found":
+		return 404
+	case "rate_limit":
+		return 429
+	}
+	return 0
+}
+
+// chatErrorTitle 与 core agent.ModelErrorTitle 同口径。
+func chatErrorTitle(category string, status int) string {
+	switch category {
+	case "connection":
+		return "连不上模型服务"
+	case "timeout":
+		return "模型服务响应超时"
+	case "auth":
+		return "API Key 无效（401）"
+	case "forbidden":
+		return "无权访问该模型（403）"
+	case "quota":
+		return "模型账户额度不足（402）"
+	case "not_found":
+		return "模型或接口地址不存在（404）"
+	case "rate_limit":
+		return "请求被限流（429）"
+	case "server":
+		if status > 0 {
+			return fmt.Sprintf("模型服务暂时不可用（%d）", status)
+		}
+		return "模型服务暂时不可用"
+	case "bad_request":
+		return "请求不被当前模型支持（400）"
+	case "empty_response":
+		return "模型没有返回内容"
+	case "canceled":
+		return "已停止生成"
+	default:
+		if status > 0 {
+			return fmt.Sprintf("模型请求失败（HTTP %d）", status)
+		}
+		return "模型请求失败"
+	}
+}
+
+// chatErrorSuggestion 与 core agent.ModelErrorSuggestion 同口径。
+func chatErrorSuggestion(category string) string {
+	switch category {
+	case "connection":
+		return "检查网络与模型服务地址（BASE_URL）后重试；服务商宕机时可切换备用模型。"
+	case "timeout":
+		return "稍后重试，或换一个响应更快的模型；长任务可拆小再发。"
+	case "auth":
+		return "到设置里检查 API Key 是否填对、是否已过期，修正后重试。"
+	case "forbidden":
+		return "确认该 Key 有权访问所选模型、所在地区不受限，或切换其他模型。"
+	case "quota":
+		return "充值或切换到免费/有额度的模型后重试。"
+	case "not_found":
+		return "检查模型名称与接口地址（BASE_URL）是否正确，修正后重试。"
+	case "rate_limit":
+		return "等一会儿再重试，或切换到其他模型分担请求。"
+	case "server":
+		return "上游服务暂时不可用，稍后重试；持续失败可切换备用模型。"
+	case "bad_request":
+		return "调整输入或附件格式后重试，或换一个支持该输入的模型。"
+	case "empty_response":
+		return "模型这次没有产出任何内容，直接重试原任务即可；反复出现可切换模型。"
+	case "canceled":
+		return "需要时点重试即可继续原任务。"
+	default:
+		return "重试原任务；持续失败时展开原始错误排查，或切换模型。"
+	}
+}
+
+var (
+	errorURLRe    = regexp.MustCompile(`https?://[^\s"']+`)
+	errorAPIKeyRe = regexp.MustCompile(`(?i)(sk-[A-Za-z0-9_\-]{8,}|api[_-]?key["'=:\s]+[^\s"',}]+|bearer\s+[^\s"',}]+)`)
+)
+
+// sanitizeErrorDetail 原始错误脱敏后供前端折叠展示：URL 只留
+// scheme://host（去路径/查询，防密钥与内网路径外泄），密钥打码，
+// 超长截断。保留连接类细节（refused/EOF/域名）便于排查——这正是
+// 旧 sanitizeClientError 一刀切压没、用户无从判断的部分。
+func sanitizeErrorDetail(msg string) string {
+	msg = strings.TrimSpace(msg)
+	msg = errorURLRe.ReplaceAllStringFunc(msg, func(u string) string {
+		if parsed, err := url.Parse(u); err == nil && parsed.Host != "" {
+			return parsed.Scheme + "://" + parsed.Host
+		}
+		return "[接口地址]"
+	})
+	msg = errorAPIKeyRe.ReplaceAllString(msg, "***")
+	if r := []rune(msg); len(r) > 500 {
+		msg = string(r[:500]) + "…"
 	}
 	return msg
 }

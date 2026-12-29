@@ -51,7 +51,7 @@ import {
 const SECTIONS: Array<{ id: SettingsSection; label: string; icon: React.ReactNode; desc: string }> = [
   { id: 'general', label: '通用', icon: <Settings className="h-4 w-4" />, desc: '打开默认进哪、开机自启、新手引导' },
   { id: 'model', label: '模型', icon: <Cpu className="h-4 w-4" />, desc: '助理的大脑：选模型、填密钥、看健康状态' },
-  { id: 'agent', label: '助理行为', icon: <Bot className="h-4 w-4" />, desc: '做事前要不要先问你、主人模式、先问清再做' },
+  { id: 'agent', label: '助理行为', icon: <Bot className="h-4 w-4" />, desc: '做事前要不要先问你、主人模式、自动反问' },
   { id: 'proactive', label: '主动唤醒', icon: <BellRing className="h-4 w-4" />, desc: '晨报、提醒、免打扰时段' },
   { id: 'perception', label: '感知与记忆', icon: <Eye className="h-4 w-4" />, desc: '它能感知什么、记住什么、知识库' },
   { id: 'automation', label: '自动化', icon: <Clock className="h-4 w-4" />, desc: '定时任务、事件触发、配方' },
@@ -306,10 +306,13 @@ export function SettingsHost() {
                     onCheckedChange={(v) => void patchAppSettings({ agent: { master_mode_default: v } })}
                   />
                 </Row>
-                <Row label="「先问清再做」默认开启" desc="需求模糊时它先反问几句、列出计划，你确认后再动手。">
+                <Row
+                  label="自动反问"
+                  desc="开（推荐）：发送时它自己判断——任务模糊/高风险先反问几个贴合任务的问题、列出计划，你确认后再动手；明确的小事直接做。关：永远直接发送，不再先问。"
+                >
                   <Switch
-                    checked={st.agent.interview_default}
-                    onCheckedChange={(v) => void patchAppSettings({ agent: { interview_default: v } })}
+                    checked={st.agent.auto_interview !== false}
+                    onCheckedChange={(v) => void patchAppSettings({ agent: { auto_interview: v } })}
                   />
                 </Row>
                 <Row

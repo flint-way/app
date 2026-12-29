@@ -47,7 +47,7 @@ func (s *Server) capabilityState(perc PerceptionSettings) capability.State {
 	return capability.State{
 		ProMode:          st.Appearance.ProMode,
 		MasterMode:       s.agent != nil && s.agent.IsMasterMode(),
-		InterviewDefault: st.Agent.InterviewDefault,
+		AutoInterview:    st.Agent.AutoInterview,
 		ApprovalReminder: st.Agent.ApprovalReminder,
 		DefaultPerm:      st.Agent.DefaultPerm,
 		Proactive:        st.Proactive.Enabled,

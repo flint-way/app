@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -268,9 +269,11 @@ func (s *Server) runChatStream(
 		talkingMu.Unlock()
 	}
 
+	var toolSeen atomic.Bool
 	unsub := s.agent.Subscribe(func(ev agent2.Event) {
 		switch ev.Type {
 		case agent2.EventTool:
+			toolSeen.Store(true)
 			td, ok := ev.Data.(agent2.ToolEventData)
 			if !ok {
 				return
@@ -390,7 +393,7 @@ func (s *Server) runChatStream(
 		s.chatRunMu.Unlock()
 	}()
 
-	_, err := s.agent.RunStreamWithAttachments(ctx, message, attachments, func(chunk string) {
+	output, err := s.agent.RunStreamWithAttachments(ctx, message, attachments, func(chunk string) {
 		if chunk != "" {
 			talkingMu.Lock()
 			needSet := !isTalking
@@ -404,21 +407,35 @@ func (s *Server) runChatStream(
 		}
 		sendEvent("chunk", map[string]string{"text": chunk})
 	})
-	// 铃铛完成提醒：长任务（>=30s）完成或失败才生成 notice，避免每轮
-	// 对话都刷未读；用户主动停止（ctx 取消）不算失败。
+	// 空白回合兜底：done 但无任何文本、无工具执行 = 模型空转/网关
+	// 截断，绝不静默成功（core 新版已按 empty_response 报错，此处
+	// 防旧 core/中间件吞错）。半截文本后空转由 core 分类错误覆盖。
+	blankTurn := err == nil && strings.TrimSpace(output) == "" && !toolSeen.Load()
+	// 铃铛完成提醒：长任务（>=30s）完成才生成 chat_done notice，避免
+	// 每轮对话都刷未读；失败无时长门槛，短任务失败也进铃铛。
+	// 用户主动停止（ctx 取消）不算失败。
 	stoppedByUser := err != nil && errors.Is(err, context.Canceled)
-	if err != nil && !stoppedByUser {
-		slog.Error("对话流式执行失败", "err", err)
-		sendEvent("error", map[string]string{"error": sanitizeClientError(err)})
+	if blankTurn {
+		info := emptyChatErrorInfo()
+		slog.Error("对话空白回合", "message", truncateRunes(message, 60))
+		sendEvent("error", emptyChatErrorPayload())
 		s.SetPetStateAction("confused", "好像出了点问题…", "", "", s.agent.CurrentSessionID(), "chat")
 		s.SchedulePetIdleReset(3 * time.Second)
-		s.addNotice("chat_failed", "对话执行失败",
-			truncateRunes(message, 60)+"："+sanitizeClientError(err), s.agent.CurrentSessionID())
+		s.addNotice("chat_failed", "对话执行失败："+info.Title,
+			truncateRunes(message, 60)+"："+info.Suggestion, s.agent.CurrentSessionID())
+	} else if err != nil && !stoppedByUser {
+		info := classifyChatError(err)
+		slog.Error("对话流式执行失败", "err", err, "category", info.Category)
+		sendEvent("error", chatErrorPayload(err))
+		s.SetPetStateAction("confused", "好像出了点问题…", "", "", s.agent.CurrentSessionID(), "chat")
+		s.SchedulePetIdleReset(3 * time.Second)
+		s.addNotice("chat_failed", "对话执行失败："+info.Title,
+			truncateRunes(message, 60)+"："+info.Suggestion, s.agent.CurrentSessionID())
 	} else if err != nil {
-		sendEvent("error", map[string]string{"error": sanitizeClientError(err)})
+		sendEvent("error", chatErrorPayload(err))
 	}
 	s.callHost("tray.status", map[string]any{"tooltip": "Flintway"})
-	if err == nil {
+	if err == nil && !blankTurn {
 		s.callHost("notify.send", map[string]any{
 			"title":             "Flintway 任务已完成",
 			"body":              "点击查看执行结果",
@@ -436,7 +453,7 @@ func (s *Server) runChatStream(
 		"tokens":     s.agent.EstimateContextTokens(),
 		"max_tokens": s.agent.MaxContextTokens,
 	})
-	sendEvent("done", map[string]bool{"ok": err == nil})
+	sendEvent("done", map[string]bool{"ok": err == nil && !blankTurn})
 }
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {

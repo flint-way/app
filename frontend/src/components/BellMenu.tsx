@@ -116,15 +116,26 @@ export function BellMenu() {
   };
 
   const jumpToSession = (sessionId?: string) => {
+    // 先关面板再切换：switchSession 在 WorkbenchProvider 里执行，
+    // PopoverContent 卸载不会打断它（busy 时停生成+切换见 workbenchStore）。
     setOpen(false);
     setActiveView('chat');
-    if (sessionId && sessionId !== currentSessionId) {
-      void switchSession(sessionId);
+    if (!sessionId) {
+      toast.info('这个任务没有关联的对话');
+      return;
     }
+    if (sessionId === currentSessionId) {
+      toast.info('已在该对话中');
+      return;
+    }
+    void switchSession(sessionId);
   };
 
   const openNotice = async (notice: BellNotice) => {
-    if (opening) return;
+    if (opening) {
+      toast.info('正在打开上一条提醒…');
+      return;
+    }
     setOpening(notice.id);
     setData((prev) => ({
       ...prev,

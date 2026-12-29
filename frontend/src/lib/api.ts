@@ -710,7 +710,14 @@ export const api = {
       body: JSON.stringify({ path }),
     }),
 
-  // 反问式需求摸底（interview，契约与 web 一致；confirm 走 /api/interview/confirm）
+  // 自动反问（interview）：发送前 assess 判断 direct/interview，
+  // interview 时响应已带首问；answer/just-do-it/confirm 推进访谈。
+  interviewAssess: (goal: string, sessionId?: string) =>
+    apiJSON<InterviewResponse>('/api/interview/assess', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal, session_id: sessionId || '' }),
+    }),
   interviewStart: (goal: string, sessionId?: string) =>
     apiJSON<InterviewResponse>('/api/interview/start', {
       method: 'POST',

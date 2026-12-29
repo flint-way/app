@@ -24,7 +24,60 @@ export interface ChatBridgeCallbacks {
   setEntries: React.Dispatch<React.SetStateAction<ChatEntry[]>>;
   clearLiveSteps: () => void;
   isBusy: () => boolean;
+  /** 本地停生成：清 busy + 标记 aborted（chatStore.stopStreaming）。 */
+  stopStreaming?: () => void;
   loadMessages: (id: string) => Promise<void>;
+}
+
+/** 切换对话前处理 busy 的结果：idle=本来没在生成；stopped=停生成后 busy 已清；
+ * forced=busy 卡死（后端已无 chat 运行或等超时）仍放行切换，自愈不拦截点击。 */
+export type BusySwitchOutcome = 'idle' | 'stopped' | 'forced';
+
+export interface StopBeforeSwitchDeps {
+  isBusy: () => boolean;
+  stopStream: () => Promise<unknown>;
+  /** 后端是否还有 chat 运行（铃铛 running 里 kind=chat）；null=查不到，不作判定。 */
+  hasBackendChatRun?: () => Promise<boolean | null>;
+  timeoutMs?: number;
+  pollMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/**
+ * 切换对话前先停掉当前生成，绝不因 busy 静默吞掉点击。
+ * busy 只靠 chat:done 清除（chatStore.finishStream），事件丢失或
+ * chat:error 后无 done 时 busy 会卡死——此时后端铃铛里已无 chat
+ * 运行，据此判定卡死并立即放行；查不到后端状态则等 busy 清除，
+ * 超时同样放行（loadMessages 会覆盖条目，迟到 chunk 按 turnId
+ * 匹配不到新条目、无副作用）。
+ */
+export async function stopGenerationBeforeSwitch(
+  deps: StopBeforeSwitchDeps
+): Promise<BusySwitchOutcome> {
+  if (!deps.isBusy()) return 'idle';
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const timeoutMs = deps.timeoutMs ?? 1500;
+  const pollMs = deps.pollMs ?? 50;
+  try {
+    await deps.stopStream();
+  } catch {
+    // 停生成失败也继续走自愈判定，不能把点击吞掉。
+  }
+  if (!deps.isBusy()) return 'stopped';
+  if (deps.hasBackendChatRun) {
+    try {
+      const running = await deps.hasBackendChatRun();
+      if (!deps.isBusy()) return 'stopped';
+      if (running === false) return 'forced';
+    } catch {
+      // 查不到就落到超时等待。
+    }
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (deps.isBusy() && Date.now() < deadline) {
+    await sleep(pollMs);
+  }
+  return deps.isBusy() ? 'forced' : 'stopped';
 }
 
 export interface WorkbenchContextValue {
@@ -153,6 +206,10 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const registerChatBridge = useCallback((cb: ChatBridgeCallbacks) => {
     chatBridgeRef.current = cb;
   }, []);
+  const currentSessionIdRef = useRef('');
+  currentSessionIdRef.current = currentSessionId;
+  // 切换序号：连点多个对话时只让最后一次生效，避免停生成等待期间旧切换后到覆盖。
+  const switchSeqRef = useRef(0);
 
   const caps = useMemo(() => computeCaps(platformMode, hostAvailable), [platformMode, hostAvailable]);
 
@@ -459,9 +516,40 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
 
   const switchSession = useCallback(
     async (id: string) => {
-      if (!id || chatBridgeRef.current?.isBusy()) return;
+      if (!id) {
+        toast.error('无法切换：这个对话不存在或已失效');
+        return;
+      }
+      const seq = ++switchSeqRef.current;
+      // 生成中点别的对话（左侧列表 / 铃铛跳转 / 标签页都走这里）：
+      // 先停当前生成再切换并明确提示，绝不静默无反应。busy 卡死
+      // （chat:done 丢失）时 stopGenerationBeforeSwitch 会自愈放行。
+      if (chatBridgeRef.current?.isBusy()) {
+        if (id === currentSessionIdRef.current) {
+          toast.info('当前对话正在生成中');
+          return;
+        }
+        toast.info('已停止当前生成，正在切换对话');
+        const outcome = await stopGenerationBeforeSwitch({
+          isBusy: () => Boolean(chatBridgeRef.current?.isBusy()),
+          stopStream: async () => {
+            // 本地先清 busy（防 chat:done 丢失卡死），再停后端流。
+            chatBridgeRef.current?.stopStreaming?.();
+            await api.stopChatStream();
+          },
+          hasBackendChatRun: async () => {
+            const bell = await api.getBell();
+            return (bell.running || []).some((t) => t.kind === 'chat');
+          },
+        });
+        if (seq !== switchSeqRef.current) return; // 已被更新的点击取代
+        if (outcome === 'forced') {
+          toast.info('生成状态已重置，已为你切换对话');
+        }
+      }
       try {
         const res = await api.switchSession(id);
+        if (seq !== switchSeqRef.current) return;
         const nextPid = res.project_id || '';
         setCurrentSessionId(id);
         setActiveProjectId(nextPid);

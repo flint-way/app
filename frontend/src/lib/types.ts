@@ -112,6 +112,14 @@ export interface AssistantTurnData {
   status: 'streaming' | 'done' | 'error' | 'aborted';
   interrupted?: boolean;
   error?: string;
+  /** chat:error 结构化分类（core ModelError 同口径），错误卡分层展示。 */
+  errorDetail?: {
+    category?: string;
+    title?: string;
+    suggestion?: string;
+    detail?: string;
+    status_code?: number;
+  };
   startedAt: number;
   finishedAt?: number;
 }
@@ -277,13 +285,18 @@ export interface InterviewPlan {
 }
 
 export interface InterviewResponse {
+  /** 仅 assess 响应：direct 直接发送 / interview 先反问（已建访谈） */
+  decision?: 'direct' | 'interview';
+  /** 为什么直接做 / 为什么要先问（一句话） */
+  reason?: string;
+  /** 评估降级（无模型/评估失败改 direct）时为 true，UI 须 toast 明示 */
+  degraded?: boolean;
+  degraded_reason?: string;
   interview_id: string;
   stage: InterviewStage;
   question?: InterviewQuestion | null;
   sheet?: RequirementSheet | null;
   plan?: InterviewPlan | null;
-  /** 后端降级（如未配置模型拆解、走模板计划）时为 true，UI 须明示 */
-  degraded?: boolean;
   execution_prompt?: string;
   message?: string;
 }
@@ -296,7 +309,8 @@ export interface InterviewState {
   question?: InterviewQuestion | null;
   sheet?: RequirementSheet | null;
   plan?: InterviewPlan | null;
-  degraded?: boolean;
+  /** 评估判定需要先问的理由，卡片明示 */
+  reason?: string;
   busy: boolean;
   error?: string;
 }
@@ -1205,7 +1219,8 @@ export interface AppSettings {
   agent: {
     default_perm: PermissionMode;
     master_mode_default: boolean;
-    interview_default: boolean;
+    /** 自动反问：发送前判断模糊/高风险才先问，默认开，可关 */
+    auto_interview: boolean;
     /** 审批提醒（输入框上方停靠卡），默认开；关掉只留对话流内嵌卡 + 右栏步骤树 */
     approval_reminder: boolean;
   };

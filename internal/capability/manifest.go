@@ -65,9 +65,9 @@ var Manifest = []Capability{
 	{ID: "master-mode", Name: "主人模式", Category: "对话与做事", Anchor: "MasterModeRadio",
 		Entry: "对话输入区的「主人模式」开关（默认关，设置→助理行为可改默认）",
 		Usage: "开：生成中你一发话就立即打断当前回答、按新话改向重答；关：中途发的话排队，等当前回复完成再处理"},
-	{ID: "interview", Name: "先问清再做（反问式需求摸底）", Category: "对话与做事", Anchor: "先问清再做",
-		Entry: "对话输入区的「先问清再做」开关（设置→助理行为可改默认）",
-		Usage: "需求模糊时先逐个反问确认关键决策、生成实施计划，你确认后再动手，不直接开干"},
+	{ID: "interview", Name: "自动反问（先问清再做）", Category: "对话与做事", Anchor: "自动反问",
+		Entry: "无需手动开启：发送时自动判断（设置→助理行为可关「自动反问」）",
+		Usage: "任务模糊/高风险/决策点多时，它先基于当前任务反问几个关键问题、生成实施计划，你确认后再动手；指令明确的小事直接做，不打扰"},
 	{ID: "approval", Name: "审批停靠卡与权限模式", Category: "对话与做事", Anchor: "ApprovalDock",
 		Entry: "需要确认时审批卡停靠在输入框上方（不是全屏弹框）；权限模式在输入区底部切换",
 		Usage: "只读=只看不动，先问我=动手前审批（推荐），快速/自动=少打扰；审批卡上可批准/拒绝，处理后对话流与右栏步骤同步留记录"},
@@ -180,7 +180,7 @@ func Ensure(systemPrompt string) string {
 type State struct {
 	ProMode          bool   // 高级模式（右栏调试工具可见）
 	MasterMode       bool   // 主人模式当前开/关
-	InterviewDefault bool   // 先问清再做默认
+	AutoInterview    bool   // 自动反问开关
 	ApprovalReminder bool   // 审批停靠卡提醒
 	DefaultPerm      string // readonly|ask|fast|auto
 	Proactive        bool   // 主动唤醒总开关
@@ -215,7 +215,7 @@ func StateNote(st State) string {
 	return "【功能开关当前状态（动态，回答开关问题以此为准）】" +
 		"高级模式=" + onOff(st.ProMode) + "（关时右栏不显示时间旅行/轨迹回放/终端，去设置→外观开启）；" +
 		"主人模式=" + onOff(st.MasterMode) + "；" +
-		"先问清再做默认=" + onOff(st.InterviewDefault) + "；" +
+		"自动反问=" + onOff(st.AutoInterview) + "；" +
 		"审批提醒=" + onOff(st.ApprovalReminder) + "；" +
 		"默认权限=" + perm + "；" +
 		"主动唤醒=" + onOff(st.Proactive) + "；" +

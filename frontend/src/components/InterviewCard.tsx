@@ -170,8 +170,9 @@ function PlanChecklist({ plan }: { plan: InterviewPlan }) {
 }
 
 /**
- * 反问式需求摸底卡片：逐个问题（选项/自由补充/直接做逃生口）→ 实施计划清单 → 确认执行。
- * 状态由 chatStore.interview 驱动，本组件只负责渲染与收集输入。
+ * 自动反问卡片：评估判定任务模糊/高风险后出现，问题由模型基于当前
+ * 任务动态生成；逐个确认（选项/自由补充/直接做逃生口）→ 实施计划
+ * 清单 → 确认执行。状态由 chatStore.interview 驱动。
  */
 export function InterviewCard() {
   const {
@@ -180,6 +181,7 @@ export function InterviewCard() {
     justDoItInterview,
     confirmInterviewPlan,
     dismissInterview,
+    abandonInterviewAndSend,
     busy,
   } = useFlintway();
   const [selected, setSelected] = useState<string>('');
@@ -228,18 +230,10 @@ export function InterviewCard() {
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <MessagesSquare className="h-4 w-4 text-[var(--accent)]" />
-          <span className="text-xs font-semibold text-[var(--text-primary)]">先问清再做</span>
+          <span className="text-xs font-semibold text-[var(--text-primary)]">先确认几个关键问题</span>
           <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
             {STAGE_LABEL[interview.stage] || interview.stage}
           </span>
-          {interview.degraded && (
-            <span
-              title="后端未走完整的模型拆解，已降级为模板计划"
-              className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] text-[var(--accent-hover)]"
-            >
-              已降级
-            </span>
-          )}
         </div>
         {!showPlan && typeof remaining === 'number' && remaining > 0 && (
           <span className="text-[11px] text-[var(--text-muted)]">还剩约 {remaining} 个问题</span>
@@ -254,11 +248,12 @@ export function InterviewCard() {
         </button>
       </div>
 
-      {interview.degraded && (
+      {interview.reason && (
         <div className="mb-3 flex items-start gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-xs leading-relaxed text-[var(--text-secondary)]">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+          <MessagesSquare className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
           <span>
-            已降级：后端未走完整的模型拆解，当前是模板化提问/计划，可能不够贴合你的目标；确认前请仔细核对，也可以放弃访谈改用普通对话。
+            <span className="font-medium text-[var(--text-primary)]">为什么先问你：</span>
+            {interview.reason}
           </span>
         </div>
       )}
@@ -269,16 +264,36 @@ export function InterviewCard() {
       </div>
 
       {interview.error && (
-        <div className="mb-3 flex items-start gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-          <span>{interview.error}（可重试，或点右上角放弃访谈改用普通对话）</span>
+        <div className="mb-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{interview.error}</span>
+          </div>
+          <div className="mt-2 flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => void abandonInterviewAndSend()}
+              className="rounded-lg px-3 py-1.5 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              放弃访谈，直接执行
+            </button>
+            {!showPlan && (
+              <button
+                type="button"
+                onClick={() => void justDoItInterview()}
+                className="rounded-lg border border-[var(--accent)]/40 px-3.5 py-1.5 text-xs font-medium text-[var(--accent-hover)] transition-colors hover:bg-[var(--accent-soft)] cursor-pointer"
+              >
+                重试生成计划
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       {interview.busy ? (
         <div className="flex items-center gap-2.5 py-2 text-xs text-[var(--text-secondary)]">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-          <span>{showPlan ? '正在处理你的确认…' : question ? '正在整理下一个问题…' : '正在拆解决策点…'}</span>
+          <span>{showPlan ? '正在处理你的确认…' : question ? '正在整理下一个问题…' : '正在整理问题…'}</span>
         </div>
       ) : showPlan ? (
         <div className="space-y-3">

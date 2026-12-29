@@ -72,9 +72,9 @@ type Settings struct {
 	} `json:"appearance"`
 
 	Shortcuts struct {
-		ToggleSidebar string `json:"toggle_sidebar"`
-		NewChat       string `json:"new_chat"`
-		OpenSettings  string `json:"open_settings"`
+		ToggleSidebar  string `json:"toggle_sidebar"`
+		NewChat        string `json:"new_chat"`
+		OpenSettings   string `json:"open_settings"`
 		CommandPalette string `json:"command_palette"`
 		// QuickAsk 全局速问热键（系统级注册，需重启生效）
 		QuickAsk string `json:"quick_ask"`
@@ -98,21 +98,27 @@ type Settings struct {
 type AgentSettings struct {
 	DefaultPerm       string `json:"default_perm"` // readonly|ask|fast|auto
 	MasterModeDefault bool   `json:"master_mode_default"`
-	InterviewDefault  bool   `json:"interview_default"`
+	// AutoInterview 自动反问：发送前由模型判断任务是否模糊/高风险，
+	// 需要时先反问确认再出计划；明确小事直接做。默认开，可关。
+	// 旧键 interview_default（手动「先问清再做」默认开关）迁移到此。
+	AutoInterview bool `json:"auto_interview"`
 	// ApprovalReminder 审批提醒：默认开。需要确认时审批卡停靠在
 	// 输入框上方（不再全屏弹框）；关掉后审批只出现在对话流
 	// 内嵌卡片与右栏步骤树里。
 	ApprovalReminder bool `json:"approval_reminder"`
 }
 
-// UnmarshalJSON 兼容旧键 approval_modal：新键缺席时读旧键，
-// 落盘只写新键，老用户的开关状态不丢。
+// UnmarshalJSON 兼容旧键 approval_modal / interview_default：新键缺席
+// 时读旧键，落盘只写新键，老用户的开关状态不丢。新旧都缺席时保留
+// 调用方预置的默认值（defaultSettings 里自动反问默认开）。
 func (a *AgentSettings) UnmarshalJSON(raw []byte) error {
 	type alias AgentSettings
 	aux := struct {
 		*alias
 		ApprovalReminder *bool `json:"approval_reminder"`
 		ApprovalModal    *bool `json:"approval_modal"`
+		AutoInterview    *bool `json:"auto_interview"`
+		InterviewDefault *bool `json:"interview_default"`
 	}{alias: (*alias)(a)}
 	if err := json.Unmarshal(raw, &aux); err != nil {
 		return err
@@ -122,6 +128,12 @@ func (a *AgentSettings) UnmarshalJSON(raw []byte) error {
 		a.ApprovalReminder = *aux.ApprovalReminder
 	case aux.ApprovalModal != nil:
 		a.ApprovalReminder = *aux.ApprovalModal
+	}
+	switch {
+	case aux.AutoInterview != nil:
+		a.AutoInterview = *aux.AutoInterview
+	case aux.InterviewDefault != nil:
+		a.AutoInterview = *aux.InterviewDefault
 	}
 	return nil
 }
@@ -139,6 +151,7 @@ func defaultSettings() Settings {
 	st.General.DefaultView = "today"
 	st.General.Language = "zh-CN"
 	st.Agent.DefaultPerm = "ask"
+	st.Agent.AutoInterview = true
 	st.Agent.ApprovalReminder = true
 	st.Proactive.Enabled = true
 	st.Proactive.QuietStart = "22:30"
@@ -488,13 +501,18 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(baseRaw, &base)
 	var patch map[string]any
 	_ = json.Unmarshal(patchRaw, &patch)
-	// 旧客户端/手改补丁里的 approval_modal 翻译成新键（新键优先）
+	// 旧客户端/手改补丁里的旧键翻译成新键（新键优先）
 	if agentPatch, ok := patch["agent"].(map[string]any); ok {
-		if legacy, hasLegacy := agentPatch["approval_modal"]; hasLegacy {
-			if _, hasNew := agentPatch["approval_reminder"]; !hasNew {
-				agentPatch["approval_reminder"] = legacy
+		for legacyKey, newKey := range map[string]string{
+			"approval_modal":    "approval_reminder",
+			"interview_default": "auto_interview",
+		} {
+			if legacy, hasLegacy := agentPatch[legacyKey]; hasLegacy {
+				if _, hasNew := agentPatch[newKey]; !hasNew {
+					agentPatch[newKey] = legacy
+				}
+				delete(agentPatch, legacyKey)
 			}
-			delete(agentPatch, "approval_modal")
 		}
 	}
 	deepMerge(base, patch)
