@@ -20,7 +20,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -143,12 +142,8 @@ func (e *mcpEcoState) loadLocked() {
 		return
 	}
 	e.loaded = true
-	raw, err := os.ReadFile(e.ecoConfigPath())
-	if err != nil {
-		return
-	}
 	var doc mcpEcoConfigFile
-	if json.Unmarshal(raw, &doc) != nil {
+	if !e.srv.loadJSONFile(e.ecoConfigPath(), &doc) {
 		return
 	}
 	e.registryURL = strings.TrimSpace(doc.RegistryURL)
@@ -166,18 +161,11 @@ func (e *mcpEcoState) loadLocked() {
 }
 
 // saveLocked 调用方须持有 e.mu。权限与注册表 URL 非敏感，0644 即可。
-func (e *mcpEcoState) saveLocked() {
-	if err := os.MkdirAll(e.ecoDir(), 0o755); err != nil {
-		return
-	}
-	raw, err := json.MarshalIndent(mcpEcoConfigFile{
+func (e *mcpEcoState) saveLocked() error {
+	return e.srv.writeJSONAtomically(e.ecoConfigPath(), mcpEcoConfigFile{
 		RegistryURL:     e.registryURL,
 		ToolPermissions: e.perms,
-	}, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(e.ecoConfigPath(), raw, 0o644)
+	})
 }
 
 func validMCPPerm(p string) bool {

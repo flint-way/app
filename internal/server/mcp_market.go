@@ -213,12 +213,7 @@ func (e *mcpEcoState) saveMarketCache(cache mcpMarketCacheFile) {
 	e.marketCache = &cache
 	e.marketLoaded = true
 	e.marketMu.Unlock()
-	if err := os.MkdirAll(e.ecoDir(), 0o755); err != nil {
-		return
-	}
-	if raw, err := json.MarshalIndent(cache, "", "  "); err == nil {
-		_ = os.WriteFile(e.marketCachePath(), raw, 0o644)
-	}
+	_ = e.srv.writeJSONAtomically(e.marketCachePath(), cache)
 }
 
 func (e *mcpEcoState) fetchMarketRegistry(ctx context.Context, registryURL string) (mcpMarketCatalog, error) {

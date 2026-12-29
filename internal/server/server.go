@@ -85,6 +85,13 @@ type Server struct {
 	confirmID     atomic.Uint64
 	planApprovals map[string]chan planDecision
 	askUsers      map[string]chan agent2.AskUserResponse
+	// 审批登记表（approval.go）：三类待审批统一登记，铃铛
+	// needs_approval 与过期广播据此，不借道桌宠状态。
+	approvals map[string]approvalEntry
+	// 审批等待时长覆盖（0 = 默认；仅测试注入短时长验过期）。
+	confirmTimeout time.Duration
+	planTimeout    time.Duration
+	askTimeout     time.Duration
 
 	// 最近项目（工作区）列表：/api/workspace/* 维护，持久化到用户配置目录。
 	// wsMu 同时保护 workDir 与 sandbox 的并发读写替换。
@@ -165,6 +172,17 @@ type Server struct {
 	mcpEco        *mcpEcoState // MCP 生态层（市场/OAuth/工具权限/健康，见 mcp_eco.go）
 	mcpEcoOnce    sync.Once
 
+	// 全局 run 互斥（agent_run.go）：串行化所有 agent.Run* 入口与
+	// 尾注注入/移除；promptMu 保护系统提示 pending 状态。
+	agentRunMu          sync.Mutex
+	promptMu            sync.Mutex
+	promptRequested     bool
+	lastRequestedPrompt string
+	pendingPrompt       string
+	pendingPromptSet    bool
+	promptDrainerActive bool
+	contextTokensCache  atomic.Int64
+
 	// 个人画像、长期记忆与待办中枢
 	personalMu                sync.Mutex
 	personalLoaded            bool
@@ -206,9 +224,16 @@ type Server struct {
 	bellMu    sync.Mutex
 	bellStore *bellStore
 	bellPath  string
-	startedAt time.Time
-	bellCtx   context.Context
-	bellStop  context.CancelFunc
+
+	// 损坏 JSON 隔离（见 jsonstore.go）：待投铃铛的损坏提醒队列，
+	// 以及备份改名失败、拒绝被保存覆盖的路径集合。
+	corruptMu      sync.Mutex
+	corruptQueue   []corruptNotice
+	corruptBlocked map[string]bool
+	corruptFlushMu sync.Mutex
+	startedAt      time.Time
+	bellCtx        context.Context
+	bellStop       context.CancelFunc
 
 	// 主动唤醒（core/proactive Engine）：Server 启动即跑，Close 停。
 	proactiveMu        sync.Mutex
@@ -250,6 +275,7 @@ func New(ag *agent2.Agent, mode string) *Server {
 		confirms:      make(map[string]confirmEntry),
 		planApprovals: make(map[string]chan planDecision),
 		askUsers:      make(map[string]chan agent2.AskUserResponse),
+		approvals:     make(map[string]approvalEntry),
 		sessArchived:  make(map[string]bool),
 	}
 	if ag != nil {
@@ -259,15 +285,16 @@ func New(ag *agent2.Agent, mode string) *Server {
 	// 必须在服务生命周期内常驻订阅并转发到 /api/native/events，否则前端只能在
 	// 聊天 SSE 期间收到它们。
 	nativeEventTypes := map[agent2.EventType]bool{
-		agent2.EventDryRun:   true,
-		agent2.EventCost:     true,
-		agent2.EventLesson:   true,
-		agent2.EventSubAgent: true,
-		agent2.EventTodo:     true,
-		agent2.EventRunState: true,
-		agent2.EventQueue:    true,
-		agent2.EventPreempt:  true,
-		agent2.EventSchedule: true,
+		agent2.EventDryRun:        true,
+		agent2.EventCost:          true,
+		agent2.EventLesson:        true,
+		agent2.EventSubAgent:      true,
+		agent2.EventTodo:          true,
+		agent2.EventRunState:      true,
+		agent2.EventQueue:         true,
+		agent2.EventPreempt:       true,
+		agent2.EventQueueDeferred: true,
+		agent2.EventSchedule:      true,
 	}
 	if ag != nil && ag.Events != nil {
 		s.nativeUnsub = ag.Subscribe(func(ev agent2.Event) {
@@ -396,13 +423,20 @@ func (s *Server) currentStreamSink() (func(string, interface{}), context.Context
 	return s.activeStreamSend, s.activeStreamCtx
 }
 
+// emitInteractiveEvent 投递交互审批事件（confirm/plan/ask_user/
+// approval_expired）。有活跃 chat stream 时走 stream（Wails 桥加
+// chat: 前缀、HTTP 走 SSE）；无 stream（自动化/定时等后台运行）
+// 时统一发 chat: 前缀 Wails 事件，与聊天内审批进前端同一队列——
+// 旧实现发 native: 前缀前端无监听，后台审批卡永不出现。
+// 同时给 native SSE 订阅者一份（Web 端 /api/native/events）。
 func (s *Server) emitInteractiveEvent(eventName string, payload interface{}) {
 	send, _ := s.currentStreamSink()
 	if send != nil {
 		send(eventName, payload)
 		return
 	}
-	s.EmitNativeRaw(RawNativeEvent{Type: eventName, Payload: marshalNative(payload)})
+	s.emitWailsEvent("chat:"+eventName, payload)
+	s.emitNativeRaw(RawNativeEvent{Type: eventName, Payload: marshalNative(payload)})
 }
 
 func (s *Server) newInteractionHandler() agent2.InteractionHandler {
@@ -411,9 +445,16 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 			cid := fmt.Sprintf("cfm_%d", s.confirmID.Add(1))
 			ch := make(chan confirmDecision, 1)
 			risk := s.agent.EvaluateToolRisk(call)
+			now := time.Now()
+			entry := approvalEntry{
+				Kind: approvalKindConfirm, ID: cid, Title: call.Function.Name,
+				SessionID: s.agent.CurrentSessionID(), CreatedAt: now,
+				ExpiresAt: now.Add(s.confirmApprovalTimeout()),
+			}
 			s.confirmMu.Lock()
 			s.confirms[cid] = confirmEntry{toolName: call.Function.Name, tier: risk.Tier, ch: ch}
 			s.confirmMu.Unlock()
+			s.registerApproval(entry)
 
 			s.emitInteractiveEvent("confirm", map[string]interface{}{
 				"confirm_id":      cid,
@@ -425,6 +466,8 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 				"reason":          risk.Reason,
 				"permission_mode": s.agent.GetPermissionMode(),
 				"fast_l1_granted": s.fastL1Granted(),
+				"expires_at":      entry.ExpiresAt.UnixMilli(),
+				"background":      !s.hasActiveStream(),
 			})
 			s.callHost("tray.status", map[string]any{
 				"tooltip": "Flintway · 等待审批 (" + call.Function.Name + ")",
@@ -441,39 +484,44 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 				s.confirmMu.Lock()
 				delete(s.confirms, cid)
 				s.confirmMu.Unlock()
+				s.unregisterApproval(cid)
 			}
-
-			_, reqCtx := s.currentStreamSink()
-			var reqDone <-chan struct{}
-			if reqCtx != nil {
-				reqDone = reqCtx.Done()
-			}
-
+			// 不绑定聊天 stream 的 ctx：后台运行的审批不该因无关
+			// 对话流结束被误杀；本轮运行取消经 confirmCtx 传播。
 			select {
 			case dec := <-ch:
+				s.unregisterApproval(cid)
 				return dec.Approved, dec.Reason
 			case <-confirmCtx.Done():
 				cleanup()
+				s.broadcastApprovalExpired(entry, "interrupted")
 				return false, "运行已中断或被新指令接管"
-			case <-reqDone:
+			case <-time.After(time.Until(entry.ExpiresAt)):
 				cleanup()
-				return false, "客户端已取消连接"
-			case <-time.After(2 * time.Minute):
-				cleanup()
+				s.broadcastApprovalExpired(entry, "timeout")
 				return false, "审批超时"
 			}
 		},
 		OnApprovePlan: func(planCtx context.Context, plan string) (bool, string) {
 			pid := fmt.Sprintf("plan_%d", s.confirmID.Add(1))
 			ch := make(chan planDecision, 1)
+			now := time.Now()
+			entry := approvalEntry{
+				Kind: approvalKindPlan, ID: pid, Title: "实施计划",
+				SessionID: s.agent.CurrentSessionID(), CreatedAt: now,
+				ExpiresAt: now.Add(s.planApprovalTimeout()),
+			}
 			s.confirmMu.Lock()
 			s.planApprovals[pid] = ch
 			s.confirmMu.Unlock()
+			s.registerApproval(entry)
 
 			s.emitInteractiveEvent("plan", map[string]interface{}{
-				"plan_id": pid,
-				"phase":   "approval_required",
-				"plan":    plan,
+				"plan_id":    pid,
+				"phase":      "approval_required",
+				"plan":       plan,
+				"expires_at": entry.ExpiresAt.UnixMilli(),
+				"background": !s.hasActiveStream(),
 			})
 			s.callHost("notify.send", map[string]any{
 				"title":             "Flintway 规划待审批",
@@ -485,38 +533,45 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 				s.confirmMu.Lock()
 				delete(s.planApprovals, pid)
 				s.confirmMu.Unlock()
+				s.unregisterApproval(pid)
 			}
-
-			_, reqCtx := s.currentStreamSink()
-			var reqDone <-chan struct{}
-			if reqCtx != nil {
-				reqDone = reqCtx.Done()
-			}
-
 			select {
 			case dec := <-ch:
+				s.unregisterApproval(pid)
 				return dec.Approved, dec.Feedback
 			case <-planCtx.Done():
 				cleanup()
+				s.broadcastApprovalExpired(entry, "interrupted")
 				return false, "运行已中断"
-			case <-reqDone:
+			case <-time.After(time.Until(entry.ExpiresAt)):
 				cleanup()
-				return false, "客户端已取消连接"
-			case <-time.After(3 * time.Minute):
-				cleanup()
+				s.broadcastApprovalExpired(entry, "timeout")
 				return false, "规划审批超时"
 			}
 		},
 		OnAskUser: func(askCtx context.Context, askReq agent2.AskUserRequest) (agent2.AskUserResponse, error) {
 			aid := fmt.Sprintf("ask_%d", s.confirmID.Add(1))
 			ch := make(chan agent2.AskUserResponse, 1)
+			now := time.Now()
+			title := "交互提问"
+			if len(askReq.Questions) > 0 && askReq.Questions[0].Question != "" {
+				title = askReq.Questions[0].Question
+			}
+			entry := approvalEntry{
+				Kind: approvalKindAsk, ID: aid, Title: title,
+				SessionID: s.agent.CurrentSessionID(), CreatedAt: now,
+				ExpiresAt: now.Add(s.askApprovalTimeout()),
+			}
 			s.confirmMu.Lock()
 			s.askUsers[aid] = ch
 			s.confirmMu.Unlock()
+			s.registerApproval(entry)
 
 			s.emitInteractiveEvent("ask_user", map[string]interface{}{
-				"ask_id":    aid,
-				"questions": askReq.Questions,
+				"ask_id":     aid,
+				"questions":  askReq.Questions,
+				"expires_at": entry.ExpiresAt.UnixMilli(),
+				"background": !s.hasActiveStream(),
 			})
 			s.callHost("notify.send", map[string]any{
 				"title":             "Flintway 向你提问",
@@ -528,25 +583,19 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 				s.confirmMu.Lock()
 				delete(s.askUsers, aid)
 				s.confirmMu.Unlock()
+				s.unregisterApproval(aid)
 			}
-
-			_, reqCtx := s.currentStreamSink()
-			var reqDone <-chan struct{}
-			if reqCtx != nil {
-				reqDone = reqCtx.Done()
-			}
-
 			select {
 			case resp := <-ch:
+				s.unregisterApproval(aid)
 				return resp, nil
 			case <-askCtx.Done():
 				cleanup()
+				s.broadcastApprovalExpired(entry, "interrupted")
 				return agent2.AskUserResponse{}, askCtx.Err()
-			case <-reqDone:
+			case <-time.After(time.Until(entry.ExpiresAt)):
 				cleanup()
-				return agent2.AskUserResponse{}, reqCtx.Err()
-			case <-time.After(3 * time.Minute):
-				cleanup()
+				s.broadcastApprovalExpired(entry, "timeout")
 				return agent2.AskUserResponse{}, fmt.Errorf("等待用户回答超时")
 			}
 		},
@@ -912,6 +961,9 @@ func inferChatErrorCategory(err error, low string, status int) string {
 		return "timeout"
 	case strings.Contains(low, "模型没有返回内容"), strings.Contains(low, "empty_response"):
 		return "empty_response"
+	case strings.Contains(low, "输出被截断"), strings.Contains(low, "truncated"),
+		strings.Contains(low, "finish_reason=length"), strings.Contains(low, "finish_reason=max_tokens"):
+		return "truncated"
 	case strings.Contains(low, "api 密钥无效"), strings.Contains(low, "api key"):
 		return "auth"
 	case strings.Contains(low, "无权访问"):
@@ -977,6 +1029,8 @@ func chatErrorTitle(category string, status int) string {
 		return "请求不被当前模型支持（400）"
 	case "empty_response":
 		return "模型没有返回内容"
+	case "truncated":
+		return "模型输出被截断"
 	case "canceled":
 		return "已停止生成"
 	default:
@@ -1010,6 +1064,8 @@ func chatErrorSuggestion(category string) string {
 		return "调整输入或附件格式后重试，或换一个支持该输入的模型。"
 	case "empty_response":
 		return "模型这次没有产出任何内容，直接重试原任务即可；反复出现可切换模型。"
+	case "truncated":
+		return "输出达到模型单次上限被截断，已生成部分不完整；可让模型分段续写、缩短要求，或换输出上限更大的模型。"
 	case "canceled":
 		return "需要时点重试即可继续原任务。"
 	default:

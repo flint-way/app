@@ -200,6 +200,10 @@ export interface ConfirmPayload {
   reason?: string;
   permission_mode?: PermissionMode;
   fast_l1_granted?: boolean;
+  /** 审批过期时刻（unix 毫秒）：卡片倒计时，超时后端广播 approval_expired 摘卡 */
+  expires_at?: number;
+  /** 后台运行（自动化/定时）触发，无活跃聊天流 */
+  background?: boolean;
 }
 
 export interface AskQuestion {
@@ -211,12 +215,28 @@ export interface AskQuestion {
 export interface AskUserPayload {
   ask_id: string;
   questions: AskQuestion[];
+  expires_at?: number;
+  background?: boolean;
 }
 
 export interface PlanApprovalPayload {
   plan_id: string;
   phase: string;
   plan: string;
+  expires_at?: number;
+  background?: boolean;
+}
+
+/** chat:approval_expired 载荷：审批超时/运行中断，前端摘卡并提示已按拒绝。 */
+export interface ApprovalExpiredPayload {
+  kind: 'confirm' | 'plan' | 'ask_user' | string;
+  id: string;
+  confirm_id?: string;
+  plan_id?: string;
+  ask_id?: string;
+  title?: string;
+  reason?: 'timeout' | 'interrupted' | string;
+  expires_at?: number;
 }
 
 /* ---------- 反问式需求摸底（interview，与 web 同契约） ---------- */
@@ -364,6 +384,8 @@ export interface BellResponse {
   running: BellRunningTask[];
   notices: BellNotice[];
   unread: number;
+  /** 待审批数（审批登记表）：全部已读后角标保留此数 */
+  pending_approvals?: number;
 }
 
 export interface ModelEndpoint {
@@ -905,6 +927,9 @@ export interface MCPServerStatus {
   command?: string;
   args?: string[];
   url?: string;
+  // 凭据已脱敏：后端只回传是否已配置令牌与 env 键名，绝不回明文。
+  has_token: boolean;
+  env_keys?: string[];
   auto_start: boolean;
   enabled: boolean;
   status: 'stopped' | 'starting' | 'running' | 'error' | string;
@@ -1260,4 +1285,5 @@ export interface SettingsResponse {
   path: string;
   restart_required_fields: string[];
   ignored_sensitive_keys?: string[];
+  error?: string;
 }

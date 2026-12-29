@@ -332,16 +332,14 @@ func (s *Server) loadSettingsLocked() {
 
 func (s *Server) readSettingsFileLocked() {
 	path := s.resolveSettingsPath()
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
 	if info, err := os.Stat(path); err == nil {
 		s.settingsMtime = info.ModTime()
 	}
+	// 手改写坏了：loadJSONFile 把原文件备份为 *.corrupt-<ts> 并铃铛告警，
+	// 内存里保留上一份可用设置，绝不拿默认设置覆盖损坏的原文件。
 	var generic any
-	if json.Unmarshal(raw, &generic) != nil {
-		return // 手改写坏了：保留内存中的上一份可用设置，不覆盖文件
+	if !s.loadJSONFile(path, &generic) {
+		return
 	}
 	var removed []string
 	generic = stripSensitiveKeys(generic, "", &removed)
@@ -350,39 +348,30 @@ func (s *Server) readSettingsFileLocked() {
 		return
 	}
 	st := defaultSettings()
-	if json.Unmarshal(clean, &st) != nil {
+	if err := json.Unmarshal(clean, &st); err != nil {
+		// 语法对但字段类型不对（如 version 写成字符串）同样算损坏：备份告警。
+		s.quarantineCorruptFile(path, err)
 		return
 	}
 	st.normalize()
 	s.settings = st
 	if len(removed) > 0 {
 		// 把剔除敏感项后的版本写回，避免明文留在文件里
-		s.saveSettingsLocked()
+		_ = s.saveSettingsLocked()
 	}
 }
 
-func (s *Server) saveSettingsLocked() {
+func (s *Server) saveSettingsLocked() error {
 	path := s.resolveSettingsPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
-	}
-	raw, err := json.MarshalIndent(s.settings, "", "  ")
-	if err != nil {
-		return
-	}
-	raw = append(raw, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		_ = os.WriteFile(path, raw, 0o644)
-	} else if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		_ = os.WriteFile(path, raw, 0o644)
+	if err := s.writeJSONAtomically(path, s.settings); err != nil {
+		return err
 	}
 	if info, err := os.Stat(path); err == nil {
 		s.settingsMtime = info.ModTime()
 	} else {
 		s.settingsMtime = time.Now()
 	}
+	return nil
 }
 
 // mirrorSettingsToLegacy 把 settings 中与旧文件重叠的字段同步回去，
@@ -525,8 +514,13 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 	}
 	next.normalize()
 	s.settings = next
-	s.saveSettingsLocked()
+	saveErr := s.saveSettingsLocked()
 	s.settingsMu.Unlock()
+	if saveErr != nil {
+		// 落盘失败必须让用户知道（前端 toast），不能假装保存成功。
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存设置失败：" + saveErr.Error()})
+		return
+	}
 
 	s.mirrorSettingsToLegacy(next)
 	extra := map[string]any{"ok": true}

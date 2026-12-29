@@ -74,38 +74,36 @@ func (s *Server) loadPetLocked() {
 	s.petLoaded = true
 	s.petState = defaultPetState()
 	s.petLastActive = time.Now()
-	if raw, err := os.ReadFile(s.resolvePetPath()); err == nil {
-		var saved struct {
-			SkinID        string `json:"skin_id"`
-			BubbleEnabled *bool  `json:"bubble_enabled"`
-			X             int    `json:"x"`
-			Y             int    `json:"y"`
-			// SkinDefaultV2 标记已完成「默认皮肤切换火焰精灵」的一次性迁移。
-			SkinDefaultV2 bool `json:"skin_default_v2"`
+	var saved struct {
+		SkinID        string `json:"skin_id"`
+		BubbleEnabled *bool  `json:"bubble_enabled"`
+		X             int    `json:"x"`
+		Y             int    `json:"y"`
+		// SkinDefaultV2 标记已完成「默认皮肤切换火焰精灵」的一次性迁移。
+		SkinDefaultV2 bool `json:"skin_default_v2"`
+	}
+	if s.loadJSONFile(s.resolvePetPath(), &saved) {
+		if saved.SkinID != "" {
+			s.petState.SkinID = saved.SkinID
 		}
-		if json.Unmarshal(raw, &saved) == nil {
-			if saved.SkinID != "" {
-				s.petState.SkinID = saved.SkinID
-			}
-			// 一次性迁移：火焰精灵成为默认形象之前，flint-ember 是唯一/默认
-			// 皮肤且无选择入口，存量配置里的它视为「未选择」而非显式偏好，
-			// 迁到 flint-flame 并落标记；迁移后经 /api/pet/config 显式选回
-			// 余烬球会持久保留，不再被覆盖。
-			if !saved.SkinDefaultV2 && (saved.SkinID == "" || saved.SkinID == "flint-ember" ||
-				saved.SkinID == "flint-spark" || saved.SkinID == "flint-chibi") {
-				s.petState.SkinID = "flint-flame"
-			}
-			if saved.BubbleEnabled != nil {
-				s.petState.BubbleEnabled = *saved.BubbleEnabled
-			}
-			s.petState.X = saved.X
-			s.petState.Y = saved.Y
+		// 一次性迁移：火焰精灵成为默认形象之前，flint-ember 是唯一/默认
+		// 皮肤且无选择入口，存量配置里的它视为「未选择」而非显式偏好，
+		// 迁到 flint-flame 并落标记；迁移后经 /api/pet/config 显式选回
+		// 余烬球会持久保留，不再被覆盖。
+		if !saved.SkinDefaultV2 && (saved.SkinID == "" || saved.SkinID == "flint-ember" ||
+			saved.SkinID == "flint-spark" || saved.SkinID == "flint-chibi") {
+			s.petState.SkinID = "flint-flame"
 		}
+		if saved.BubbleEnabled != nil {
+			s.petState.BubbleEnabled = *saved.BubbleEnabled
+		}
+		s.petState.X = saved.X
+		s.petState.Y = saved.Y
 	}
 }
 
-func (s *Server) savePetLocked() {
-	writeJSONAtomically(s.resolvePetPath(), map[string]any{
+func (s *Server) savePetLocked() error {
+	return s.writeJSONAtomically(s.resolvePetPath(), map[string]any{
 		"skin_id":         s.petState.SkinID,
 		"bubble_enabled":  s.petState.BubbleEnabled,
 		"x":               s.petState.X,

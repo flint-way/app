@@ -136,7 +136,7 @@ func TestPerceptionBlacklistBlocksCollection(t *testing.T) {
 	}
 }
 
-func TestTailNoteMiddlewareKeepsPrefixStable(t *testing.T) {
+func TestTailNoteRunAgentKeepsPrefixStable(t *testing.T) {
 	srv := newPerceptionTestServer(t)
 	setPerceptionSettings(srv, PerceptionSettings{ForegroundEnabled: true})
 	srv.percForegroundFn = func() (string, string, bool, error) { return "GoLand", "core/agent", true, nil }
@@ -150,16 +150,14 @@ func TestTailNoteMiddlewareKeepsPrefixStable(t *testing.T) {
 		{Role: "assistant", Message: "上一轮回答"},
 	}
 	var seen []agent2.Message
-	next := func(ctx context.Context, req *agent2.RunRequest) (*agent2.RunResult, error) {
+	// runAgent 临界区内注入尾注；模拟 core 在 Run 内追加 user/assistant。
+	if _, err := srv.runAgent(context.Background(), "回复风格按老规矩来", func() (string, error) {
 		seen = append([]agent2.Message(nil), srv.agent.Messages...)
-		// 模拟 core 在 Run 内追加 user/assistant。
 		srv.agent.Messages = append(srv.agent.Messages,
-			agent2.Message{Role: "user", Message: req.Input},
+			agent2.Message{Role: "user", Message: "回复风格按老规矩来"},
 			agent2.Message{Role: "assistant", Message: "好的"})
-		return &agent2.RunResult{Output: "好的"}, nil
-	}
-	if _, err := srv.perceptionTailMiddleware(next)(context.Background(),
-		&agent2.RunRequest{Input: "回复风格按老规矩来"}); err != nil {
+		return "好的", nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	// Run 内：尾注在消息尾部，前缀逐条不变。

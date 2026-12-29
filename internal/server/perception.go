@@ -12,26 +12,24 @@ package server
 //   - 面板明示正在采集什么（/api/perception/status）。
 //
 // 上下文注入：感知快照 + 相关性召回的记忆只进「上下文尾注」——
-// RunMiddleware 在每次 Run 前把尾注作为 system 消息追加到消息列表
-// 尾部、Run 结束后移除，绝不进稳定前缀（SystemPrompt），保 Prompt
-// Cache；尾注不落会话历史（崩溃残留带 marker 可识别）。
+// app 层 runAgent（agent_run.go）在全局 run 互斥临界区内、每次 Run
+// 前把尾注作为 system 消息追加到消息列表尾部、Run 结束后移除，
+// 绝不进稳定前缀（SystemPrompt），保 Prompt Cache；尾注不落会话
+// 历史（崩溃残留带 marker 可识别）。禁止用 RunMiddleware 在 core
+// runMu 外直接改 agent.Messages（并发竞态）。
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
-
-	agent2 "github.com/flint-way/core/agent"
 
 	"github.com/flint-way/app/internal/capability"
 )
@@ -145,9 +143,9 @@ func (s *Server) loadPerceptionLocked() {
 	}
 	s.perc.loaded = true
 	s.perc.settings = PerceptionSettings{DwellMinutes: 45}
-	raw, err := os.ReadFile(filepath.Join(s.resolvePersonalDir(), "perception.json"))
-	if err == nil {
-		_ = json.Unmarshal(raw, &s.perc.settings)
+	loaded := s.perc.settings
+	if s.loadJSONFile(filepath.Join(s.resolvePersonalDir(), "perception.json"), &loaded) {
+		s.perc.settings = loaded
 	}
 	if s.perc.settings.DwellMinutes <= 0 {
 		s.perc.settings.DwellMinutes = 45
@@ -163,8 +161,8 @@ func (s *Server) loadPerceptionLocked() {
 	}
 }
 
-func (s *Server) savePerceptionLocked() {
-	writeJSONAtomically(filepath.Join(s.resolvePersonalDir(), "perception.json"), s.perc.settings)
+func (s *Server) savePerceptionLocked() error {
+	return s.writeJSONAtomically(filepath.Join(s.resolvePersonalDir(), "perception.json"), s.perc.settings)
 }
 
 // perceptionSettings 返回当前设置副本。
@@ -369,12 +367,10 @@ func (s *Server) perceptionProactiveCheck(st PerceptionSettings, now time.Time) 
 	}
 }
 
-// startPerception 启动感知 watcher + 注册尾注中间件（New 时调用）。
+// startPerception 启动感知 watcher（New 时调用）。尾注注入走
+// runAgent 临界区，不再注册 RunMiddleware。
 // watcher 常驻但每 tick 先查开关：全关/暂停时零采集、零宿主调用。
 func (s *Server) startPerception() {
-	if s.agent != nil {
-		s.agent.UseRunMiddleware(s.perceptionTailMiddleware)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.percMu.Lock()
 	s.percCancel = cancel
@@ -447,39 +443,6 @@ func (s *Server) buildTailNote(input string) string {
 
 	return perceptionTailMarker + "\n【上下文尾注（仅本轮上下文，非用户发言）】\n" +
 		strings.Join(lines, "\n")
-}
-
-// perceptionTailMiddleware 把尾注追加到消息列表尾部（system 角色），
-// Run 结束后移除：稳定前缀（SystemPrompt + 历史）逐字节不变，
-// 尾注不进会话历史。
-func (s *Server) perceptionTailMiddleware(next agent2.RunNext) agent2.RunNext {
-	return func(ctx context.Context, req *agent2.RunRequest) (*agent2.RunResult, error) {
-		note := ""
-		if req != nil {
-			note = s.buildTailNote(req.Input)
-		}
-		if note == "" || s.agent == nil {
-			res, err := next(ctx, req)
-			s.afterChatExtract(req)
-			return res, err
-		}
-		s.agent.Messages = append(s.agent.Messages, agent2.Message{
-			Role:    "system",
-			Message: note,
-		})
-		res, err := next(ctx, req)
-		// 移除尾注（含崩溃残留的旧尾注一并清理），保持历史干净。
-		msgs := s.agent.Messages[:0]
-		for _, m := range s.agent.Messages {
-			if m.Role == "system" && strings.HasPrefix(m.Message, perceptionTailMarker) {
-				continue
-			}
-			msgs = append(msgs, m)
-		}
-		s.agent.Messages = msgs
-		s.afterChatExtract(req)
-		return res, err
-	}
 }
 
 // ---------------------------------------------------------------------------

@@ -16,7 +16,8 @@ func (s *Server) handleCheckpointsSave(w http.ResponseWriter, r *http.Request) {
 		Label string `json:"label"`
 	}
 	_ = readJSONBody(r, &req)
-	cp := s.agent.SaveCheckpoint(req.Label)
+	var cp agent2.CheckpointSummary
+	_ = s.withAgentRunMu(func() error { cp = s.agent.SaveCheckpoint(req.Label); return nil })
 	writeJSON(w, http.StatusOK, cp)
 }
 
@@ -28,7 +29,12 @@ func (s *Server) handleCheckpointsRestore(w http.ResponseWriter, r *http.Request
 		http.Error(w, "请提供检查点 id", http.StatusBadRequest)
 		return
 	}
-	cp, err := s.agent.RestoreCheckpoint(req.ID)
+	var cp agent2.CheckpointSummary
+	err := s.withAgentRunMu(func() error {
+		var rerr error
+		cp, rerr = s.agent.RestoreCheckpoint(req.ID)
+		return rerr
+	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -58,7 +64,12 @@ func (s *Server) handleCheckpointsFork(w http.ResponseWriter, r *http.Request) {
 		}
 		title = "分支：" + label
 	}
-	newID, err := s.agent.ForkFromCheckpoint(req.ID, title)
+	var newID string
+	err := s.withAgentRunMu(func() error {
+		var rerr error
+		newID, rerr = s.agent.ForkFromCheckpoint(req.ID, title)
+		return rerr
+	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -149,7 +160,12 @@ func (s *Server) handleReplayRun(w http.ResponseWriter, r *http.Request) {
 	}
 	opt := agent2.ReplayOptions{Model: req.Model, SystemPrompt: req.SystemPrompt, ToolSet: req.Tools,
 		MaxSteps: req.MaxSteps, Worktree: req.Worktree, KeepWorktree: req.KeepWorktree}
-	res, err := s.agent.ReplayTrace(r.Context(), req.RunID, opt)
+	var res *agent2.ReplayResult
+	err := s.withAgentRunMu(func() error {
+		var rerr error
+		res, rerr = s.agent.ReplayTrace(r.Context(), req.RunID, opt)
+		return rerr
+	})
 	if err != nil {
 		if res != nil {
 			writeJSON(w, http.StatusOK, res)
@@ -197,7 +213,13 @@ func (s *Server) handleReplayCompare(w http.ResponseWriter, r *http.Request) {
 	}
 	opt := agent2.ReplayOptions{Model: req.Model, SystemPrompt: req.SystemPrompt, ToolSet: req.Tools,
 		MaxSteps: req.MaxSteps, Worktree: req.Worktree, KeepWorktree: req.KeepWorktree}
-	base, variant, diff, err := s.agent.ReplayAndCompare(r.Context(), req.RunID, opt)
+	var base, variant *agent2.ReplayResult
+	var diff *agent2.ReplayDiff
+	err := s.withAgentRunMu(func() error {
+		var rerr error
+		base, variant, diff, rerr = s.agent.ReplayAndCompare(r.Context(), req.RunID, opt)
+		return rerr
+	})
 	if err != nil {
 		if base != nil {
 			writeJSON(w, http.StatusOK, map[string]interface{}{"base": base, "variant": nil, "diff": nil, "error": err.Error()})

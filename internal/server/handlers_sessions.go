@@ -1,9 +1,9 @@
 package server
 
 import (
-	agent2 "github.com/flint-way/core/agent"
 	"encoding/json"
 	"errors"
+	agent2 "github.com/flint-way/core/agent"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -137,16 +137,12 @@ func (s *Server) ensureSessionMetaLocked() {
 	if s.sessProjects == nil {
 		s.sessProjects = make(map[string]string)
 	}
-	raw, err := os.ReadFile(s.sessionMetaPath())
-	if err != nil {
-		return
-	}
 	var meta struct {
 		Archived        []string          `json:"archived"`
 		Pinned          []string          `json:"pinned"`
 		SessionProjects map[string]string `json:"session_projects"`
 	}
-	if json.Unmarshal(raw, &meta) != nil {
+	if !s.loadJSONFile(s.sessionMetaPath(), &meta) {
 		return
 	}
 	for _, id := range meta.Archived {
@@ -166,13 +162,10 @@ func (s *Server) ensureSessionMetaLocked() {
 	}
 }
 
-func (s *Server) saveSessionMetaLocked() {
+func (s *Server) saveSessionMetaLocked() error {
 	path := s.sessionMetaPath()
 	if path == "" {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
+		return nil
 	}
 	archivedIDs := make([]string, 0, len(s.sessArchived))
 	for id, on := range s.sessArchived {
@@ -197,15 +190,11 @@ func (s *Server) saveSessionMetaLocked() {
 		}
 	}
 
-	raw, err := json.MarshalIndent(map[string]any{
+	return s.writeJSONAtomically(path, map[string]any{
 		"archived":         archivedIDs,
 		"pinned":           pinnedIDs,
 		"session_projects": projMap,
-	}, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(path, raw, 0o644)
+	})
 }
 
 func (s *Server) sessionMetaSnapshot() (archived map[string]bool, pinned map[string]bool, projMap map[string]string) {
@@ -257,15 +246,8 @@ func (s *Server) writeSessionFile(se *agent2.Session) error {
 		return err
 	}
 	path := filepath.Join(s.agent.MemoryStore.Dir, se.ID+".json")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return os.WriteFile(path, raw, 0o644)
-	}
-	return nil
+	// tmp+rename 原子替换，失败直接报错，绝不回退直写会话文件。
+	return s.writeFileAtomically(path, raw, 0o644)
 }
 
 func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
@@ -340,8 +322,8 @@ func (s *Server) handleArchiveSession(w http.ResponseWriter, r *http.Request) {
 	// 归档当前会话时自动切换：优先切到最近的非归档会话，没有则新建一个会话。
 	if archived && req.ID == s.agent.CurrentSessionID() {
 		if next := s.pickNextActiveSession(req.ID); next != "" {
-			_ = s.agent.SwitchSession(next)
-		} else if err := s.agent.NewSession("新会话"); err != nil {
+			_ = s.withAgentRunMu(func() error { return s.agent.SwitchSession(next) })
+		} else if err := s.withAgentRunMu(func() error { return s.agent.NewSession("新会话") }); err != nil {
 			writeInternalError(w, "切换会话失败", err)
 			return
 		}
@@ -414,7 +396,7 @@ func (s *Server) handleSessionMessages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"messages":       buildViewMessages(msgs),
 		"entries":        BuildChatEntries(msgs),
-		"context_tokens": s.agent.EstimateContextTokens(),
+		"context_tokens": s.contextTokens(),
 	})
 }
 
@@ -426,7 +408,12 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
 	}
-	rolledText, err := s.agent.RollbackToUserTurn(req.TurnIndex)
+	var rolledText string
+	err := s.withAgentRunMu(func() error {
+		var rerr error
+		rolledText, rerr = s.agent.RollbackToUserTurn(req.TurnIndex)
+		return rerr
+	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
@@ -443,7 +430,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 		"content":        rolledText,
 		"messages":       msgs,
 		"entries":        entries,
-		"context_tokens": s.agent.EstimateContextTokens(),
+		"context_tokens": s.contextTokens(),
 	})
 }
 
@@ -471,7 +458,7 @@ func (s *Server) handleNewSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.agent.NewSession(title); err != nil {
+	if err := s.withAgentRunMu(func() error { return s.agent.NewSession(title) }); err != nil {
 		writeInternalError(w, "创建会话失败", err)
 		return
 	}
@@ -504,7 +491,7 @@ func (s *Server) handleSwitchSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
 	}
-	if err := s.agent.SwitchSession(req.ID); err != nil {
+	if err := s.withAgentRunMu(func() error { return s.agent.SwitchSession(req.ID) }); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
 	}
@@ -530,7 +517,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": err.Error()})
 		return
 	}
-	if err := s.agent.DeleteSession(req.ID); err != nil {
+	if err := s.withAgentRunMu(func() error { return s.agent.DeleteSession(req.ID) }); err != nil {
 		writeInternalError(w, "删除会话失败", err)
 		return
 	}

@@ -5,10 +5,19 @@ import { onWailsEvent } from '@/lib/wails';
 import { describeDryRunPhase } from './helpers';
 import { formatToolIntent } from '@/lib/toolIntent';
 import { acceptOnce, shouldHandleInjected } from './injectDedup';
+import {
+  enqueueApproval,
+  isValidAskPayload,
+  isValidConfirmPayload,
+  removeApproval,
+  restoreApprovalFront,
+  shouldRestoreApproval,
+} from './approvalQueue';
 import type { StepMeta } from '@/lib/taskSteps';
 import { useUIStore } from './uiStore';
 import { useWorkbenchStore } from './workbenchStore';
 import type {
+  ApprovalExpiredPayload,
   ApprovalRecord,
   AskUserPayload,
   AssistantTurnData,
@@ -79,6 +88,8 @@ export interface ChatContextValue {
   toggleMasterMode: (next?: boolean) => Promise<void>;
   captureScreenshot: () => Promise<void>;
   queuedCount: number;
+  /** 本轮结束仍未消费、被 core 保留等续跑的排队数（queue_deferred）。 */
+  queuedDeferred: number;
   steered: boolean;
   liveSteps: LiveStep[];
   /** 每步起止时刻与思考文本归属（app 层聚合，喂给右栏「任务」） */
@@ -106,12 +117,15 @@ export interface ChatContextValue {
   pendingConfirm: ConfirmPayload | null;
   /** 排队中的工具审批总数（含当前这个），停靠卡显示「还有 N 个待确认」 */
   confirmQueueCount: number;
-  submitConfirm: (approved: boolean, alwaysAllow?: boolean, fastAllow?: boolean, reason?: string) => Promise<void>;
+  submitConfirm: (approved: boolean, alwaysAllow?: boolean, fastAllow?: boolean, reason?: string) => Promise<boolean>;
   pendingAsk: AskUserPayload | null;
-  submitAsk: (answers: Record<string, string>) => Promise<void>;
+  /** 排队中的交互提问总数（含当前这个） */
+  askQueueCount: number;
+  /** 返回是否提交成功（卡片据此清草稿缓存；失败卡片已恢复可重试） */
+  submitAsk: (answers: Record<string, string>) => Promise<boolean>;
   pendingPlan: PlanApprovalPayload | null;
   planQueueCount: number;
-  submitPlan: (approved: boolean, feedback: string) => Promise<void>;
+  submitPlan: (approved: boolean, feedback: string) => Promise<boolean>;
   approvalHistory: ApprovalRecord[];
 
   /** 自动反问评估中（发送前判断是否需要先确认）；可取消改直接发送 */
@@ -158,6 +172,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [masterMode, setMasterMode] = useState(false);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [queuedDeferred, setQueuedDeferred] = useState(0);
   const [steered, setSteered] = useState(false);
   const [lastDryRun, setLastDryRun] = useState<DryRunEventData | null>(null);
   const [liveSteps, setLiveSteps] = useState<LiveStep[]>([]);
@@ -214,13 +229,23 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   );
   const [attachments, setAttachments] = useState<Attachment[]>([]);
 
-  // 审批排队：并行工具调用可能同时来多个确认，逐个处理不丢单。
-  // pendingConfirm/pendingPlan 永远是队首，停靠卡/内嵌卡/右栏读同一份状态。
+  // 审批排队：并行工具调用/后台运行可能同时来多个确认，逐个处理不丢单。
+  // pendingConfirm/pendingPlan/pendingAsk 永远是队首，停靠卡/内嵌卡/右栏
+  // 读同一份状态。ask 旧实现是单槽，后来的提问直接覆盖先前的（先前
+  // 运行白等超时），现与 confirm/plan 一样排队。
   const [confirmQueue, setConfirmQueue] = useState<ConfirmPayload[]>([]);
-  const [pendingAsk, setPendingAsk] = useState<AskUserPayload | null>(null);
+  const [askQueue, setAskQueue] = useState<AskUserPayload[]>([]);
   const [planQueue, setPlanQueue] = useState<PlanApprovalPayload[]>([]);
   const pendingConfirm = confirmQueue[0] ?? null;
+  const pendingAsk = askQueue[0] ?? null;
   const pendingPlan = planQueue[0] ?? null;
+  // 队列镜像 ref：过期广播/提交失败恢复时同步判断卡是否还在队列。
+  const confirmQueueRef = useRef<ConfirmPayload[]>([]);
+  confirmQueueRef.current = confirmQueue;
+  const askQueueRef = useRef<AskUserPayload[]>([]);
+  askQueueRef.current = askQueue;
+  const planQueueRef = useRef<PlanApprovalPayload[]>([]);
+  planQueueRef.current = planQueue;
   /** 已提交的审批 id，防停靠卡/内嵌卡/右栏三处重复处理同一个 */
   const submittedApprovalIdsRef = useRef<Set<string>>(new Set());
   const [approvalHistory, setApprovalHistory] = useState<ApprovalRecord[]>([]);
@@ -251,6 +276,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const activeTurnIdRef = useRef<string | null>(null);
   /** injected/preempt 建条目去重（内容 -> 首次接受时间），防双事件重复提问。 */
   const injectSeenRef = useRef<Map<string, number>>(new Map());
+  /** 已建条目的排队项 id（injected/preempt 按 id 对账，混排不丢不重）。 */
+  const seenQueueIdsRef = useRef<Set<string>>(new Set());
+  /** queue_deferred 保留数镜像：流结束清理时据此保留排队提示不清零。 */
+  const queuedDeferredRef = useRef(0);
   const turnIdxRef = useRef(0);
   const busyRef = useRef(false);
   busyRef.current = busy;
@@ -379,6 +408,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const clearQueue = useCallback(async () => {
     try {
       await api.clearQueue();
+      queuedDeferredRef.current = 0;
+      setQueuedDeferred(0);
       setQueuedCount(0);
       setSteered(false);
     } catch {
@@ -390,10 +421,12 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const clearStreamState = useCallback(() => {
     activeTurnIdRef.current = null;
     setBusy(false);
-    setConfirmQueue([]);
-    setPendingAsk(null);
-    setPlanQueue([]);
-    setQueuedCount(0);
+    // 不清审批队列：后台运行（自动化/定时）的审批与本轮聊天无关，
+    // 聊天结束误清会让后台卡消失、运行白等超时。审批卡生命周期由
+    // 提交摘卡 + 后端 approval_expired 广播管理。
+    // 保留 queue_deferred 的排队数：本轮结束未消费的排队消息还在
+    // core 队列里等续跑，提示清零会让它看起来像已消失。
+    setQueuedCount(queuedDeferredRef.current);
     setSteered(false);
   }, []);
 
@@ -555,10 +588,14 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         void loadFileTree();
         void loadWorkspaceFiles();
       }),
-      onWailsEvent<{ message?: string; mode?: string; attachments?: Attachment[] }>('chat:injected', (payload) => {
+      onWailsEvent<{ id?: string; message?: string; mode?: string; attachments?: Attachment[] }>('chat:injected', (payload) => {
         // 主人模式打断时 core 对同一新消息还会发 chat:preempt，
         // mode=preempt 的 injected 忽略，由 preempt handler 建条目并标记旧回答。
         if (!shouldHandleInjected(payload.mode)) return;
+        if (payload.id) {
+          if (seenQueueIdsRef.current.has(payload.id)) return;
+          seenQueueIdsRef.current.add(payload.id);
+        }
         const msg = typeof payload.message === 'string' ? payload.message : '';
         if (msg && !acceptOnce(injectSeenRef.current, msg, Date.now())) return;
         const injAtts = payload.attachments || [];
@@ -600,16 +637,36 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           },
         ]);
       }),
-      onWailsEvent<{ new_message?: string }>('chat:preempt', (payload) => {
-        const msg = typeof payload.new_message === 'string' ? payload.new_message : '';
-        if (!msg) return;
-        if (!acceptOnce(injectSeenRef.current, msg, Date.now())) return;
+      onWailsEvent<{
+        new_message?: string;
+        items?: Array<{ id?: string; mode?: string; message?: string }>;
+      }>('chat:preempt', (payload) => {
+        // 按 Items 对账：本次 drain 的全部混排项（steer/inject/preempt）
+        // 逐条建条目，steer/inject 已由 injected 建过的按 id 跳过，
+        // 其余（尤其多个 preempt）一条不漏；旧 core 无 items 时退回
+        // new_message 单条 + 内容去重。
+        const items =
+          Array.isArray(payload.items) && payload.items.length > 0
+            ? payload.items
+            : payload.new_message
+              ? [{ message: payload.new_message, mode: 'preempt' }]
+              : [];
+        const fresh = items.filter((it) => {
+          if (!it.message) return false;
+          if (it.id) {
+            if (seenQueueIdsRef.current.has(it.id)) return false;
+            seenQueueIdsRef.current.add(it.id);
+            return true;
+          }
+          return acceptOnce(injectSeenRef.current, it.message, Date.now());
+        });
+        if (fresh.length === 0) return;
         const finishedId = activeTurnIdRef.current;
         const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         activeTurnIdRef.current = nextTurnId;
-        turnIdxRef.current += 1;
-        setEntries((prev) => [
-          ...prev.map((item) =>
+        setQueuedCount((c) => Math.max(0, c - fresh.length));
+        setEntries((prev) => {
+          const next = prev.map((item) =>
             item.kind === 'assistant' && item.data.id === finishedId
               ? {
                   kind: 'assistant' as const,
@@ -621,21 +678,24 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
                   },
                 }
               : item
-          ),
-          {
-            kind: 'user',
-            data: {
-              id: `u_pre_${Date.now()}`,
-              content: msg,
-              attachments: [],
-              turnIndex: turnIdxRef.current,
-            },
-          },
-          {
+          );
+          fresh.forEach((it) => {
+            turnIdxRef.current += 1;
+            next.push({
+              kind: 'user',
+              data: {
+                id: it.id ? `u_pre_${it.id}` : `u_pre_${Date.now()}_${turnIdxRef.current}`,
+                content: it.message as string,
+                attachments: [],
+                turnIndex: turnIdxRef.current,
+              },
+            });
+          });
+          next.push({
             kind: 'assistant',
             data: {
               id: nextTurnId,
-              promptForRetry: msg,
+              promptForRetry: fresh[fresh.length - 1].message as string,
               reasoning: '',
               content: '',
               toolGroups: [],
@@ -643,23 +703,72 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
               status: 'streaming',
               startedAt: Date.now(),
             },
-          },
-        ]);
+          });
+          return next;
+        });
       }),
-      onWailsEvent<ConfirmPayload>('chat:confirm', (cp) => {
-        if (cp.permission_mode) setPermissionModeState(cp.permission_mode);
-        if (typeof cp.fast_l1_granted === 'boolean') setFastL1Granted(cp.fast_l1_granted);
-        setConfirmQueue((prev) =>
-          prev.some((x) => x.confirm_id === cp.confirm_id) ? prev : [...prev, cp]
+      onWailsEvent<{
+        reason?: string;
+        queued?: number;
+        items?: Array<{ id?: string; mode?: string; message?: string }>;
+      }>('chat:queue_deferred', (payload) => {
+        // 本轮结束但排队消息未消费（模型错误/中断/预算）：core 已
+        // 保留在队列里，保留提示计数等下一轮续跑，绝不静默消失。
+        const n =
+          typeof payload.queued === 'number'
+            ? payload.queued
+            : Array.isArray(payload.items)
+              ? payload.items.length
+              : 0;
+        if (n <= 0) return;
+        queuedDeferredRef.current = n;
+        setQueuedDeferred(n);
+        setQueuedCount(n);
+        setSteered(false);
+        toast.warning(
+          payload.reason === 'interrupted'
+            ? `已停止生成，${n} 条排队消息已保留：发送任意消息将一并处理，或点清空放弃`
+            : `本轮已结束，${n} 条排队消息已保留（未丢失）：发送任意消息将一并处理，或点清空放弃`
         );
       }),
+      onWailsEvent<ConfirmPayload>('chat:confirm', (cp) => {
+        if (!isValidConfirmPayload(cp)) return;
+        if (cp.permission_mode) setPermissionModeState(cp.permission_mode);
+        if (typeof cp.fast_l1_granted === 'boolean') setFastL1Granted(cp.fast_l1_granted);
+        setConfirmQueue((prev) => enqueueApproval(prev, cp, (x) => x.confirm_id));
+      }),
       onWailsEvent<AskUserPayload>('chat:ask_user', (payload) => {
-        setPendingAsk(payload);
+        // 过滤无 ask_id 的中间态通知事件（core EventBus 也广播一条），
+        // 否则会覆盖/吞掉带 ask_id 的真提问。
+        if (!isValidAskPayload(payload)) return;
+        setAskQueue((prev) => enqueueApproval(prev, payload, (x) => x.ask_id));
       }),
       onWailsEvent<PlanApprovalPayload>('chat:plan', (payload) => {
         if (payload.phase === 'approval_required' && payload.plan_id) {
-          setPlanQueue((prev) =>
-            prev.some((x) => x.plan_id === payload.plan_id) ? prev : [...prev, payload]
+          setPlanQueue((prev) => enqueueApproval(prev, payload, (x) => x.plan_id));
+        }
+      }),
+      onWailsEvent<ApprovalExpiredPayload>('chat:approval_expired', (payload) => {
+        // 后端超时/运行中断广播：摘卡 + 提示已按拒绝，不留僵尸卡。
+        const id = payload.id || payload.confirm_id || payload.plan_id || payload.ask_id || '';
+        if (!id) return;
+        submittedApprovalIdsRef.current.delete(id);
+        let removed = false;
+        if (payload.kind === 'confirm' || payload.confirm_id) {
+          removed = confirmQueueRef.current.some((x) => x.confirm_id === id);
+          setConfirmQueue((prev) => removeApproval(prev, id, (x) => x.confirm_id));
+        } else if (payload.kind === 'plan' || payload.plan_id) {
+          removed = planQueueRef.current.some((x) => x.plan_id === id);
+          setPlanQueue((prev) => removeApproval(prev, id, (x) => x.plan_id));
+        } else if (payload.kind === 'ask_user' || payload.ask_id) {
+          removed = askQueueRef.current.some((x) => x.ask_id === id);
+          setAskQueue((prev) => removeApproval(prev, id, (x) => x.ask_id));
+        }
+        if (removed) {
+          toast.warning(
+            payload.reason === 'interrupted'
+              ? '运行已中断，待确认项已取消（按拒绝处理）'
+              : '审批已超时，已按拒绝处理' + (payload.title ? `（${payload.title}）` : '')
           );
         }
       }),
@@ -699,7 +808,12 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         // done 到达，turnId 已清、finishStream 幂等，无副作用。
         finishStream();
       }),
-      onWailsEvent('chat:done', () => {
+      onWailsEvent<{ queued?: number }>('chat:done', (payload) => {
+        // done 带权威剩余排队数：queue_deferred 万一丢失也据此对账。
+        if (typeof payload?.queued === 'number') {
+          queuedDeferredRef.current = payload.queued;
+          setQueuedDeferred(payload.queued);
+        }
         const turnId = activeTurnIdRef.current;
         if (turnId) {
           updateTurn(turnId, (t) => ({
@@ -778,6 +892,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       // 不自动唤起右栏：步骤进度看对话内时间线/铃铛任务中心；
       // 仅有文件产出时才自动打开预览（见 artifact effect）。
       if (liveStepsRef.current.length === 0) resetSteps();
+      // 新一轮会消费此前 queue_deferred 保留的排队项（injected 逐条
+      // 扣减计数）；先清 deferred 标记，本轮再 deferred 会重新置位。
+      queuedDeferredRef.current = 0;
+      setQueuedDeferred(0);
       setBusy(true);
       try {
         await api.startChatStream(text, atts);
@@ -800,10 +918,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           )
         );
         setBusy(false);
-        setConfirmQueue([]);
-        setPendingAsk(null);
-        setPlanQueue([]);
-        setQueuedCount(0);
+        // 同 clearStreamState：不清审批队列，后台审批卡不受聊天失败影响；
+        // 排队提示保留 deferred 数，不把保留消息显示成已消失。
+        setQueuedCount(queuedDeferredRef.current);
         setSteered(false);
       }
     },
@@ -1122,15 +1239,20 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     };
   }, [openBellNotice, setActiveView, switchSession]);
 
+  // 提交失败恢复：乐观摘卡后 API 失败（非 404、未过期）把卡恢复到
+  // 队首可重试，并解除已提交标记；404 = 后端已无此审批（已过期），
+  // 不恢复，提示已按拒绝。旧实现失败只 toast，卡没了、运行却还
+  // 在等（或已超时被拒），用户无从重试。
   const submitConfirm = useCallback(
-    async (approved: boolean, alwaysAllow = false, fastAllow = false, reason = '') => {
-      if (!pendingConfirm) return;
-      const toolName = pendingConfirm.name;
-      const confirmId = pendingConfirm.confirm_id;
-      if (submittedApprovalIdsRef.current.has(confirmId)) return;
+    async (approved: boolean, alwaysAllow = false, fastAllow = false, reason = ''): Promise<boolean> => {
+      if (!pendingConfirm) return false;
+      const payload = pendingConfirm;
+      const toolName = payload.name;
+      const confirmId = payload.confirm_id;
+      if (submittedApprovalIdsRef.current.has(confirmId)) return false;
       submittedApprovalIdsRef.current.add(confirmId);
-      const intentSummary = formatToolIntent(toolName, pendingConfirm.arguments || '{}').summary;
-      setConfirmQueue((prev) => prev.filter((x) => x.confirm_id !== confirmId));
+      const intentSummary = formatToolIntent(toolName, payload.arguments || '{}').summary;
+      setConfirmQueue((prev) => removeApproval(prev, confirmId, (x) => x.confirm_id));
       try {
         const res = await api.submitConfirm({
           confirm_id: confirmId,
@@ -1174,34 +1296,54 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
             },
           },
         ]);
+        return true;
       } catch (e) {
-        toast.error('审批提交失败: ' + (e as Error).message);
+        submittedApprovalIdsRef.current.delete(confirmId);
+        if (shouldRestoreApproval(e, payload.expires_at, Date.now())) {
+          setConfirmQueue((prev) => restoreApprovalFront(prev, payload, (x) => x.confirm_id));
+          toast.error('审批提交失败，卡片已恢复，可重试: ' + (e as Error).message);
+        } else {
+          toast.warning('审批已过期，已按拒绝处理');
+        }
+        return false;
       }
     },
     [pendingConfirm, setFastL1Granted, setSessionAllowed]
   );
 
   const submitAsk = useCallback(
-    async (answers: Record<string, string>) => {
-      if (!pendingAsk) return;
-      const askId = pendingAsk.ask_id;
-      setPendingAsk(null);
+    async (answers: Record<string, string>): Promise<boolean> => {
+      if (!pendingAsk) return false;
+      const payload = pendingAsk;
+      const askId = payload.ask_id;
+      if (submittedApprovalIdsRef.current.has(askId)) return false;
+      submittedApprovalIdsRef.current.add(askId);
+      setAskQueue((prev) => removeApproval(prev, askId, (x) => x.ask_id));
       try {
         await api.submitAskUser(askId, answers);
+        return true;
       } catch (e) {
-        toast.error('提交回答失败: ' + (e as Error).message);
+        submittedApprovalIdsRef.current.delete(askId);
+        if (shouldRestoreApproval(e, payload.expires_at, Date.now())) {
+          setAskQueue((prev) => restoreApprovalFront(prev, payload, (x) => x.ask_id));
+          toast.error('提交回答失败，卡片已恢复，可重试: ' + (e as Error).message);
+        } else {
+          toast.warning('提问已过期，已按跳过处理');
+        }
+        return false;
       }
     },
     [pendingAsk]
   );
 
   const submitPlan = useCallback(
-    async (approved: boolean, feedback: string) => {
-      if (!pendingPlan) return;
-      const planId = pendingPlan.plan_id;
-      if (submittedApprovalIdsRef.current.has(planId)) return;
+    async (approved: boolean, feedback: string): Promise<boolean> => {
+      if (!pendingPlan) return false;
+      const payload = pendingPlan;
+      const planId = payload.plan_id;
+      if (submittedApprovalIdsRef.current.has(planId)) return false;
       submittedApprovalIdsRef.current.add(planId);
-      setPlanQueue((prev) => prev.filter((x) => x.plan_id !== planId));
+      setPlanQueue((prev) => removeApproval(prev, planId, (x) => x.plan_id));
       try {
         await api.submitPlanApproval(planId, approved, feedback);
         setEntries((prev) => [
@@ -1218,8 +1360,16 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
             },
           },
         ]);
+        return true;
       } catch (e) {
-        toast.error('提交规划审批失败: ' + (e as Error).message);
+        submittedApprovalIdsRef.current.delete(planId);
+        if (shouldRestoreApproval(e, payload.expires_at, Date.now())) {
+          setPlanQueue((prev) => restoreApprovalFront(prev, payload, (x) => x.plan_id));
+          toast.error('提交规划审批失败，卡片已恢复，可重试: ' + (e as Error).message);
+        } else {
+          toast.warning('规划审批已过期，已按打回处理');
+        }
+        return false;
       }
     },
     [pendingPlan]
@@ -1302,6 +1452,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       toggleMasterMode,
       captureScreenshot,
       queuedCount,
+      queuedDeferred,
       steered,
       liveSteps,
       stepMeta,
@@ -1319,6 +1470,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       confirmQueueCount: confirmQueue.length,
       submitConfirm,
       pendingAsk,
+      askQueueCount: askQueue.length,
       submitAsk,
       pendingPlan,
       planQueueCount: planQueue.length,
@@ -1340,6 +1492,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       toggleMasterMode,
       captureScreenshot,
       queuedCount,
+      queuedDeferred,
       steered,
       liveSteps,
       stepMeta,
@@ -1356,6 +1509,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       confirmQueue,
       submitConfirm,
       pendingAsk,
+      askQueue,
       submitAsk,
       pendingPlan,
       planQueue,

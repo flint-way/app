@@ -320,21 +320,14 @@ func (s *Server) initWorkspaceProjects() {
 	s.projMu.Unlock()
 }
 
-func (s *Server) saveWorkspaceProjectsLocked() {
-	file := s.resolveProjectsFile()
-	if file == "" {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return
-	}
+// saveWorkspaceProjectsLocked 把当前项目列表原子落盘。必须先 load：
+// 未加载时 s.projects 为 nil，旧实现会把 {"projects":null} 写回覆盖真数据。
+// 调用方不得持有 wsMu（loadProjectsLocked 内部取 wsMu 同步旧视图）。
+func (s *Server) saveWorkspaceProjectsLocked() error {
 	s.projMu.Lock()
 	defer s.projMu.Unlock()
-	raw, err := json.MarshalIndent(map[string]any{"projects": s.projects}, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(file, raw, 0o644)
+	s.loadProjectsLocked()
+	return s.saveProjectsLocked()
 }
 
 // rememberWorkspace 记录一次显式的工作区切换（旧版 /api/workspace/change）。
@@ -433,8 +426,11 @@ func (s *Server) serveWorkspaceRemove(w http.ResponseWriter, r *http.Request) {
 		next = append(next, p)
 	}
 	s.wsProjects = next
-	s.saveWorkspaceProjectsLocked()
 	s.wsMu.Unlock()
+	if err := s.saveWorkspaceProjectsLocked(); err != nil {
+		writeNativeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "保存项目失败：" + err.Error()})
+		return
+	}
 	writeNativeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"current":  s.currentWorkDir(),

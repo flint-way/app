@@ -107,12 +107,8 @@ func (svc *interviewService) ensureLoadedLocked() {
 		return
 	}
 	svc.loaded = true
-	raw, err := os.ReadFile(svc.srv.resolveInterviewPath())
-	if err != nil || len(raw) == 0 {
-		return
-	}
 	var file map[string]persistedInterview
-	if json.Unmarshal(raw, &file) != nil {
+	if !svc.srv.loadJSONFile(svc.srv.resolveInterviewPath(), &file) {
 		return
 	}
 	for id, p := range file {
@@ -162,7 +158,7 @@ func (svc *interviewService) persist() {
 		}
 		file[id] = persistedInterview{Snapshot: snap, SessionID: e.sessionID, Reason: reason}
 	}
-	writeJSONAtomically(svc.srv.resolveInterviewPath(), file)
+	_ = svc.srv.writeJSONAtomically(svc.srv.resolveInterviewPath(), file)
 }
 
 func (svc *interviewService) get(id string) *interviewEntry {

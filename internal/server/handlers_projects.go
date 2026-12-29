@@ -108,25 +108,26 @@ func (s *Server) loadProjectsLocked() {
 	if file == "" {
 		return
 	}
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		return
-	}
-
 	var envelope struct {
 		Projects []json.RawMessage `json:"projects"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil {
+	// 损坏时 loadJSONFile 已备份原文件+告警：内存空列表继续，
+	// 后续保存写新文件，绝不拿空状态覆盖损坏的原文件。
+	if !s.loadJSONFile(file, &envelope) {
+		s.syncWorkspaceProjectsViewLocked(nil)
 		return
 	}
 
 	now := time.Now().Unix()
-	seen := make(map[string]bool)
 	// 同路径重复项目合并策略（旧版本切换工作区会自动建项目，同一文件夹
 	// 可能被建成多个项目）：保留第一条，其余并入它（mergeProjectInto），
 	// 被并掉项目下的对话按 remap 迁到保留项目，不丢对话、不自动删
 	// 不同路径的同名项目（那可能是两个真不同的文件夹，界面显示路径消歧）。
+	// keptByPathKey / keptByID 只登记真正 append 进 list 的项目下标：
+	// 重复 ID 检查必须在登记路径索引之前，否则被跳过的重复条目会留下
+	// 悬空索引，后续同路径条目 merge 时下标越界 panic / 并错项目。
 	keptByPathKey := make(map[string]int)
+	keptByID := make(map[string]int)
 	remap := make(map[string]string)
 	var list []ProjectSpec
 	migrated := false
@@ -141,18 +142,18 @@ func (s *Server) loadProjectsLocked() {
 				p = abs
 			}
 			key := projectPathKey(p)
-			if seen[key] {
-				migrated = true
+			if _, dup := keptByPathKey[key]; dup {
 				continue
 			}
-			if info, err := os.Stat(p); err != nil || !info.IsDir() {
-				continue
-			}
-			seen[key] = true
-			keptByPathKey[key] = len(list)
 			name := filepath.Base(p)
 			if name == "." || name == string(filepath.Separator) || name == "" {
 				name = p
+			}
+			// 路径不存在（移动硬盘未挂载/文件夹被移走）也保留项目，
+			// 标 NeedsReauth 等用户重新选，绝不静默删除（对话归属还在它下面）。
+			needsReauth := tools.IsHomeDir(p)
+			if info, err := os.Stat(p); err != nil || !info.IsDir() {
+				needsReauth = true
 			}
 			list = append(list, ProjectSpec{
 				ID:          newPersonalID("proj"),
@@ -160,63 +161,76 @@ func (s *Server) loadProjectsLocked() {
 				Path:        p,
 				CreatedAt:   now,
 				UpdatedAt:   now,
-				NeedsReauth: tools.IsHomeDir(p),
+				NeedsReauth: needsReauth,
 				Source:      "auto",
 			})
+			keptByPathKey[key] = len(list) - 1
+			keptByID[list[len(list)-1].ID] = len(list) - 1
 			continue
 		}
 
 		var spec ProjectSpec
-		if json.Unmarshal(itemRaw, &spec) == nil {
-			// 旧数据兼容：只有 path 的记录照常迁移；无 path 的新项目（不绑文件夹）也保留。
-			// 绑定的文件夹暂时不存在（移动硬盘未挂载等）时保留项目但不进工作区视图，
-			// 避免用户以为项目和其下对话丢了。
-			if strings.TrimSpace(spec.Path) != "" {
-				p := filepath.Clean(strings.TrimSpace(spec.Path))
-				if abs, err := filepath.Abs(p); err == nil {
-					p = abs
-				}
-				key := projectPathKey(p)
-				if keptIdx, dup := keptByPathKey[key]; dup {
-					mergeProjectInto(&list[keptIdx], spec)
-					if strings.TrimSpace(spec.ID) != "" && spec.ID != list[keptIdx].ID {
-						remap[spec.ID] = list[keptIdx].ID
-					}
-					migrated = true
-					continue
-				}
-				seen[key] = true
-				keptByPathKey[key] = len(list)
-				spec.Path = p
-				if strings.TrimSpace(spec.Name) == "" {
-					spec.Name = filepath.Base(p)
-				}
-				// 迁移旧默认：绑的是整个主目录又没有显式授权记录 →
-				// 不静默保留大权限，标记需重新授权（applyProjectContext 不会再进 home）。
-				if tools.IsHomeDir(p) && !spec.PathAuthorized && !spec.NeedsReauth {
-					spec.NeedsReauth = true
-					migrated = true
-				}
+		if err := json.Unmarshal(itemRaw, &spec); err != nil {
+			// 单条记录损坏：整文件隔离备份，不静默丢条目后把残缺列表写回覆盖。
+			s.quarantineCorruptFile(file, err)
+			s.projects = nil
+			s.syncWorkspaceProjectsViewLocked(nil)
+			return
+		}
+		// 重复 ID 检查前置（在登记路径索引之前）：同 ID 后续条目并入
+		// 第一条保留项目，不留悬空索引、也不丢它的说明/图标/授权。
+		if strings.TrimSpace(spec.ID) == "" {
+			spec.ID = newPersonalID("proj")
+			migrated = true
+		}
+		if keptIdx, dup := keptByID[spec.ID]; dup {
+			mergeProjectInto(&list[keptIdx], spec)
+			migrated = true
+			continue
+		}
+		// 旧数据兼容：只有 path 的记录照常迁移；无 path 的新项目（不绑文件夹）也保留。
+		// 绑定的文件夹暂时不存在（移动硬盘未挂载等）时保留项目但不进工作区视图，
+		// 避免用户以为项目和其下对话丢了。
+		pathKey := ""
+		if strings.TrimSpace(spec.Path) != "" {
+			p := filepath.Clean(strings.TrimSpace(spec.Path))
+			if abs, err := filepath.Abs(p); err == nil {
+				p = abs
 			}
-			if strings.TrimSpace(spec.ID) == "" {
-				spec.ID = newPersonalID("proj")
+			pathKey = projectPathKey(p)
+			if keptIdx, dup := keptByPathKey[pathKey]; dup {
+				mergeProjectInto(&list[keptIdx], spec)
+				if spec.ID != list[keptIdx].ID {
+					remap[spec.ID] = list[keptIdx].ID
+				}
 				migrated = true
-			}
-			if seen["id:"+spec.ID] {
 				continue
 			}
-			seen["id:"+spec.ID] = true
+			spec.Path = p
 			if strings.TrimSpace(spec.Name) == "" {
-				spec.Name = "未命名项目"
+				spec.Name = filepath.Base(p)
+			}
+			// 迁移旧默认：绑的是整个主目录又没有显式授权记录 →
+			// 不静默保留大权限，标记需重新授权（applyProjectContext 不会再进 home）。
+			if tools.IsHomeDir(p) && !spec.PathAuthorized && !spec.NeedsReauth {
+				spec.NeedsReauth = true
 				migrated = true
 			}
-			if spec.CreatedAt == 0 {
-				spec.CreatedAt = now
-			}
-			if spec.UpdatedAt == 0 {
-				spec.UpdatedAt = now
-			}
-			list = append(list, spec)
+		}
+		if strings.TrimSpace(spec.Name) == "" {
+			spec.Name = "未命名项目"
+			migrated = true
+		}
+		if spec.CreatedAt == 0 {
+			spec.CreatedAt = now
+		}
+		if spec.UpdatedAt == 0 {
+			spec.UpdatedAt = now
+		}
+		list = append(list, spec)
+		keptByID[spec.ID] = len(list) - 1
+		if pathKey != "" {
+			keptByPathKey[pathKey] = len(list) - 1
 		}
 	}
 	s.projects = list
@@ -233,11 +247,20 @@ func (s *Server) loadProjectsLocked() {
 			}
 		}
 		if changed {
-			s.saveSessionMetaLocked()
+			_ = s.saveSessionMetaLocked()
 		}
 		s.sessMu.Unlock()
 	}
-	// 同步旧的 wsProjects 视图以兼容 /api/workspace/*
+	s.syncWorkspaceProjectsViewLocked(list)
+
+	if migrated {
+		_ = s.saveProjectsLocked()
+	}
+}
+
+// syncWorkspaceProjectsViewLocked 同步旧的 wsProjects 视图以兼容 /api/workspace/*
+// （调用方持有 projMu；内部取 wsMu，锁序 projMu -> wsMu）。
+func (s *Server) syncWorkspaceProjectsViewLocked(list []ProjectSpec) {
 	s.wsMu.Lock()
 	s.wsLoaded = true
 	s.wsProjects = make([]string, 0, len(list))
@@ -250,25 +273,18 @@ func (s *Server) loadProjectsLocked() {
 		}
 	}
 	s.wsMu.Unlock()
-
-	if migrated {
-		s.saveProjectsLocked()
-	}
 }
 
-func (s *Server) saveProjectsLocked() {
+func (s *Server) saveProjectsLocked() error {
 	file := s.resolveProjectsFile()
 	if file == "" {
-		return
+		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return
+	projects := s.projects
+	if projects == nil {
+		projects = []ProjectSpec{}
 	}
-	raw, err := json.MarshalIndent(map[string]any{"projects": s.projects}, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(file, raw, 0o644)
+	return s.writeJSONAtomically(file, map[string]any{"projects": projects})
 }
 
 func (s *Server) findProjectLocked(id string) *ProjectSpec {
@@ -342,8 +358,9 @@ func (s *Server) applyProjectContext(projectID string) {
 	s.personalMu.Lock()
 	s.loadPersonalLocked()
 	s.activeProjectInstructions = strings.TrimSpace(instructions)
-	s.syncPersonalPromptLocked()
 	s.personalMu.Unlock()
+	// 释放 personalMu 后再同步 prompt（run 中则 pending 到 run 结束）。
+	s.syncPersonalPrompt()
 }
 
 func (s *Server) getActiveProjectID() string {
@@ -437,8 +454,12 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		Source:         "manual",
 	}
 	s.projects = append([]ProjectSpec{spec}, s.projects...)
-	s.saveProjectsLocked()
+	saveErr := s.saveProjectsLocked()
 	s.projMu.Unlock()
+	if saveErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存项目失败：" + saveErr.Error()})
+		return
+	}
 
 	if abs != "" {
 		s.wsMu.Lock()
@@ -519,8 +540,12 @@ func (s *Server) handleProjectUpdate(w http.ResponseWriter, r *http.Request) {
 	p.UpdatedAt = time.Now().Unix()
 	spec := *p
 	isActive := s.activeProjectID == id
-	s.saveProjectsLocked()
+	saveErr := s.saveProjectsLocked()
 	s.projMu.Unlock()
+	if saveErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存项目失败：" + saveErr.Error()})
+		return
+	}
 
 	if isActive {
 		// 绑定/解绑文件夹后默认工作区随之切换；说明同步注入。
@@ -572,8 +597,12 @@ func (s *Server) handleProjectDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	s.projects = next
 	wasActive := s.activeProjectID == id
-	s.saveProjectsLocked()
+	saveErr := s.saveProjectsLocked()
 	s.projMu.Unlock()
+	if saveErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存项目失败：" + saveErr.Error()})
+		return
+	}
 
 	if removedPath != "" {
 		s.wsMu.Lock()
@@ -653,8 +682,12 @@ func (s *Server) handleProjectsCleanup(w http.ResponseWriter, r *http.Request) {
 			wasActive = true
 		}
 	}
-	s.saveProjectsLocked()
+	saveErr := s.saveProjectsLocked()
 	s.projMu.Unlock()
+	if saveErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存项目失败：" + saveErr.Error()})
+		return
+	}
 
 	if len(removedIDs) > 0 {
 		removed := make(map[string]bool, len(removedIDs))

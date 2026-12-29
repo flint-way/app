@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,11 +25,11 @@ type TaskHistoryItem struct {
 
 // AppState 是由 Go 后端统一持久化到用户配置目录的应用状态。
 type AppState struct {
-	Theme            string            `json:"theme"`
-	Scale            float64           `json:"scale"`
-	ReduceMotion     bool              `json:"reduce_motion"`
-	ProMode          bool              `json:"pro_mode"`
-	DefaultPerm      string            `json:"default_perm"`
+	Theme             string            `json:"theme"`
+	Scale             float64           `json:"scale"`
+	ReduceMotion      bool              `json:"reduce_motion"`
+	ProMode           bool              `json:"pro_mode"`
+	DefaultPerm       string            `json:"default_perm"`
 	HiddenExtensions  []string          `json:"hidden_extensions"`
 	EnabledPresets    []string          `json:"enabled_presets"`
 	SessionTabs       []string          `json:"session_tabs"`
@@ -108,38 +107,20 @@ func (s *Server) loadAppStateLocked() {
 	}
 	s.appStateLoaded = true
 	s.appState = defaultAppState()
-	raw, err := os.ReadFile(s.resolveAppStatePath())
-	if err != nil {
-		return
-	}
-	if err := json.Unmarshal(raw, &s.appState); err != nil {
+	// 损坏时 loadJSONFile 备份原文件+告警，内存用默认值，绝不覆盖原文件。
+	if !s.loadJSONFile(s.resolveAppStatePath(), &s.appState) {
 		s.appState = defaultAppState()
 		return
 	}
 	s.normalizeAppStateLocked()
 }
 
-func (s *Server) saveAppStateLocked() {
+func (s *Server) saveAppStateLocked() error {
 	path := s.resolveAppStatePath()
 	if path == "" {
-		return
+		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
-	}
-	raw, err := json.MarshalIndent(s.appState, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		_ = os.WriteFile(path, raw, 0o644)
-		return
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		_ = os.WriteFile(path, raw, 0o644)
-	}
+	return s.writeJSONAtomically(path, s.appState)
 }
 
 func (s *Server) snapshotAppState() AppState {
@@ -313,8 +294,12 @@ func (s *Server) handleAppStatePatch(w http.ResponseWriter, r *http.Request) {
 		s.appState.StartOnBriefing = *req.StartOnBriefing
 	}
 	s.normalizeAppStateLocked()
-	s.saveAppStateLocked()
+	saveErr := s.saveAppStateLocked()
 	s.appStateMu.Unlock()
+	if saveErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存应用状态失败：" + saveErr.Error()})
+		return
+	}
 
 	snap := s.snapshotAppState()
 	// 旧入口改的值同步进 settings.json，不丢数据

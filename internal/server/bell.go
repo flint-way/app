@@ -21,7 +21,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -38,30 +37,30 @@ const bellMaxNotices = 200
 
 // BellRunning 一条运行中任务（铃铛下拉展示）。
 type BellRunning struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Kind      string `json:"kind"`   // task | chat | proactive | schedule
-	Status    string `json:"status"` // running | waiting_approval
-	StartedAt int64  `json:"started_at"`
-	SessionID string `json:"session_id,omitempty"`
-	Summary string `json:"summary,omitempty"`
-	NeedsApproval bool `json:"needs_approval,omitempty"`
-	Cancellable bool `json:"cancellable,omitempty"`
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Kind          string `json:"kind"`   // task | chat | proactive | schedule
+	Status        string `json:"status"` // running | waiting_approval
+	StartedAt     int64  `json:"started_at"`
+	SessionID     string `json:"session_id,omitempty"`
+	Summary       string `json:"summary,omitempty"`
+	NeedsApproval bool   `json:"needs_approval,omitempty"`
+	Cancellable   bool   `json:"cancellable,omitempty"`
 }
 
 // BellNotice 一条完成/失败/主动消息提醒。
 type BellNotice struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Body      string `json:"body,omitempty"`
-	Kind      string `json:"kind"` // task_done | task_failed | chat_done | chat_failed | proactive | schedule_done | schedule_failed
-	CreatedAt int64  `json:"created_at"`
-	SessionID string `json:"session_id,omitempty"`
-	Read      bool   `json:"read"`
+	ID                   string `json:"id"`
+	Title                string `json:"title"`
+	Body                 string `json:"body,omitempty"`
+	Kind                 string `json:"kind"` // task_done | task_failed | chat_done | chat_failed | proactive | schedule_done | schedule_failed
+	CreatedAt            int64  `json:"created_at"`
+	SessionID            string `json:"session_id,omitempty"`
+	Read                 bool   `json:"read"`
 	SourceConversationID string `json:"source_conversation_id,omitempty"`
-	ProjectID string `json:"project_id,omitempty"`
-	Prompt string `json:"prompt,omitempty"`
-	DedupKey string `json:"dedup_key,omitempty"`
+	ProjectID            string `json:"project_id,omitempty"`
+	Prompt               string `json:"prompt,omitempty"`
+	DedupKey             string `json:"dedup_key,omitempty"`
 }
 
 // noticeOptions 统一投递入参：SourceConversationID 空 = 无源全局，只进铃铛。
@@ -83,6 +82,9 @@ type BellState struct {
 	Running []BellRunning `json:"running"`
 	Notices []BellNotice  `json:"notices"`
 	Unread  int           `json:"unread"`
+	// PendingApprovals 待审批数（审批登记表，approval.go）：计入
+	// Unread 角标；前端「全部已读」后据此保留审批角标。
+	PendingApprovals int `json:"pending_approvals"`
 }
 
 // bellRunEntry 是 chat/proactive/schedule 在铃铛中的运行登记。
@@ -130,13 +132,12 @@ func (b *bellStore) loadLocked(s *Server) {
 		return
 	}
 	b.loaded = true
-	if raw, err := os.ReadFile(s.resolveBellPath()); err == nil {
-		var doc struct {
-			Notices []BellNotice `json:"notices"`
-		}
-		if json.Unmarshal(raw, &doc) == nil && doc.Notices != nil {
-			b.notices = doc.Notices
-		}
+	// 损坏时备份+排队告警（queueCorruptNotice 异步投递，不会在 b.mu 内自死锁）。
+	var doc struct {
+		Notices []BellNotice `json:"notices"`
+	}
+	if s.loadJSONFile(s.resolveBellPath(), &doc) && doc.Notices != nil {
+		b.notices = doc.Notices
 	}
 	for i := range b.notices {
 		if b.notices[i].SourceConversationID == "" {
@@ -155,8 +156,8 @@ func (b *bellStore) loadLocked(s *Server) {
 }
 
 // saveLocked 持久化 notices（须持有 b.mu）。
-func (b *bellStore) saveLocked(s *Server) {
-	writeJSONAtomically(s.resolveBellPath(), map[string]any{"notices": b.notices})
+func (b *bellStore) saveLocked(s *Server) error {
+	return s.writeJSONAtomically(s.resolveBellPath(), map[string]any{"notices": b.notices})
 }
 
 // addNotice 兼容入口：sessionID 非空视为有源对话。
@@ -262,22 +263,31 @@ func (s *Server) bellState() BellState {
 	notices := append([]BellNotice(nil), b.notices...)
 	b.mu.Unlock()
 
-	s.petMu.Lock()
-	waitingApproval := s.petState.State == "waiting_approval"
-	s.petMu.Unlock()
+	// needs_approval 来自审批登记表（approval.go），不借道桌宠
+	// pet 状态：后台自动化/定时运行等审批时同样要标记（旧逻辑
+	// 只标 chat 运行，后台审批在铃铛里毫无提示）。agent 同一
+	// 时刻只跑一轮，标记全部 agent 类运行（chat/schedule/
+	// proactive），shell 后台任务（task）不会等审批不标记。
+	pending := s.pendingApprovals()
+	approvalTitle := ""
+	if len(pending) > 0 {
+		approvalTitle = pending[0].Title
+	}
+	marked := false
 	for i := range running {
 		r := &running[i]
 		if r.Kind == "task" {
 			r.Cancellable = true
 		}
-		if waitingApproval && r.Kind == "chat" {
+		if len(pending) > 0 && r.Kind != "task" {
 			r.Status = "waiting_approval"
 			r.NeedsApproval = true
+			marked = true
 		}
 		if r.Summary == "" {
 			switch {
 			case r.NeedsApproval:
-				r.Summary = "等你确认后继续：" + r.Title
+				r.Summary = "等你确认后继续：" + approvalTitle
 			case r.Kind == "chat":
 				r.Summary = "正在对话里处理：" + r.Title
 			case r.Kind == "schedule":
@@ -289,6 +299,22 @@ func (s *Server) bellState() BellState {
 			}
 		}
 	}
+	// 没有可标记的运行条目时（审批来自未登记铃铛运行的路径），
+	// 每条待审批合成一条运行条目，铃铛仍能提示并跳转确认。
+	if len(pending) > 0 && !marked {
+		for _, e := range pending {
+			running = append(running, BellRunning{
+				ID:            "approval:" + e.ID,
+				Title:         truncateRunes(e.Title, 80),
+				Kind:          "approval",
+				Status:        "waiting_approval",
+				StartedAt:     e.CreatedAt.UnixMilli(),
+				SessionID:     e.SessionID,
+				Summary:       "等你确认后继续：" + e.Title,
+				NeedsApproval: true,
+			})
+		}
+	}
 	sort.Slice(running, func(i, j int) bool { return running[i].StartedAt > running[j].StartedAt })
 	unread := 0
 	for _, n := range notices {
@@ -296,15 +322,13 @@ func (s *Server) bellState() BellState {
 			unread++
 		}
 	}
-	for _, r := range running {
-		if r.NeedsApproval {
-			unread++
-		}
-	}
+	// 角标按待审批条数计（一条审批一个角标，不因标记了多个
+	// 运行条目重复计数）。
+	unread += len(pending)
 	if notices == nil {
 		notices = []BellNotice{}
 	}
-	return BellState{Running: running, Notices: notices, Unread: unread}
+	return BellState{Running: running, Notices: notices, Unread: unread, PendingApprovals: len(pending)}
 }
 
 func (s *Server) emitBellUpdate() {

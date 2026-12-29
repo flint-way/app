@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -91,19 +92,25 @@ func (b *WailsBridge) CallAPI(method, path, bodyJSON string) (string, error) {
 
 	raw := rec.Body.String()
 	if rec.Code >= 400 {
+		// 错误带 HTTP 状态前缀（"HTTP 404: ..."）：前端 apiJSON
+		// 解析出 status 挂到 Error 上、展示文案不变。审批提交
+		// 靠它区分 404 已过期（摘卡不恢复）与其它失败（恢复可重试）。
+		msg := ""
 		var errObj map[string]any
 		if json.Unmarshal([]byte(raw), &errObj) == nil {
-			if msg, ok := errObj["error"].(string); ok && msg != "" {
-				return "", errors.New(msg)
-			}
-			if msg, ok := errObj["message"].(string); ok && msg != "" {
-				return "", errors.New(msg)
+			if m, ok := errObj["error"].(string); ok && m != "" {
+				msg = m
+			} else if m, ok := errObj["message"].(string); ok && m != "" {
+				msg = m
 			}
 		}
-		if strings.TrimSpace(raw) != "" {
-			return "", errors.New(strings.TrimSpace(raw))
+		if msg == "" {
+			msg = strings.TrimSpace(raw)
 		}
-		return "", errors.New(http.StatusText(rec.Code))
+		if msg == "" {
+			msg = http.StatusText(rec.Code)
+		}
+		return "", fmt.Errorf("HTTP %d: %s", rec.Code, msg)
 	}
 	return raw, nil
 }

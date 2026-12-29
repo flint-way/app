@@ -29,7 +29,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -104,12 +103,8 @@ func (e *mcpEcoState) loadTokensLocked() {
 		return
 	}
 	e.tokensLoaded = true
-	raw, err := os.ReadFile(e.tokenPath())
-	if err != nil {
-		return
-	}
 	var doc map[string]*mcpOAuthToken
-	if json.Unmarshal(raw, &doc) != nil {
+	if !e.srv.loadJSONFile(e.tokenPath(), &doc) {
 		return
 	}
 	for id, tok := range doc {
@@ -123,10 +118,7 @@ func (e *mcpEcoState) loadTokensLocked() {
 }
 
 // saveTokensLocked 调用方须持有 e.mu。0600 + protectSecret（Win DPAPI）。
-func (e *mcpEcoState) saveTokensLocked() {
-	if err := os.MkdirAll(e.ecoDir(), 0o700); err != nil {
-		return
-	}
+func (e *mcpEcoState) saveTokensLocked() error {
 	doc := make(map[string]*mcpOAuthToken, len(e.tokens))
 	for id, tok := range e.tokens {
 		cp := *tok
@@ -136,16 +128,10 @@ func (e *mcpEcoState) saveTokensLocked() {
 	}
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
-	// 先写临时文件再 rename，避免半写损坏；权限在创建时即 0600。
-	tmp := e.tokenPath() + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return
-	}
-	_ = os.Chmod(tmp, 0o600)
-	_ = os.Rename(tmp, e.tokenPath())
-	_ = os.Chmod(e.tokenPath(), 0o600)
+	// tmp+rename 原子替换（0600），失败返回 error，绝不直写目标文件。
+	return e.srv.writeFileAtomically(e.tokenPath(), append(raw, '\n'), 0o600)
 }
 
 func (e *mcpEcoState) getToken(serverID string) *mcpOAuthToken {

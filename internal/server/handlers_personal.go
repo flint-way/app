@@ -88,24 +88,22 @@ func (s *Server) loadPersonalLocked() {
 		ReplyStyle:     "简洁清晰",
 		MorningBriefAt: "09:00",
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "profile.json")); err == nil {
-		_ = json.Unmarshal(raw, &s.profile)
+	// 损坏文件由 loadJSONFile 备份+告警，内存用默认值，绝不空状态覆盖原文件。
+	profile := s.profile
+	if s.loadJSONFile(filepath.Join(dir, "profile.json"), &profile) {
+		s.profile = profile
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "memories.json")); err == nil {
-		var doc struct {
-			Memories []PersonalMemory `json:"memories"`
-		}
-		if json.Unmarshal(raw, &doc) == nil && doc.Memories != nil {
-			s.memories = doc.Memories
-		}
+	var memDoc struct {
+		Memories []PersonalMemory `json:"memories"`
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "todos.json")); err == nil {
-		var doc struct {
-			Todos []PersonalTodo `json:"todos"`
-		}
-		if json.Unmarshal(raw, &doc) == nil && doc.Todos != nil {
-			s.todos = doc.Todos
-		}
+	if s.loadJSONFile(filepath.Join(dir, "memories.json"), &memDoc) && memDoc.Memories != nil {
+		s.memories = memDoc.Memories
+	}
+	var todoDoc struct {
+		Todos []PersonalTodo `json:"todos"`
+	}
+	if s.loadJSONFile(filepath.Join(dir, "todos.json"), &todoDoc) && todoDoc.Todos != nil {
+		s.todos = todoDoc.Todos
 	}
 	if s.memories == nil {
 		s.memories = []PersonalMemory{}
@@ -115,44 +113,26 @@ func (s *Server) loadPersonalLocked() {
 	}
 }
 
-func writeJSONAtomically(path string, v any) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
-	}
-	raw, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		_ = os.WriteFile(path, raw, 0o644)
-		return
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		_ = os.WriteFile(path, raw, 0o644)
-	}
+// 原子写统一走 jsonstore.go 的 writeJSONAtomically（tmp+rename，无直写回退）。
+func (s *Server) saveProfileLocked() error {
+	return s.writeJSONAtomically(filepath.Join(s.resolvePersonalDir(), "profile.json"), s.profile)
 }
 
-func (s *Server) saveProfileLocked() {
-	writeJSONAtomically(filepath.Join(s.resolvePersonalDir(), "profile.json"), s.profile)
+func (s *Server) saveMemoriesLocked() error {
+	return s.writeJSONAtomically(filepath.Join(s.resolvePersonalDir(), "memories.json"), map[string]any{"memories": s.memories})
 }
 
-func (s *Server) saveMemoriesLocked() {
-	writeJSONAtomically(filepath.Join(s.resolvePersonalDir(), "memories.json"), map[string]any{"memories": s.memories})
+func (s *Server) saveTodosLocked() error {
+	return s.writeJSONAtomically(filepath.Join(s.resolvePersonalDir(), "todos.json"), map[string]any{"todos": s.todos})
 }
 
-func (s *Server) saveTodosLocked() {
-	writeJSONAtomically(filepath.Join(s.resolvePersonalDir(), "todos.json"), map[string]any{"todos": s.todos})
-}
-
-// syncPersonalPromptLocked 将个人画像拼入 Agent SystemPrompt。
+// personalPromptLocked 计算拼入个人画像 + 项目指令后的 SystemPrompt
+// （调用方须持有 personalMu）。实际同步走 syncPersonalPrompt
+// （agent_run.go）：释放 personalMu 后才 SetSystemPrompt，避免与
+// run 内工具形成 personalMu -> core runMu 锁环自死锁。
 // 长期记忆不再进 SystemPrompt（稳定前缀）：改为对话时按相关性召回进
 // 上下文尾注（perception.go buildTailNote），记忆增删不击穿 Prompt Cache。
-func (s *Server) syncPersonalPromptLocked() {
-	if s.agent == nil {
-		return
-	}
+func (s *Server) personalPromptLocked() string {
 	var parts []string
 	if s.profile.Nickname != "" {
 		parts = append(parts, "用户称呼："+s.profile.Nickname)
@@ -173,11 +153,7 @@ func (s *Server) syncPersonalPromptLocked() {
 	if s.activeProjectInstructions != "" {
 		prompt += "\n\n【当前项目专属指令】\n" + s.activeProjectInstructions
 	}
-	if len(parts) == 0 && s.activeProjectInstructions == "" {
-		_ = s.agent.SetSystemPrompt(s.baseSystemPrompt)
-		return
-	}
-	_ = s.agent.SetSystemPrompt(prompt)
+	return prompt
 }
 
 func (s *Server) syncTodoScheduleLocked(todo *PersonalTodo) {
@@ -218,7 +194,6 @@ func (s *Server) upsertPersonalMemory(category, content string, tags []string, s
 		source = "manual"
 	}
 	s.personalMu.Lock()
-	defer s.personalMu.Unlock()
 	s.loadPersonalLocked()
 	now := time.Now().Format("2006-01-02 15:04")
 	mem := PersonalMemory{
@@ -233,7 +208,9 @@ func (s *Server) upsertPersonalMemory(category, content string, tags []string, s
 	}
 	s.memories = append([]PersonalMemory{mem}, s.memories...)
 	s.saveMemoriesLocked()
-	s.syncPersonalPromptLocked()
+	s.personalMu.Unlock()
+	// 释放 personalMu 后再同步 prompt：工具在 run 内调用时不形成锁环。
+	s.syncPersonalPrompt()
 	return mem
 }
 
@@ -281,9 +258,9 @@ func (s *Server) handlePersonalProfilePut(w http.ResponseWriter, r *http.Request
 	s.loadPersonalLocked()
 	s.profile = patch
 	s.saveProfileLocked()
-	s.syncPersonalPromptLocked()
 	prof := s.profile
 	s.personalMu.Unlock()
+	s.syncPersonalPrompt()
 	writeJSON(w, http.StatusOK, prof)
 }
 
@@ -340,9 +317,11 @@ func (s *Server) handlePersonalMemoriesDelete(w http.ResponseWriter, r *http.Req
 	s.memories = next
 	if found {
 		s.saveMemoriesLocked()
-		s.syncPersonalPromptLocked()
 	}
 	s.personalMu.Unlock()
+	if found {
+		s.syncPersonalPrompt()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": found, "id": id})
 }
 
@@ -578,8 +557,8 @@ func (t *personalMemoryTool) Execute(ctx context.Context, argument string) (stri
 		}
 		t.srv.memories = next
 		t.srv.saveMemoriesLocked()
-		t.srv.syncPersonalPromptLocked()
 		t.srv.personalMu.Unlock()
+		t.srv.syncPersonalPrompt()
 		return "已删除记忆 " + args.ID, nil
 	default:
 		return "", fmt.Errorf("未知 action: %s", args.Action)

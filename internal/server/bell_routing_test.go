@@ -97,11 +97,15 @@ func TestBellRunningSummary(t *testing.T) {
 	if len(st.Running) != 1 || st.Running[0].Summary == "" || !st.Running[0].Cancellable {
 		t.Fatalf("运行任务应带摘要与可取消: %+v", st.Running)
 	}
-	srv.petMu.Lock()
-	srv.petState.State = "waiting_approval"
-	srv.petMu.Unlock()
+	// needs_approval 来自审批登记表（approval.go），不再借道 pet 状态
+	now := time.Now()
+	srv.registerApproval(approvalEntry{
+		Kind: approvalKindConfirm, ID: "cfm_bell", Title: "delete_file",
+		SessionID: "sess-1", CreatedAt: now, ExpiresAt: now.Add(time.Minute),
+	})
+	defer srv.unregisterApproval("cfm_bell")
 	st = srv.bellState()
-	if !st.Running[0].NeedsApproval || st.Unread != 1 {
+	if !st.Running[0].NeedsApproval || st.Unread != 1 || st.PendingApprovals != 1 {
 		t.Fatalf("等审批应标记并计角标: %+v unread=%d", st.Running[0], st.Unread)
 	}
 }

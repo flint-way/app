@@ -31,8 +31,8 @@ func TestSystemPromptContainsCapabilityManifest(t *testing.T) {
 	// 个人画像/项目指令同步后清单仍在（base 带清单）。
 	srv.personalMu.Lock()
 	srv.profile.Nickname = "阿哲"
-	srv.syncPersonalPromptLocked()
 	srv.personalMu.Unlock()
+	srv.syncPersonalPrompt()
 	if !strings.Contains(ag.SystemPrompt, "轨迹回放") || !strings.Contains(ag.SystemPrompt, "阿哲") {
 		t.Fatalf("manifest lost after personal sync: %s", ag.SystemPrompt)
 	}
@@ -57,9 +57,7 @@ func TestPromptSetKeepsManifest(t *testing.T) {
 		!strings.Contains(ag.SystemPrompt, "轨迹回放") {
 		t.Fatalf("manifest lost after user prompt edit: %s", ag.SystemPrompt)
 	}
-	srv.personalMu.Lock()
-	srv.syncPersonalPromptLocked()
-	srv.personalMu.Unlock()
+	srv.syncPersonalPrompt()
 	if !strings.Contains(ag.SystemPrompt, "只用一句话回答") {
 		t.Fatalf("user prompt rolled back by personal sync: %s", ag.SystemPrompt)
 	}

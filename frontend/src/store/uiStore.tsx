@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import type {
   ActiveView,
@@ -293,6 +294,11 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   const patchAppSettings = useCallback(async (patch: Record<string, unknown>) => {
     try {
       const res = await api.patchSettings(patch);
+      // 后端保存失败回 500 + error（apiJSON 不抛错）：必须 toast，不能假装已保存
+      if (res.error) {
+        toast.error(res.error);
+        return;
+      }
       if (res.settings) {
         setAppSettings(res.settings);
         setSettingsPath(res.path || '');
@@ -304,7 +310,9 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
           proMode: Boolean(res.settings.appearance.pro_mode),
         });
       }
-    } catch {}
+    } catch (e) {
+      toast.error('保存设置失败: ' + (e as Error).message);
+    }
   }, []);
 
   // 布局状态持久化进 settings.json（防抖，避免拖拽时刷接口）

@@ -514,6 +514,10 @@ const CHAT_ERROR_COPY: Record<string, { title: string; suggestion: string }> = {
     title: '模型没有返回内容',
     suggestion: '模型这次没有产出任何内容，直接重试原任务即可；反复出现可切换模型。',
   },
+  truncated: {
+    title: '模型输出被截断',
+    suggestion: '输出达到模型单次上限被截断，已生成部分不完整；可让模型分段续写、缩短要求，或换输出上限更大的模型。',
+  },
   canceled: {
     title: '已停止生成',
     suggestion: '需要时点重试即可继续原任务。',
@@ -537,6 +541,7 @@ function deriveChatError(raw: string): Required<Omit<ChatErrorDetail, 'status_co
   else if (status === 429 || raw.includes('限流') || raw.includes('过于频繁')) category = 'rate_limit';
   else if (status === 400) category = 'bad_request';
   else if (status && status >= 500) category = 'server';
+  else if (raw.includes('输出被截断') || low.includes('truncated')) category = 'truncated';
   else if (raw.includes('没有返回内容')) category = 'empty_response';
   else if (raw.includes('请求已取消') || raw.includes('已停止')) category = 'canceled';
   else if (raw.includes('超时')) category = 'timeout';

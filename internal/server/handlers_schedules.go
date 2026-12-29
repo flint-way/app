@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -82,7 +81,7 @@ func (s *Server) initScheduler() {
 		out, isDirect := s.automationDirectOutput(job)
 		var err error
 		if !isDirect {
-			out, err = s.agent.Run(runCtx, job.Prompt)
+			out, err = s.runAgent(runCtx, job.Prompt, func() (string, error) { return s.agent.Run(runCtx, job.Prompt) })
 		}
 		s.recordAutomationScheduleRun(job, out, err, started)
 		summary := strings.TrimSpace(out)
@@ -107,13 +106,13 @@ func (s *Server) initScheduler() {
 			sessionID = s.agent.CurrentSessionID()
 		}
 		if err == nil {
-			n := s.addNoticeOpts(noticeOptions{Kind: "schedule_done", Title: "定时任务完成："+job.Name, Body: summary})
+			n := s.addNoticeOpts(noticeOptions{Kind: "schedule_done", Title: "定时任务完成：" + job.Name, Body: summary})
 			s.SetPetStateActionNoticeIfIdle("celebrating", "定时任务完成："+truncateRunes(job.Name, 30), "", "schedule", n.ID)
 			s.SchedulePetIdleReset(4 * time.Second)
 			s.triggerProactiveTaskDone("schedule:"+job.ID+":"+fmt.Sprint(time.Now().Unix()),
 				"定时任务完成："+job.Name+"。"+summary, nil)
 		} else {
-			n := s.addNoticeOpts(noticeOptions{Kind: "schedule_failed", Title: "定时任务失败："+job.Name, Body: summary})
+			n := s.addNoticeOpts(noticeOptions{Kind: "schedule_failed", Title: "定时任务失败：" + job.Name, Body: summary})
 			s.SetPetStateActionNoticeIfIdle("confused", "定时任务失败："+truncateRunes(job.Name, 30), "", "schedule", n.ID)
 			s.SchedulePetIdleReset(4 * time.Second)
 			s.triggerProactiveTaskDone("schedule:"+job.ID+":"+fmt.Sprint(time.Now().Unix()),
@@ -132,24 +131,29 @@ func (s *Server) initScheduler() {
 			s.saveSchedules()
 		}
 	})
-	if err := sched.Load(s.schedPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		slog.Warn("加载定时任务配置失败", "path", s.schedPath, "err", err)
+	// 不用 core 的 sched.Load：损坏 JSON 要先备份+告警，绝不静默变空后被空状态覆盖。
+	var jobs []scheduler.JobSpec
+	if s.loadJSONFile(s.schedPath, &jobs) {
+		for _, job := range jobs {
+			if err := sched.Add(job); err != nil {
+				// 条目本身非法（如 schedule 表达式坏了）同样隔离备份原文件，
+				// 已成功加载的任务保留，后续保存写新文件不覆盖备份。
+				s.quarantineCorruptFile(s.schedPath, err)
+				break
+			}
+		}
 	}
 	s.sched = sched
 	sched.Start(context.Background(), 5*time.Second)
 }
 
-func (s *Server) saveSchedules() {
+func (s *Server) saveSchedules() error {
 	if s.sched == nil || s.schedPath == "" {
-		return
+		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(s.schedPath), 0o755); err != nil {
-		slog.Warn("创建定时任务目录失败", "err", err)
-		return
-	}
-	if err := s.sched.Save(s.schedPath); err != nil {
-		slog.Warn("保存定时任务失败", "err", err)
-	}
+	// 不用 core 的 sched.Save（直写目标文件，崩溃即半截损坏）：
+	// 自己序列化后 tmp+rename 原子替换。
+	return s.writeJSONAtomically(s.schedPath, s.sched.List())
 }
 
 func (s *Server) handleSchedulesList(w http.ResponseWriter, r *http.Request) {
@@ -213,7 +217,10 @@ func (s *Server) handleScheduleUpsert(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.saveSchedules()
+	if err := s.saveSchedules(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存定时任务失败：" + err.Error()})
+		return
+	}
 	saved, _ := s.sched.Get(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "schedule": saved})
 }
@@ -232,7 +239,10 @@ func (s *Server) handleScheduleDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到该定时任务"})
 		return
 	}
-	s.saveSchedules()
+	if err := s.saveSchedules(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存定时任务失败：" + err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
@@ -261,7 +271,10 @@ func (s *Server) handleScheduleToggle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.saveSchedules()
+	if err := s.saveSchedules(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存定时任务失败：" + err.Error()})
+		return
+	}
 	updated, _ := s.sched.Get(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "schedule": updated})
 }

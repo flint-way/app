@@ -41,6 +41,7 @@ func (s *Server) handleConfirm(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "审批请求已过期或不存在"})
 		return
 	}
+	s.unregisterApproval(req.ConfirmID)
 	// L2_CRITICAL 极高危操作不受“本会话始终允许”和 fast 放行影响，必须逐次审批。
 	if req.Approved && req.AlwaysAllow && entry.toolName != "" && entry.tier != agent2.RiskL2Critical {
 		s.agent.AllowToolForSession(entry.toolName)
@@ -357,6 +358,13 @@ func (s *Server) runChatStream(
 			sendEvent("queue", ev.Data)
 		case agent2.EventPreempt:
 			sendEvent("preempt", ev.Data)
+		case agent2.EventQueueDeferred:
+			// 本轮结束但排队消息未被消费（模型错误/中断/预算等）：
+			// core 已把剩余项随事件回吐且仍留在队列里，前端据此
+			// 保留排队提示（不丢），下一轮发送时一并续跑。
+			if data, ok := ev.Data.(agent2.QueueDeferredEventData); ok {
+				sendEvent("queue_deferred", queueDeferredPayload(data))
+			}
 		case agent2.EventTrace:
 			sendEvent("trace", ev.Data)
 		}
@@ -364,7 +372,9 @@ func (s *Server) runChatStream(
 	defer func() {
 		unsub()
 		s.unbindActiveStream(streamID)
-		s.agent.ClearQueuedInputs()
+		// 不清队列：未消费的排队输入由 core queue_deferred 回吐并
+		// 保留在队列里等续跑（模型错误/中断时尤其不能静默丢弃）；
+		// 用户放弃排队走显式 POST /api/chat/queue/clear。
 	}()
 
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Minute)
@@ -393,19 +403,21 @@ func (s *Server) runChatStream(
 		s.chatRunMu.Unlock()
 	}()
 
-	output, err := s.agent.RunStreamWithAttachments(ctx, message, attachments, func(chunk string) {
-		if chunk != "" {
-			talkingMu.Lock()
-			needSet := !isTalking
-			if needSet {
-				isTalking = true
+	output, err := s.runAgent(ctx, message, func() (string, error) {
+		return s.agent.RunStreamWithAttachments(ctx, message, attachments, func(chunk string) {
+			if chunk != "" {
+				talkingMu.Lock()
+				needSet := !isTalking
+				if needSet {
+					isTalking = true
+				}
+				talkingMu.Unlock()
+				if needSet {
+					s.SetPetState("talking", "正在回复你…", "", "")
+				}
 			}
-			talkingMu.Unlock()
-			if needSet {
-				s.SetPetState("talking", "正在回复你…", "", "")
-			}
-		}
-		sendEvent("chunk", map[string]string{"text": chunk})
+			sendEvent("chunk", map[string]string{"text": chunk})
+		})
 	})
 	// 空白回合兜底：done 但无任何文本、无工具执行 = 模型空转/网关
 	// 截断，绝不静默成功（core 新版已按 empty_response 报错，此处
@@ -450,10 +462,15 @@ func (s *Server) runChatStream(
 	}
 	sendEvent("metrics", s.agent.GetMetrics())
 	sendEvent("context", map[string]int{
-		"tokens":     s.agent.EstimateContextTokens(),
+		"tokens":     s.contextTokens(),
 		"max_tokens": s.agent.MaxContextTokens,
 	})
-	sendEvent("done", map[string]bool{"ok": err == nil && !blankTurn})
+	// queued 带权威剩余排队数：queue_deferred 事件万一丢失，
+	// 前端也能据 done 对账保留排队提示，不把保留消息显示成已消失。
+	sendEvent("done", map[string]interface{}{
+		"ok":     err == nil && !blankTurn,
+		"queued": s.agent.QueuedCount(),
+	})
 }
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
@@ -526,6 +543,7 @@ func (s *Server) handlePlanApprove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "规划审批请求已过期或不存在"})
 		return
 	}
+	s.unregisterApproval(req.PlanID)
 	ch <- planDecision{Approved: req.Approved, Feedback: req.Feedback}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -549,6 +567,7 @@ func (s *Server) handleAskUserSubmit(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "提问请求已过期或不存在"})
 		return
 	}
+	s.unregisterApproval(req.AskID)
 	ch <- agent2.AskUserResponse{Answers: req.Answers}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -562,5 +581,27 @@ func injectedEventPayload(in agent2.QueuedInput) map[string]interface{} {
 		"mode":        string(in.Mode),
 		"message":     in.Message,
 		"attachments": in.Attachments,
+	}
+}
+
+// queueDeferredPayload 构造 chat:queue_deferred 事件载荷：剩余排队项
+// 逐条带 id+mode+message 供前端对账，queued 为总数。项仍留在 core
+// 队列里，下一轮 Run 会消费续跑；前端只负责可见提示与计数，绝不
+// 在本轮结束时把它们当已发送清掉。
+func queueDeferredPayload(data agent2.QueueDeferredEventData) map[string]interface{} {
+	items := make([]map[string]interface{}, 0, len(data.Items))
+	for _, in := range data.Items {
+		items = append(items, map[string]interface{}{
+			"id":      in.ID,
+			"mode":    string(in.Mode),
+			"message": in.Message,
+		})
+	}
+	return map[string]interface{}{
+		"run_id": data.RunID,
+		"reason": data.Reason,
+		"error":  data.Error,
+		"items":  items,
+		"queued": len(items),
 	}
 }

@@ -40,6 +40,8 @@ type MCPServerSpec struct {
 }
 
 // MCPServerStatus 描述运行中的 MCP 服务状态。
+// 出站 JSON 经 MarshalJSON 脱敏：绝不回传 Token / Env 明文，
+// 只给 has_token 与 env_keys（见 mcpServerStatusDTO）。
 type MCPServerStatus struct {
 	MCPServerSpec
 	Status      string   `json:"status"`          // stopped | starting | running | error
@@ -50,6 +52,98 @@ type MCPServerStatus struct {
 	ToolsCount  int      `json:"tools_count"`
 	Tools       []string `json:"tools,omitempty"`
 	ServerName  string   `json:"server_name,omitempty"`
+	HasToken    bool     `json:"has_token"`
+	EnvKeys     []string `json:"env_keys,omitempty"`
+}
+
+// mcpServerStatusDTO 是 MCP 服务状态的出站 DTO：无 token/env 字段，
+// 凭据只以 has_token / env_keys 形式告知前端「已配置」。
+type mcpServerStatusDTO struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	PresetID      string   `json:"preset_id,omitempty"`
+	MarketID      string   `json:"market_id,omitempty"`
+	Transport     string   `json:"transport"`
+	Command       string   `json:"command,omitempty"`
+	Args          []string `json:"args,omitempty"`
+	URL           string   `json:"url,omitempty"`
+	HasToken      bool     `json:"has_token"`
+	EnvKeys       []string `json:"env_keys,omitempty"`
+	AutoStart     bool     `json:"auto_start"`
+	Enabled       bool     `json:"enabled"`
+	OAuthClientID string   `json:"oauth_client_id,omitempty"`
+	OAuthAuthURL  string   `json:"oauth_auth_url,omitempty"`
+	OAuthTokenURL string   `json:"oauth_token_url,omitempty"`
+	OAuthScopes   []string `json:"oauth_scopes,omitempty"`
+	Status        string   `json:"status"`
+	Error         string   `json:"error,omitempty"`
+	ErrorCode     string   `json:"error_code,omitempty"`
+	ErrorHint     string   `json:"error_hint,omitempty"`
+	ErrorDetail   string   `json:"error_detail,omitempty"`
+	ToolsCount    int      `json:"tools_count"`
+	Tools         []string `json:"tools,omitempty"`
+	ServerName    string   `json:"server_name,omitempty"`
+}
+
+// envKeysOf 返回 Env 的键名（排序），不含任何值。
+func envKeysOf(env map[string]string) []string {
+	if len(env) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// MarshalJSON 脱敏出站：任何路径回传 MCPServerStatus 都不会带出
+// Token / Env 明文（落盘走 MCPServerSpec，不受影响）。
+func (st MCPServerStatus) MarshalJSON() ([]byte, error) {
+	return json.Marshal(mcpServerStatusDTO{
+		ID:            st.ID,
+		Name:          st.Name,
+		PresetID:      st.PresetID,
+		MarketID:      st.MarketID,
+		Transport:     st.Transport,
+		Command:       st.Command,
+		Args:          st.Args,
+		URL:           st.URL,
+		HasToken:      st.Token != "",
+		EnvKeys:       envKeysOf(st.Env),
+		AutoStart:     st.AutoStart,
+		Enabled:       st.Enabled,
+		OAuthClientID: st.OAuthClientID,
+		OAuthAuthURL:  st.OAuthAuthURL,
+		OAuthTokenURL: st.OAuthTokenURL,
+		OAuthScopes:   st.OAuthScopes,
+		Status:        st.Status,
+		Error:         st.Error,
+		ErrorCode:     st.ErrorCode,
+		ErrorHint:     st.ErrorHint,
+		ErrorDetail:   st.ErrorDetail,
+		ToolsCount:    st.ToolsCount,
+		Tools:         st.Tools,
+		ServerName:    st.ServerName,
+	})
+}
+
+// mergeMCPEnv 编辑保存时合并 Env：next 为 nil（请求未带 env）整体
+// 保留旧值；next 非 nil 时以 next 为准，但空值回填旧值（前端编辑
+// 表单只回传 env_keys + 空值表示「不改」），缺席的键视为删除。
+func mergeMCPEnv(prev, next map[string]string) map[string]string {
+	if next == nil {
+		return prev
+	}
+	out := make(map[string]string, len(next))
+	for k, v := range next {
+		if v == "" {
+			v = prev[k]
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // MCPPresetSpec 描述一键安装的预置标准 MCP 能力目录项。
@@ -188,14 +282,10 @@ func (s *Server) loadMCPLocked() {
 	if s.mcpClients == nil {
 		s.mcpClients = make(map[string]*mcpRuntimeEntry)
 	}
-	raw, err := os.ReadFile(s.resolveMCPConfigPath())
-	if err != nil {
-		return
-	}
 	var doc struct {
 		Servers []MCPServerSpec `json:"servers"`
 	}
-	if json.Unmarshal(raw, &doc) != nil {
+	if !s.loadJSONFile(s.resolveMCPConfigPath(), &doc) {
 		return
 	}
 	for _, sp := range doc.Servers {
@@ -216,13 +306,10 @@ func (s *Server) loadMCPLocked() {
 	}
 }
 
-func (s *Server) saveMCPLocked() {
+func (s *Server) saveMCPLocked() error {
 	path := s.resolveMCPConfigPath()
 	if path == "" {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
+		return nil
 	}
 	list := make([]MCPServerSpec, 0, len(s.mcpSpecs))
 	for _, sp := range s.mcpSpecs {
@@ -242,11 +329,7 @@ func (s *Server) saveMCPLocked() {
 		list = append(list, cp)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-	raw, err := json.MarshalIndent(map[string]any{"servers": list}, "", "  ")
-	if err != nil {
-		return
-	}
-	_ = os.WriteFile(path, raw, 0o644)
+	return s.writeJSONAtomically(path, map[string]any{"servers": list})
 }
 
 func resolveCommandPath(cmd string) (string, bool) {
@@ -383,6 +466,8 @@ func (s *Server) listMCPStatusLocked() ([]MCPServerStatus, []MCPPresetSpec) {
 		st := MCPServerStatus{
 			MCPServerSpec: sp,
 			Status:        "stopped",
+			HasToken:      sp.Token != "",
+			EnvKeys:       envKeysOf(sp.Env),
 		}
 		if rt, ok := s.mcpClients[sp.ID]; ok && rt != nil {
 			st.Status = rt.status
@@ -681,14 +766,21 @@ func (s *Server) handleMCPServerUpsert(w http.ResponseWriter, r *http.Request) {
 		if len(sp.OAuthScopes) == 0 {
 			sp.OAuthScopes = prev.OAuthScopes
 		}
+		// 凭据空值保留旧值：列表 API 已脱敏，前端编辑时 token/env
+		// 只回传空值表示「不改」，不能把已存凭据清掉。
 		if sp.Token == "" {
 			sp.Token = prev.Token
 		}
+		sp.Env = mergeMCPEnv(prev.Env, sp.Env)
 	}
 	s.mcpSpecs[sp.ID] = sp
-	s.saveMCPLocked()
+	saveErr := s.saveMCPLocked()
 	servers, _ := s.listMCPStatusLocked()
 	s.mcpMu.Unlock()
+	if saveErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存 MCP 服务配置失败：" + saveErr.Error()})
+		return
+	}
 
 	var out MCPServerStatus
 	for _, item := range servers {
@@ -713,8 +805,12 @@ func (s *Server) handleMCPServerDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	delete(s.mcpClients, id)
 	delete(s.mcpSpecs, id)
-	s.saveMCPLocked()
+	saveErr := s.saveMCPLocked()
 	s.mcpMu.Unlock()
+	if saveErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存 MCP 服务配置失败：" + saveErr.Error()})
+		return
+	}
 	s.eco().onDelete(id) // 清权限记录与 OAuth token
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
@@ -784,9 +880,20 @@ func (s *Server) handleMCPPresetInstall(w http.ResponseWriter, r *http.Request) 
 
 	s.mcpMu.Lock()
 	s.loadMCPLocked()
+	// 重装预设不丢已存凭据：请求未带 env/token 时保留旧值。
+	if prev, ok := s.mcpSpecs[sp.ID]; ok {
+		if sp.Token == "" {
+			sp.Token = prev.Token
+		}
+		sp.Env = mergeMCPEnv(prev.Env, sp.Env)
+	}
 	s.mcpSpecs[sp.ID] = sp
-	s.saveMCPLocked()
+	saveErr := s.saveMCPLocked()
 	s.mcpMu.Unlock()
+	if saveErr != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存 MCP 服务配置失败：" + saveErr.Error()})
+		return
+	}
 
 	startNow := true
 	if req.AutoStart != nil {

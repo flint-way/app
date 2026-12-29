@@ -77,6 +77,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
     masterMode,
     captureScreenshot,
     queuedCount,
+    queuedDeferred,
     steered,
     clearQueue,
     sendMessage,
@@ -292,11 +293,13 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
             <div className="flex min-w-0 items-center gap-2">
               <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
               <span className="truncate">
-                {steered
-                  ? queuedCount > 1
-                    ? `已发送 ${queuedCount} 条插话，正在打断当前步骤并转向…`
-                    : '已发送插话，正在打断当前步骤并转向…'
-                  : `已排队 ${queuedCount} 条消息，将在当前回复完成后发送（想立即改向可开主人模式插话，或点停止）`}
+                {queuedDeferred > 0 && !busy
+                  ? `本轮已结束，${queuedDeferred} 条排队消息已保留（未丢失）：发送任意消息将一并处理，或清空放弃`
+                  : steered
+                    ? queuedCount > 1
+                      ? `已发送 ${queuedCount} 条插话，正在打断当前步骤并转向…`
+                      : '已发送插话，正在打断当前步骤并转向…'
+                    : `已排队 ${queuedCount} 条消息，将在当前回复完成后发送（想立即改向可开主人模式插话，或点停止）`}
               </span>
             </div>
             <button

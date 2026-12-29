@@ -38,7 +38,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 		"fast_l1_granted":    s.fastL1Granted(),
 		"risky_tools":        s.agent.GetRiskyTools(),
 		"session_allowed":    s.agent.GetSessionAllowed(),
-		"context_tokens":     s.agent.EstimateContextTokens(),
+		"context_tokens":     s.contextTokens(),
 		"max_context_tokens": s.agent.MaxContextTokens,
 		"dry_run":            s.agent.IsDryRun(),
 		"model_store":        s.modelStoreOn.Load(),

@@ -74,13 +74,30 @@ import type {
   SettingsResponse,
 } from './types';
 
+/** 带 HTTP 状态码的 API 错误（后端 CallAPI 以 "HTTP <code>: <msg>" 透传）。 */
+export interface ApiError extends Error {
+  status?: number;
+}
+
 export async function apiJSON<T = Record<string, unknown>>(
   url: string,
   opts: RequestInit = {}
 ): Promise<T> {
   const method = (opts.method || 'GET').toUpperCase();
   const bodyStr = typeof opts.body === 'string' ? opts.body : '';
-  const text = await wailsCallAPI(method, url, bodyStr);
+  let text: string;
+  try {
+    text = await wailsCallAPI(method, url, bodyStr);
+  } catch (e) {
+    const raw = e instanceof Error ? e.message : String(e);
+    const m = /^HTTP (\d{3}):\s*([\s\S]*)$/.exec(raw);
+    if (m) {
+      const err = new Error(m[2] || raw) as ApiError;
+      err.status = Number(m[1]);
+      throw err;
+    }
+    throw e;
+  }
   if (!text) return {} as T;
   try {
     return JSON.parse(text) as T;
@@ -167,16 +184,18 @@ export const api = {
     command?: string;
     args?: string[];
     url?: string;
+    // 编辑时留空表示保留已存凭据（列表接口不回明文）。
     token?: string;
+    env?: Record<string, string>;
     auto_start?: boolean;
   }) =>
-    apiJSON<{ ok: boolean; server: MCPServerStatus }>('/api/mcp/servers', {
+    apiJSON<{ ok: boolean; server: MCPServerStatus; error?: string }>('/api/mcp/servers', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(spec),
     }),
   deleteMCPServer: (id: string) =>
-    apiJSON<{ ok: boolean; id: string }>(`/api/mcp/servers/${encodeURIComponent(id)}`, {
+    apiJSON<{ ok: boolean; id: string; error?: string }>(`/api/mcp/servers/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
   startMCPServer: (id: string) =>
@@ -686,12 +705,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   cleanupProjects: (action: 'delete' | 'keep', ids?: string[]) =>
-    apiJSON<{ ok: boolean; deleted: number; kept: number }>('/api/projects/cleanup', {
+    apiJSON<{ ok: boolean; deleted: number; kept: number; error?: string }>('/api/projects/cleanup', {
       method: 'POST',
       body: JSON.stringify({ action, ids: ids || [] }),
     }),
   deleteProject: (id: string) =>
-    apiJSON<{ ok: boolean }>(`/api/projects?id=${encodeURIComponent(id)}`, {
+    apiJSON<{ ok: boolean; error?: string }>(`/api/projects?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
   getProjects: () => apiJSON<{ projects: WorkspaceProject[]; current?: string }>('/api/workspace/projects'),

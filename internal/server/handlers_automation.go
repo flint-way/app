@@ -150,25 +150,21 @@ func (s *Server) loadAutomationLocked() {
 	s.autoLoaded = true
 	s.clipEnabled = false
 	dir := s.resolveAutomationDir()
-	if raw, err := os.ReadFile(filepath.Join(dir, "archive_rules.json")); err == nil {
-		var doc struct {
-			Rules       []ArchiveRule `json:"rules"`
-			ClipEnabled *bool         `json:"clip_enabled,omitempty"`
-		}
-		if json.Unmarshal(raw, &doc) == nil {
-			s.archiveRules = doc.Rules
-			if doc.ClipEnabled != nil {
-				s.clipEnabled = *doc.ClipEnabled
-			}
+	var rulesDoc struct {
+		Rules       []ArchiveRule `json:"rules"`
+		ClipEnabled *bool         `json:"clip_enabled,omitempty"`
+	}
+	if s.loadJSONFile(filepath.Join(dir, "archive_rules.json"), &rulesDoc) {
+		s.archiveRules = rulesDoc.Rules
+		if rulesDoc.ClipEnabled != nil {
+			s.clipEnabled = *rulesDoc.ClipEnabled
 		}
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "archive_history.json")); err == nil {
-		var doc struct {
-			History []ArchiveOperation `json:"history"`
-		}
-		if json.Unmarshal(raw, &doc) == nil {
-			s.archiveHistory = doc.History
-		}
+	var histDoc struct {
+		History []ArchiveOperation `json:"history"`
+	}
+	if s.loadJSONFile(filepath.Join(dir, "archive_history.json"), &histDoc) {
+		s.archiveHistory = histDoc.History
 	}
 	if s.archiveRules == nil {
 		s.archiveRules = []ArchiveRule{}
@@ -178,15 +174,15 @@ func (s *Server) loadAutomationLocked() {
 	}
 }
 
-func (s *Server) saveArchiveRulesLocked() {
-	writeJSONAtomically(filepath.Join(s.resolveAutomationDir(), "archive_rules.json"), map[string]any{
+func (s *Server) saveArchiveRulesLocked() error {
+	return s.writeJSONAtomically(filepath.Join(s.resolveAutomationDir(), "archive_rules.json"), map[string]any{
 		"rules":        s.archiveRules,
 		"clip_enabled": s.clipEnabled,
 	})
 }
 
-func (s *Server) saveArchiveHistoryLocked() {
-	writeJSONAtomically(filepath.Join(s.resolveAutomationDir(), "archive_history.json"), map[string]any{
+func (s *Server) saveArchiveHistoryLocked() error {
+	return s.writeJSONAtomically(filepath.Join(s.resolveAutomationDir(), "archive_history.json"), map[string]any{
 		"history": s.archiveHistory,
 	})
 }

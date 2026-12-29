@@ -39,6 +39,8 @@ export function ExtensionsPane() {
   const [customCmd, setCustomCmd] = useState('npx');
   const [customArgs, setCustomArgs] = useState('');
   const [customURL, setCustomURL] = useState('');
+  const [customToken, setCustomToken] = useState('');
+  const [customEnv, setCustomEnv] = useState('');
 
   const loadAll = useCallback(async () => {
     try {
@@ -111,7 +113,8 @@ export function ExtensionsPane() {
 
   const handleDelete = async (id: string) => {
     try {
-      await api.deleteMCPServer(id);
+      const res = await api.deleteMCPServer(id);
+      if (res.error) throw new Error(res.error);
       toast.success('已移除 MCP 服务');
       await loadAll();
     } catch (e) {
@@ -122,7 +125,7 @@ export function ExtensionsPane() {
   const handleAddCustom = async () => {
     if (!customName.trim()) return;
     try {
-      await api.upsertMCPServer({
+      const res = await api.upsertMCPServer({
         name: customName.trim(),
         transport: customTransport,
         command: customTransport === 'stdio' ? customCmd.trim() : undefined,
@@ -134,10 +137,28 @@ export function ExtensionsPane() {
                 .filter(Boolean)
             : undefined,
         url: customTransport === 'http' ? customURL.trim() : undefined,
+        token: customTransport === 'http' && customToken.trim() ? customToken.trim() : undefined,
+        env:
+          customTransport === 'stdio' && customEnv.trim()
+            ? Object.fromEntries(
+                customEnv
+                  .split(/\n+/)
+                  .map((line) => line.trim())
+                  .filter((line) => line.includes('='))
+                  .map((line) => {
+                    const i = line.indexOf('=');
+                    return [line.slice(0, i).trim(), line.slice(i + 1).trim()];
+                  })
+                  .filter(([k]) => k)
+              )
+            : undefined,
       });
+      if (res.error) throw new Error(res.error);
       setCustomName('');
       setCustomArgs('');
       setCustomURL('');
+      setCustomToken('');
+      setCustomEnv('');
       setShowCustom(false);
       toast.success('已添加自定义 MCP 服务');
       await loadAll();
@@ -299,6 +320,23 @@ export function ExtensionsPane() {
                 className="font-mono text-xs"
               />
             )}
+            {customTransport === 'http' ? (
+              <Input
+                type="password"
+                value={customToken}
+                onChange={(e) => setCustomToken(e.target.value)}
+                placeholder="Bearer 令牌（可选，保存后不再回显）"
+                className="font-mono text-xs"
+              />
+            ) : (
+              <textarea
+                value={customEnv}
+                onChange={(e) => setCustomEnv(e.target.value)}
+                placeholder={'环境变量（可选，每行 KEY=VALUE，保存后只显示键名）'}
+                rows={2}
+                className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+              />
+            )}
             <div className="flex justify-end gap-1.5">
               <Button variant="ghost" size="sm" onClick={() => setShowCustom(false)}>取消</Button>
               <Button size="sm" onClick={() => void handleAddCustom()}>保存</Button>
@@ -319,6 +357,10 @@ export function ExtensionsPane() {
                     <Badge variant={sv.status === 'running' ? 'success' : sv.status === 'error' ? 'danger' : 'default'}>
                       {sv.status === 'running' ? `运行中 · ${sv.tools_count} 工具` : sv.status}
                     </Badge>
+                    {sv.has_token && <Badge>已配置令牌</Badge>}
+                    {(sv.env_keys || []).map((k) => (
+                      <Badge key={k}>{k}</Badge>
+                    ))}
                   </div>
                   <div className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">
                     {sv.transport === 'http' ? sv.url : `${sv.command} ${(sv.args || []).join(' ')}`}

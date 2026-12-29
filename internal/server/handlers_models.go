@@ -215,13 +215,23 @@ func (s *Server) handlePromptSet(w http.ResponseWriter, r *http.Request) {
 	// 用户改提示词也不能把能力清单改没；同时更新 base，免得个人画像/
 	// 项目指令同步时把用户的新提示词回滚成旧的。
 	prompt := capability.Ensure(req.Prompt)
-	if err := s.agent.SetSystemPrompt(prompt); err != nil {
+	// 与 run 互斥：等整轮 Run（含尾注移除）结束再改 Messages[0]，
+	// 不与尾注注入/移除竞态；不持 personalMu 等待，避免锁环。
+	err := s.withAgentRunMu(func() error {
+		if err := s.agent.SetSystemPrompt(prompt); err != nil {
+			return err
+		}
+		s.personalMu.Lock()
+		s.baseSystemPrompt = prompt
+		s.personalMu.Unlock()
+		return nil
+	})
+	if err != nil {
 		writeInternalError(w, "保存系统提示词失败", err)
 		return
 	}
-	s.personalMu.Lock()
-	s.baseSystemPrompt = prompt
-	s.personalMu.Unlock()
+	// 重新拼入个人画像/项目指令后缀（释放 agentRunMu 后同步应用）。
+	s.syncPersonalPrompt()
 	writeJSON(w, http.StatusOK, map[string]interface{}{"prompt": s.agent.SystemPrompt})
 }
 

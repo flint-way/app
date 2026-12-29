@@ -25,7 +25,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -172,14 +171,12 @@ func (s *Server) loadAutomationTasksLocked(st *automationStore) {
 		return
 	}
 	st.loaded = true
-	if raw, err := os.ReadFile(s.automationTasksPath()); err == nil {
-		var doc struct {
-			Tasks []AutomationTask `json:"tasks"`
-			Runs  []AutomationRun  `json:"runs"`
-		}
-		if json.Unmarshal(raw, &doc) == nil {
-			st.tasks, st.runs = doc.Tasks, doc.Runs
-		}
+	var doc struct {
+		Tasks []AutomationTask `json:"tasks"`
+		Runs  []AutomationRun  `json:"runs"`
+	}
+	if s.loadJSONFile(s.automationTasksPath(), &doc) {
+		st.tasks, st.runs = doc.Tasks, doc.Runs
 	}
 	if st.tasks == nil {
 		st.tasks = []AutomationTask{}
@@ -189,8 +186,8 @@ func (s *Server) loadAutomationTasksLocked(st *automationStore) {
 	}
 }
 
-func (s *Server) saveAutomationTasksLocked(st *automationStore) {
-	writeJSONAtomically(s.automationTasksPath(), map[string]any{
+func (s *Server) saveAutomationTasksLocked(st *automationStore) error {
+	return s.writeJSONAtomically(s.automationTasksPath(), map[string]any{
 		"tasks": st.tasks,
 		"runs":  st.runs,
 	})
@@ -645,7 +642,7 @@ func (s *Server) runAutomationTask(ctx context.Context, t AutomationTask, trigge
 	case s.agent == nil:
 		runErr = errors.New("agent 未初始化（未配置模型时仅 direct 配方可运行）")
 	default:
-		out, runErr = s.agent.Run(runCtx, prompt)
+		out, runErr = s.runAgent(runCtx, prompt, func() (string, error) { return s.agent.Run(runCtx, prompt) })
 	}
 
 	sessionID := ""
@@ -671,13 +668,13 @@ func (s *Server) runAutomationTask(ctx context.Context, t AutomationTask, trigge
 	}
 	// 投递：与定时 runner 同款（铃铛 + 桌宠 + 门控 toast/对话流）。
 	if runErr == nil {
-		n := s.addNoticeOpts(noticeOptions{Kind: "schedule_done", Title: "自动化完成："+t.Name, Body: summary})
+		n := s.addNoticeOpts(noticeOptions{Kind: "schedule_done", Title: "自动化完成：" + t.Name, Body: summary})
 		s.SetPetStateActionNoticeIfIdle("celebrating", "自动化完成："+truncateRunes(t.Name, 30), "", "schedule", n.ID)
 		s.SchedulePetIdleReset(4 * time.Second)
 		s.triggerProactiveTaskDone("automation:"+t.ID+":"+fmt.Sprint(started.Unix()),
 			"自动化完成："+t.Name+"。"+summary, nil)
 	} else {
-		n := s.addNoticeOpts(noticeOptions{Kind: "schedule_failed", Title: "自动化失败："+t.Name, Body: summary})
+		n := s.addNoticeOpts(noticeOptions{Kind: "schedule_failed", Title: "自动化失败：" + t.Name, Body: summary})
 		s.SetPetStateActionNoticeIfIdle("confused", "自动化失败："+truncateRunes(t.Name, 30), "", "schedule", n.ID)
 		s.SchedulePetIdleReset(4 * time.Second)
 		s.triggerProactiveTaskDone("automation:"+t.ID+":"+fmt.Sprint(started.Unix()),

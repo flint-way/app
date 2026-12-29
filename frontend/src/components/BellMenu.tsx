@@ -73,6 +73,7 @@ export function BellMenu() {
         running: res.running || [],
         notices: res.notices || [],
         unread: typeof res.unread === 'number' ? res.unread : (res.notices || []).filter((n) => !n.read).length,
+        pending_approvals: res.pending_approvals,
       });
       setLoadError(false);
     } catch {
@@ -109,7 +110,8 @@ export function BellMenu() {
   const markAllRead = () => {
     setData((prev) => ({
       ...prev,
-      unread: prev.running.filter((r) => r.needs_approval).length,
+      // 角标保留待审批数（后端登记表口径），提醒已读不消除审批提示
+      unread: prev.pending_approvals ?? prev.running.filter((r) => r.needs_approval).length,
       notices: prev.notices.map((n) => ({ ...n, read: true })),
     }));
     void api.markBellNoticesRead().catch(() => {});

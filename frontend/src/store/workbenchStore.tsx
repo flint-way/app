@@ -433,7 +433,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const deleteProject = useCallback(
     async (id: string) => {
       try {
-        await api.deleteProject(id);
+        const res = await api.deleteProject(id);
+        if (res.error) throw new Error(res.error);
         await Promise.all([loadProjects(), loadSessions()]);
         if (activeProjectId === id) {
           setActiveProjectId('');
@@ -451,6 +452,7 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     async (action: 'delete' | 'keep') => {
       try {
         const res = await api.cleanupProjects(action);
+        if (res.error) throw new Error(res.error);
         await Promise.all([loadProjects(), loadSessions()]);
         toast.success(
           action === 'delete'

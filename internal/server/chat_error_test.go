@@ -32,6 +32,8 @@ func TestClassifyChatErrorCategories(t *testing.T) {
 		{"502", errors.New("LLM API 错误 (HTTP 502): 上游模型服务暂时不可用，请稍后重试"), "server", "502", 502},
 		{"400", errors.New("LLM API 错误 (HTTP 400): 请求参数或附件格式不被当前模型支持"), "bad_request", "400", 400},
 		{"empty", errors.New("模型没有返回内容"), "empty_response", "没有返回内容", 0},
+		{"truncated", errors.New("模型输出被截断"), "truncated", "输出被截断", 0},
+		{"truncated detail", errors.New("模型工具调用生成到一半被输出上限截断（finish_reason=length），参数不完整，未执行该工具"), "truncated", "输出被截断", 0},
 	}
 	for _, c := range cases {
 		info := classifyChatError(c.err)
@@ -68,6 +70,11 @@ func TestClassifyChatErrorDuckTypedCoreCategory(t *testing.T) {
 	info := classifyChatError(err)
 	if info.Category != "rate_limit" || info.StatusCode != 429 {
 		t.Fatalf("duck-typed category lost: %+v", info)
+	}
+	// core 新增 truncated 分类经鸭子类型直达，错误卡标题/建议不落 unknown。
+	info = classifyChatError(&fakeModelError{cat: "truncated"})
+	if info.Category != "truncated" || info.Title != "模型输出被截断" || !strings.Contains(info.Suggestion, "分段续写") {
+		t.Fatalf("truncated mapping lost: %+v", info)
 	}
 }
 

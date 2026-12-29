@@ -177,6 +177,60 @@ function isEditableFocus(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
 }
 
+/** 审批倒计时：expires_at（unix 毫秒）剩余秒数，每秒刷新；无则 null。 */
+function useApprovalCountdown(expiresAt?: number): number | null {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!expiresAt) return;
+    setNow(Date.now());
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [expiresAt]);
+  if (!expiresAt) return null;
+  return Math.max(0, Math.ceil((expiresAt - now) / 1000));
+}
+
+function fmtCountdown(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s} 秒`;
+}
+
+/** 卡片头小标签：后台来源 + 过期倒计时（<30 秒转琥珀提醒）。 */
+function ApprovalMetaChips({
+  background,
+  expiresAt,
+  expiredAs = '拒绝',
+}: {
+  background?: boolean;
+  expiresAt?: number;
+  expiredAs?: string;
+}) {
+  const remain = useApprovalCountdown(expiresAt);
+  return (
+    <>
+      {background && (
+        <span className="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--accent)]">
+          后台任务
+        </span>
+      )}
+      {remain !== null && (
+        <span
+          className={cn(
+            'rounded-full px-2 py-0.5 text-[10px] tabular-nums',
+            remain <= 30
+              ? 'bg-[var(--warning)]/12 font-medium text-[var(--warning)]'
+              : 'bg-[var(--bg-elevated)] text-[var(--text-muted)]'
+          )}
+          title={`超时未处理将按${expiredAs}处理`}
+        >
+          剩余 {fmtCountdown(remain)}，超时按{expiredAs}
+        </span>
+      )}
+    </>
+  );
+}
+
 /**
  * 审批快捷键（Enter 允许 / Esc 拒绝）只在焦点位于审批卡内时生效：
  * 停靠卡不再是模态，用户可能正在输入框打字或操作别处，
@@ -271,6 +325,7 @@ function ConfirmApprovalBody({
           </span>
         )}
         <span className="font-mono text-[11px] text-[var(--text-muted)]">{pendingConfirm.name}</span>
+        <ApprovalMetaChips background={pendingConfirm.background} expiresAt={pendingConfirm.expires_at} />
         {tier && (
           <span className={cn('rounded-full px-2 py-0.5 text-[10px] font-medium', tierBadgeClass(pendingConfirm.tier || tier))}>
             {tier}
@@ -523,6 +578,7 @@ function PlanApprovalBody({
             还有 {planQueueCount - 1} 个待确认
           </span>
         )}
+        <ApprovalMetaChips background={pendingPlan.background} expiresAt={pendingPlan.expires_at} />
         {pendingPlan.phase && pendingPlan.phase !== 'approval_required' && (
           <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
             {pendingPlan.phase}
@@ -608,15 +664,31 @@ export function PlanApprovalCard() {
 }
 
 /** 交互提问卡片（pendingAsk）：选项 + 自由补充，中性卡面。 */
+/**
+ * 提问草稿缓存（ask_id -> 选择/填写）：提交失败卡片恢复、或队列
+ * 切换到下一条再回来时，已选答案不丢；提交成功后清除。
+ */
+const askDraftCache = new Map<
+  string,
+  { selected: Record<number, string[]>; custom: Record<number, string> }
+>();
+
 export function AskUserCard() {
-  const { pendingAsk, submitAsk } = useFlintway();
+  const { pendingAsk, askQueueCount, submitAsk } = useFlintway();
   const [selected, setSelected] = useState<Record<number, string[]>>({});
   const [custom, setCustom] = useState<Record<number, string>>({});
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    setSelected({});
-    setCustom({});
+    const draft = pendingAsk ? askDraftCache.get(pendingAsk.ask_id) : undefined;
+    setSelected(draft?.selected ?? {});
+    setCustom(draft?.custom ?? {});
+    setSubmitting(false);
   }, [pendingAsk?.ask_id]);
+
+  useEffect(() => {
+    if (pendingAsk) askDraftCache.set(pendingAsk.ask_id, { selected, custom });
+  }, [pendingAsk?.ask_id, selected, custom]);
 
   if (!pendingAsk) return null;
 
@@ -652,7 +724,14 @@ export function AskUserCard() {
       toast.warning('请至少选择一个选项或填写回答');
       return;
     }
-    void submitAsk(answers);
+    if (submitting) return;
+    setSubmitting(true);
+    const askId = pendingAsk.ask_id;
+    void submitAsk(answers)
+      .then((ok) => {
+        if (ok) askDraftCache.delete(askId);
+      })
+      .finally(() => setSubmitting(false));
   };
 
   return (
@@ -663,6 +742,12 @@ export function AskUserCard() {
         <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
           交互提问
         </span>
+        {askQueueCount > 1 && (
+          <span className="rounded-full bg-[var(--bg-elevated)] px-2 py-0.5 text-[10px] text-[var(--text-muted)]">
+            还有 {askQueueCount - 1} 个待回答
+          </span>
+        )}
+        <ApprovalMetaChips background={pendingAsk.background} expiresAt={pendingAsk.expires_at} expiredAs="跳过" />
       </div>
       <div className="max-h-56 space-y-3 overflow-y-auto pr-1">
         {pendingAsk.questions.map((q, qIdx) => (
@@ -710,10 +795,10 @@ export function AskUserCard() {
         ))}
       </div>
       <div className="mt-3 flex justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={() => handleSubmit(true)}>
+        <Button variant="ghost" size="sm" disabled={submitting} onClick={() => handleSubmit(true)}>
           跳过 / 由你决定
         </Button>
-        <Button size="sm" onClick={() => handleSubmit(false)}>
+        <Button size="sm" disabled={submitting} onClick={() => handleSubmit(false)}>
           提交回答
         </Button>
       </div>
