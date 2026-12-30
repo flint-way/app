@@ -38,6 +38,13 @@ func newConfigStore() *configStore {
 		return c
 	}
 	c.path = filepath.Join(dir, "flintway", "config.json")
+	// 旧版 0644/0755 存量文件启动即收紧（与 server securePrivateFile 同口径）。
+	if info, err := os.Stat(c.path); err == nil && info.Mode().Perm()&0o077 != 0 {
+		_ = os.Chmod(c.path, 0o600)
+	}
+	if info, err := os.Stat(filepath.Dir(c.path)); err == nil && info.Mode().Perm()&0o077 != 0 {
+		_ = os.Chmod(filepath.Dir(c.path), 0o700)
+	}
 	raw, err := os.ReadFile(c.path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
@@ -110,7 +117,7 @@ func (c *configStore) Update(fn func(*desktopConfig)) {
 // 失败直接返回 error，绝不回退直写目标文件。
 func writeFileAtomically(path string, raw []byte) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
@@ -123,7 +130,7 @@ func writeFileAtomically(path string, raw []byte) error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmp.Chmod(0o600); err != nil {
 		tmp.Close()
 		return err
 	}

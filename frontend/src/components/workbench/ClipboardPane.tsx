@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import type { ClipboardDBItem } from '@/lib/types';
 import { Button } from '@/components/ui/button';
@@ -55,6 +56,7 @@ export function ClipboardPane() {
   const [watcherEnabled, setWatcherEnabled] = useState(true);
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const loadItems = useCallback(async () => {
     setLoading(true);
@@ -63,14 +65,15 @@ export function ClipboardPane() {
       const kind = pinnedOnly || filter === 'all' ? '' : filter;
       const [res, state] = await Promise.all([
         api.searchClipboard(query.trim(), kind, pinnedOnly, 60),
-        api.getClipboardState().catch(() => null),
+        api.getClipboardState(),
       ]);
       setItems(res.items || []);
       if (state && typeof state.enabled === 'boolean') {
         setWatcherEnabled(state.enabled);
       }
+      setLoadError(null);
     } catch (e) {
-      toast.error('加载剪贴板历史失败: ' + (e as Error).message);
+      setLoadError(e);
     } finally {
       setLoading(false);
     }
@@ -143,6 +146,7 @@ export function ClipboardPane() {
 
   return (
     <div className="space-y-4">
+      <PaneLoadError error={loadError} onRetry={() => void loadItems()} label="加载剪贴板历史失败" />
       {/* Search & Controls */}
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
         <div className="relative min-w-[220px] flex-1">

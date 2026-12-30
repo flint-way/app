@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
   CheckCircle2,
@@ -27,6 +27,9 @@ import { Switch } from '@/components/ui/popover';
 import { onWailsEvent } from '@/lib/wails';
 import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
+import { RunGuard } from '@/lib/runGuard';
+import { apiErrorText } from '@/lib/apiError';
 
 /**
  * 自动化中枢（feat/automation）：一句话建定时任务（模型/规则解析明示）、
@@ -71,6 +74,9 @@ export function AutomationPane() {
   const [runs, setRuns] = useState<AutomationRun[]>([]);
   const [modelConfigured, setModelConfigured] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
+  const runGuardRef = useRef(new RunGuard());
   const [expandedRun, setExpandedRun] = useState<string>('');
   const [editingId, setEditingId] = useState<string>('');
   const [editPrompt, setEditPrompt] = useState('');
@@ -97,8 +103,9 @@ export function AutomationPane() {
       setRecipes(t.recipes || []);
       setModelConfigured(!!t.model_configured);
       setRuns(r.runs || []);
-    } catch {
-      // 后端未就绪时静默，刷新按钮可重试
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e); // 显式错误态+重试，不伪装成「还没有任务」
     } finally {
       setLoading(false);
     }
@@ -190,13 +197,26 @@ export function AutomationPane() {
   };
 
   const handleRun = async (task: AutomationTask) => {
+    // 防重复点击/并发触发：同任务在途直接拒绝（后端 409 兜底）。
+    if (!runGuardRef.current.tryAcquire(task.id)) {
+      toast.info('该任务正在运行中，请等本轮结束');
+      return;
+    }
+    setRunningIds((prev) => new Set(prev).add(task.id));
     try {
       if (task.legacy) await api.runScheduleNow(task.id);
       else await api.runAutomationTask(task.id);
       toast.success('已立即运行，完成后进铃铛与对话流');
       window.setTimeout(() => void load(), 1500);
     } catch (e) {
-      toast.error('运行失败: ' + (e as Error).message);
+      toast.error('运行失败: ' + apiErrorText(e));
+    } finally {
+      runGuardRef.current.release(task.id);
+      setRunningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(task.id);
+        return next;
+      });
     }
   };
 
@@ -229,6 +249,7 @@ export function AutomationPane() {
 
   return (
     <div className="space-y-5">
+      <PaneLoadError error={loadError} onRetry={() => void load()} label="加载自动化任务失败" />
       {/* 一句话建任务 */}
       <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
         <div>
@@ -415,9 +436,10 @@ export function AutomationPane() {
                   <div className="ml-auto flex items-center gap-1.5">
                     <button
                       type="button"
-                      title="立即运行"
+                      title={runningIds.has(task.id) ? '运行中…' : '立即运行'}
+                      disabled={runningIds.has(task.id)}
                       onClick={() => void handleRun(task)}
-                      className="rounded-md border border-[var(--border-subtle)] p-1.5 text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer"
+                      className="rounded-md border border-[var(--border-subtle)] p-1.5 text-[var(--text-secondary)] hover:text-[var(--accent)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Play className="h-3 w-3" />
                     </button>

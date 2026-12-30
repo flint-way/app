@@ -15,6 +15,7 @@ import type { DocSearchHitItem, DocSourceItem } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 
 function formatScanTime(ts: number): string {
   if (!ts) return '尚未扫描';
@@ -32,6 +33,7 @@ export function LocalKnowledgeSection() {
   const [newName, setNewName] = useState('');
   const [newType, setNewType] = useState<'notes' | 'personal_dir'>('notes');
   const [indexingId, setIndexingId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<DocSearchHitItem[]>([]);
@@ -41,8 +43,9 @@ export function LocalKnowledgeSection() {
     try {
       const res = await api.listKnowledgeSources();
       setSources(res.sources || []);
-    } catch {
-      // ignore
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     }
   }, []);
 
@@ -139,6 +142,7 @@ export function LocalKnowledgeSection() {
 
   return (
     <section className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+      <PaneLoadError error={loadError} onRetry={() => void loadSources()} label="加载知识源失败" />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <BookMarked className="h-4 w-4 text-[var(--accent)]" />

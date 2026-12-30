@@ -156,13 +156,38 @@ func (s *Server) flushCorruptNotices() {
 }
 
 // writeJSONAtomically 把 v 序列化后原子落盘；失败返回 error 并 slog.Error。
+// 本地状态一律 0600：其中含 MCP token/env、OAuth 凭据等敏感项，非
+// Windows 上 protectSecret 是明文降级，文件权限是唯一屏障，不能用 0644。
 func (s *Server) writeJSONAtomically(path string, v any) error {
 	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		slog.Error("序列化本地状态失败", "path", path, "err", err)
 		return err
 	}
-	return s.writeFileAtomically(path, append(raw, '\n'), 0o644)
+	return s.writeFileAtomically(path, append(raw, '\n'), 0o600)
+}
+
+// securePrivateFile 把已有密钥/状态文件收紧为 0600、其 flintway 配置
+// 目录收紧为 0700（旧版本以 0644/0755 写出的文件启动加载时修正，
+// 不必等下一次保存）。Windows 上 Chmod 仅映射只读位、无害；失败只记
+// 日志不阻断加载。只动名为 flintway 的目录，避免误改用户工作区权限。
+func securePrivateFile(path string) {
+	if path == "" {
+		return
+	}
+	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(path, 0o600); err != nil {
+			slog.Error("收紧本地状态文件权限失败", "path", path, "err", err)
+		}
+	}
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) == "flintway" {
+		if info, err := os.Stat(dir); err == nil && info.Mode().Perm()&0o077 != 0 {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				slog.Error("收紧配置目录权限失败", "path", dir, "err", err)
+			}
+		}
+	}
 }
 
 // writeFileAtomically 同目录临时文件 + fsync + rename 原子替换 path。
@@ -178,7 +203,7 @@ func (s *Server) writeFileAtomically(path string, raw []byte, perm os.FileMode) 
 		return err
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		slog.Error("创建本地状态目录失败", "path", path, "err", err)
 		return err
 	}
@@ -211,6 +236,9 @@ func (s *Server) writeFileAtomically(path string, raw []byte, perm os.FileMode) 
 	if err := os.Rename(tmpName, path); err != nil {
 		slog.Error("原子替换本地状态文件失败", "path", path, "err", err)
 		return err
+	}
+	if perm&0o077 == 0 {
+		securePrivateFile(path)
 	}
 	return nil
 }

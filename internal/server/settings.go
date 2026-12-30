@@ -189,23 +189,64 @@ func (s *Server) resolveSettingsPath() string {
 	return filepath.Join(dir, "flintway", "settings.json")
 }
 
-var sensitiveKeyHints = []string{"token", "secret", "password", "passwd", "api_key", "apikey", "credential", "private_key", "access_key"}
+// isSensitiveSettingsKey 判断键名是否敏感。先归一化再匹配，防大小写/
+// 分隔符/驼峰绕过：API-KEY、api.key、apiKey、PrivateKey、x-auth-token
+// 都要命中；同时按词元匹配避免误伤 author/monkey 这类含子串的普通键。
+func isSensitiveSettingsKey(key string) bool {
+	// 驼峰拆词 + 非字母数字作分隔符，统一小写词元。
+	var tokens []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			tokens = append(tokens, strings.ToLower(cur.String()))
+			cur.Reset()
+		}
+	}
+	var prev rune
+	for _, r := range key {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			if prev >= 'a' && prev <= 'z' {
+				flush()
+			}
+			cur.WriteRune(r)
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			cur.WriteRune(r)
+		default:
+			flush()
+		}
+		prev = r
+	}
+	flush()
+	joined := strings.Join(tokens, "")
+	for _, hint := range []string{
+		"apikey", "accesstoken", "refreshtoken", "authtoken", "idtoken",
+		"privatekey", "accesskey", "secretkey", "clientsecret",
+		"authorization", "bearer", "credential", "credentials",
+		"password", "passwd", "passphrase", "token", "secret",
+	} {
+		if strings.Contains(joined, hint) {
+			return true
+		}
+	}
+	for _, tok := range tokens {
+		switch tok {
+		case "auth", "pwd", "cookie", "session", "signing", "encryption":
+			return true
+		}
+	}
+	// 裸 key 本身（如 {"key": "sk-..."}）也按敏感处理。
+	return joined == "key"
+}
 
-// stripSensitiveKeys 递归剔除敏感键，返回被剔除的键路径。
+// stripSensitiveKeys 递归剔除敏感键（任意嵌套层级/数组内对象），
+// 返回被剔除的键路径。
 func stripSensitiveKeys(v any, prefix string, removed *[]string) any {
 	switch t := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, val := range t {
-			low := strings.ToLower(k)
-			sensitive := false
-			for _, hint := range sensitiveKeyHints {
-				if strings.Contains(low, hint) {
-					sensitive = true
-					break
-				}
-			}
-			if sensitive {
+			if isSensitiveSettingsKey(k) {
 				*removed = append(*removed, prefix+k)
 				continue
 			}
@@ -213,13 +254,69 @@ func stripSensitiveKeys(v any, prefix string, removed *[]string) any {
 		}
 		return out
 	case []any:
+		out := make([]any, len(t))
 		for i := range t {
-			t[i] = stripSensitiveKeys(t[i], prefix, removed)
+			out[i] = stripSensitiveKeys(t[i], prefix, removed)
 		}
-		return t
+		return out
 	default:
 		return v
 	}
+}
+
+// extractUnknownSettings 从已剔敏感键的通用 map 里摘出结构体不认识的
+// 未知键（含已知分类下的未知子键），供落盘/GET 原样保留。已知键集合
+// 以 defaultSettings 序列化结果为准，与结构体定义自动同步。
+func extractUnknownSettings(generic map[string]any) map[string]any {
+	raw, _ := json.Marshal(defaultSettings())
+	var known map[string]any
+	_ = json.Unmarshal(raw, &known)
+	// 旧键由 UnmarshalJSON 迁移，不算未知、也不保留。
+	if agent, ok := known["agent"].(map[string]any); ok {
+		agent["approval_modal"] = nil
+		agent["interview_default"] = nil
+	}
+	var walk func(g, k map[string]any) map[string]any
+	walk = func(g, k map[string]any) map[string]any {
+		var extra map[string]any
+		for key, val := range g {
+			kv, isKnown := k[key]
+			if !isKnown {
+				if extra == nil {
+					extra = map[string]any{}
+				}
+				extra[key] = val
+				continue
+			}
+			gm, gIsMap := val.(map[string]any)
+			km, kIsMap := kv.(map[string]any)
+			if gIsMap && kIsMap {
+				if sub := walk(gm, km); len(sub) > 0 {
+					if extra == nil {
+						extra = map[string]any{}
+					}
+					extra[key] = sub
+				}
+			}
+		}
+		return extra
+	}
+	return walk(generic, known)
+}
+
+// settingsDocumentLocked 当前设置的完整文档：已知字段 + 未知键保留区。
+// 调用方须持有 settingsMu。
+func (s *Server) settingsDocumentLocked() map[string]any {
+	doc := map[string]any{}
+	if len(s.settingsExtra) > 0 {
+		raw, _ := json.Marshal(s.settingsExtra)
+		_ = json.Unmarshal(raw, &doc) // 深拷贝，防调用方改动保留区
+	}
+	raw, _ := json.Marshal(s.settings)
+	var known map[string]any
+	_ = json.Unmarshal(raw, &known)
+	deepMerge(doc, known) // 已知字段覆盖同名未知键，嵌套未知子键保留
+	return doc
 }
 
 func (st *Settings) normalize() {
@@ -343,6 +440,9 @@ func (s *Server) readSettingsFileLocked() {
 	}
 	var removed []string
 	generic = stripSensitiveKeys(generic, "", &removed)
+	if gm, ok := generic.(map[string]any); ok {
+		s.settingsExtra = extractUnknownSettings(gm)
+	}
 	clean, err := json.Marshal(generic)
 	if err != nil {
 		return
@@ -363,7 +463,7 @@ func (s *Server) readSettingsFileLocked() {
 
 func (s *Server) saveSettingsLocked() error {
 	path := s.resolveSettingsPath()
-	if err := s.writeJSONAtomically(path, s.settings); err != nil {
+	if err := s.writeJSONAtomically(path, s.settingsDocumentLocked()); err != nil {
 		return err
 	}
 	if info, err := os.Stat(path); err == nil {
@@ -446,8 +546,12 @@ func (s *Server) snapshotSettings() Settings {
 }
 
 func (s *Server) settingsResponse(extra map[string]any) map[string]any {
+	s.settingsMu.Lock()
+	s.loadSettingsLocked()
+	doc := s.settingsDocumentLocked()
+	s.settingsMu.Unlock()
 	out := map[string]any{
-		"settings":                s.snapshotSettings(),
+		"settings":                doc,
 		"path":                    s.resolveSettingsPath(),
 		"restart_required_fields": restartRequiredFields,
 	}
@@ -513,8 +617,24 @@ func (s *Server) handleSettingsPatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next.normalize()
+	// PATCH 里的未知键进保留区（已剔敏感键），不被这次保存抹掉。
+	prevSettings, prevExtra := s.settings, s.settingsExtra
+	if unknown := extractUnknownSettings(patch); len(unknown) > 0 {
+		merged := map[string]any{}
+		if len(prevExtra) > 0 {
+			raw, _ := json.Marshal(prevExtra)
+			_ = json.Unmarshal(raw, &merged)
+		}
+		deepMerge(merged, unknown)
+		s.settingsExtra = merged
+	}
 	s.settings = next
 	saveErr := s.saveSettingsLocked()
+	if saveErr != nil {
+		// 落盘失败回滚内存：开关状态必须与后端已保存状态一致，
+		// 不能内存里已改、文件里没改，下次 GET 又弹回/串值。
+		s.settings, s.settingsExtra = prevSettings, prevExtra
+	}
 	s.settingsMu.Unlock()
 	if saveErr != nil {
 		// 落盘失败必须让用户知道（前端 toast），不能假装保存成功。

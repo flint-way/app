@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 import type { PermissionMode } from '@/lib/types';
 
 export function SettingsPane() {
@@ -19,36 +20,37 @@ export function SettingsPane() {
   const [quietStart, setQuietStart] = useState('22:30');
   const [quietEnd, setQuietEnd] = useState('08:00');
 
-  useEffect(() => {
-    void api
-      .getPetState()
-      .then((res) => {
-        if (res?.state) {
-          setPetVisible(Boolean(res.state.visible));
-          setPetBubble(Boolean(res.state.bubble_enabled));
-        }
-      })
-      .catch(() => {});
-    void api
-      .getAppState()
-      .then((st) => {
-        setFocusDnd(Boolean(st.focus_dnd));
-        setQuietEnabled(Boolean(st.quiet_hours_enabled));
-        if (st.quiet_start) setQuietStart(st.quiet_start);
-        if (st.quiet_end) setQuietEnd(st.quiet_end);
-      })
-      .catch(() => {});
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const load = useCallback(async () => {
+    try {
+      const [pet, st] = await Promise.all([api.getPetState(), api.getAppState()]);
+      if (pet?.state) {
+        setPetVisible(Boolean(pet.state.visible));
+        setPetBubble(Boolean(pet.state.bubble_enabled));
+      }
+      setFocusDnd(Boolean(st.focus_dnd));
+      setQuietEnabled(Boolean(st.quiet_hours_enabled));
+      if (st.quiet_start) setQuietStart(st.quiet_start);
+      if (st.quiet_end) setQuietEnd(st.quiet_end);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e); // 开关显示可能非后端真实状态，必须显式报错
+    }
     if (hostAvailable) {
       void callNative('autostart.get').then((res) => {
         if (res?.ok) setAutostart(Boolean(res.enabled));
       });
     }
   }, [hostAvailable, callNative]);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const scale = Number(settings.scale || 1);
 
   return (
     <div className="space-y-5">
+      <PaneLoadError error={loadError} onRetry={() => void load()} label="加载设置状态失败（开关显示的可能不是后端真实状态）" />
       <div className="space-y-2.5">
         <div className="text-xs font-semibold text-[var(--text-primary)]">外观</div>
         <div className="flex items-center justify-between text-xs">

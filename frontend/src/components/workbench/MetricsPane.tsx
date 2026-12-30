@@ -1,9 +1,10 @@
 import { useEffect } from 'react';
 import { useWorkbenchStore } from '@/store/useFlintwayStore';
 import { Button } from '@/components/ui/button';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 
 export function MetricsPane() {
-  const { metrics, refreshMetrics } = useWorkbenchStore();
+  const { metrics, refreshMetrics, panelErrors } = useWorkbenchStore();
 
   useEffect(() => {
     void refreshMetrics();
@@ -25,6 +26,7 @@ export function MetricsPane() {
 
   return (
     <div className="space-y-4">
+      <PaneLoadError error={panelErrors.metrics} onRetry={() => void refreshMetrics()} label="加载运行指标失败（下方 0 不代表无调用）" />
       <div className="flex items-center justify-between">
         <span className="text-xs text-[var(--text-muted)]">运行时可观测性指标</span>
         <Button variant="secondary" size="sm" onClick={() => void refreshMetrics()}>

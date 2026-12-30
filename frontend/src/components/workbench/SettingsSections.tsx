@@ -17,20 +17,23 @@ import type {
   ModelHealthItem,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 
 /** 设置页复用的观测/知识区块（原一级视图内容，入口已收进设置）。 */
 
 export function BackgroundTasksSection() {
   const [tasks, setTasks] = useState<BackgroundTask[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.listTasks();
       setTasks(res.tasks || []);
-    } catch {
-      setTasks([]);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     } finally {
       setLoading(false);
     }
@@ -63,7 +66,8 @@ export function BackgroundTasksSection() {
           刷新
         </button>
       </div>
-      {tasks.length === 0 ? (
+      <PaneLoadError error={loadError} onRetry={() => void load()} label="加载后台任务失败" />
+      {tasks.length === 0 && !loadError ? (
         <div className="py-4 text-center text-xs text-[var(--text-muted)]">当前无后台进程任务</div>
       ) : (
         <div className="space-y-2">
@@ -101,6 +105,7 @@ export function BackgroundTasksSection() {
 
 export function ExperiencesSection() {
   const [items, setItems] = useState<ExperienceItem[]>([]);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(false);
@@ -110,8 +115,9 @@ export function ExperiencesSection() {
     try {
       const res = await api.listExperiences();
       setItems(res.experiences || []);
-    } catch {
-      setItems([]);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     } finally {
       setLoading(false);
     }
@@ -161,6 +167,7 @@ export function ExperiencesSection() {
           刷新
         </button>
       </div>
+      <PaneLoadError error={loadError} onRetry={() => void load()} label="加载经验库失败" />
 
       <form onSubmit={(e) => void handleAdd(e)} className="grid gap-2 sm:grid-cols-[1fr_2fr_auto]">
         <input
@@ -228,13 +235,15 @@ export function ExperiencesSection() {
 
 export function ModelHealthSection() {
   const [health, setHealth] = useState<ModelHealthItem[]>([]);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const load = useCallback(async () => {
     try {
       const res = await api.getModelHealth();
       setHealth(res.models || []);
-    } catch {
-      setHealth([]);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     }
   }, []);
 
@@ -242,7 +251,14 @@ export function ModelHealthSection() {
     void load();
   }, [load]);
 
-  if (health.length === 0) return null;
+  if (health.length === 0 && !loadError) return null;
+  if (loadError) {
+    return (
+      <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+        <PaneLoadError error={loadError} onRetry={() => void load()} label="加载模型健康状态失败" />
+      </section>
+    );
+  }
 
   return (
     <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5">
@@ -285,13 +301,15 @@ export function ModelHealthSection() {
 
 export function CacheStatsSection() {
   const [stats, setStats] = useState<CacheStats | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const load = useCallback(async () => {
     try {
       const res = await api.getCacheStats();
       setStats(res);
-    } catch {
-      setStats(null);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     }
   }, []);
 
@@ -310,7 +328,8 @@ export function CacheStatsSection() {
   };
 
   return (
-    <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+    <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
+      <PaneLoadError error={loadError} onRetry={() => void load()} label="加载缓存统计失败（下方 0 不代表无缓存）" />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Database className="h-4 w-4 text-[var(--accent)]" />

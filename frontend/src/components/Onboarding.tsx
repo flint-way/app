@@ -17,6 +17,7 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
+import { decidePickFolder } from '@/lib/pickFolder';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { FlintLogo } from '@/components/FlintLogo';
@@ -169,14 +170,15 @@ export function Onboarding() {
   };
 
   const pickFolder = async () => {
-    if (platformMode === 'desktop' && caps.hostBridge) {
-      const res = await callNative('workspace.pick');
-      if (res?.ok && typeof res.path === 'string' && res.path) {
-        setFolderPath(res.path);
-        return;
-      }
+    const nativeAvailable = platformMode === 'desktop' && caps.hostBridge;
+    const res = nativeAvailable ? await callNative('workspace.pick') : null;
+    const outcome = decidePickFolder(nativeAvailable, res);
+    if (outcome.kind === 'path') {
+      setFolderPath(outcome.path);
+      return;
     }
-    setWorkspaceModalOpen(true);
+    if (outcome.kind === 'fallback') setWorkspaceModalOpen(true);
+    // cancelled：用户取消原生选择，留在引导页，不弹工作区弹窗。
   };
 
   return (

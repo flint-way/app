@@ -16,6 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 
 const PRESET_ICONS: Record<string, React.ReactNode> = {
   globe: <Globe className="h-4 w-4" />,
@@ -32,6 +33,7 @@ export function ExtensionsPane() {
   const [servers, setServers] = useState<MCPServerStatus[]>([]);
   const [tools, setTools] = useState<ExtensionToolItem[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const [showCustom, setShowCustom] = useState(false);
   const [customName, setCustomName] = useState('');
@@ -52,8 +54,9 @@ export function ExtensionsPane() {
       setPresets(mcpRes.presets || []);
       setServers(mcpRes.servers || []);
       setTools(extRes.tools || []);
-    } catch {
-      // ignore
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     }
   }, []);
 
@@ -176,6 +179,7 @@ export function ExtensionsPane() {
 
   return (
     <div className="space-y-4">
+      <PaneLoadError error={loadError} onRetry={() => void loadAll()} label="加载扩展/MCP 失败" />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-xs font-semibold text-[var(--text-primary)]">标准 MCP 能力中心</div>

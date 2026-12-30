@@ -103,6 +103,7 @@ func (e *mcpEcoState) loadTokensLocked() {
 		return
 	}
 	e.tokensLoaded = true
+	securePrivateFile(e.tokenPath())
 	var doc map[string]*mcpOAuthToken
 	if !e.srv.loadJSONFile(e.tokenPath(), &doc) {
 		return
@@ -350,6 +351,39 @@ func (e *mcpEcoState) cancelFlow(serverID string) {
 	}
 }
 
+// cancelFlowIfSame 仅当当前登记的仍是 flow 本身时才取消。
+// TTL 到期 goroutine 必须用它：旧 flow 的定时器不得误杀后来
+// 新启动的 flow（并发重启授权的竞态）。
+func (e *mcpEcoState) cancelFlowIfSame(serverID string, flow *mcpOAuthFlow) {
+	e.mu.Lock()
+	if e.flows[serverID] != flow {
+		e.mu.Unlock()
+		return
+	}
+	delete(e.flows, serverID)
+	e.mu.Unlock()
+	flow.shutdown()
+}
+
+// claimFlow 原子认领 flow 的收尾权：仅当它仍是当前登记 flow 时
+// 摘除并返回 true。回调与粘贴 code 并发、双击回调、已被新 flow
+// 取代的旧回调都只有一方能认领，杜绝重复换 token/重复启动。
+func (e *mcpEcoState) claimFlow(serverID string, flow *mcpOAuthFlow) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.flows[serverID] != flow {
+		return false
+	}
+	delete(e.flows, serverID)
+	return true
+}
+
+// flowStartLock 返回某服务的授权流启动串行锁。
+func (e *mcpEcoState) flowStartLock(serverID string) *sync.Mutex {
+	mu, _ := e.flowStartMu.LoadOrStore(serverID, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
+
 func buildAuthorizeURL(authURL, clientID, redirectURI, state, challenge string, scopes []string) (string, error) {
 	u, err := url.Parse(authURL)
 	if err != nil {
@@ -372,6 +406,11 @@ func buildAuthorizeURL(authURL, clientID, redirectURI, state, challenge string, 
 // startOAuthFlow 建流：发现端点 -> （必要时动态注册）-> 本地回调监听 -> 授权 URL。
 func (s *Server) startOAuthFlow(ctx context.Context, sp MCPServerSpec) (authURL, redirectURI string, err error) {
 	e := s.eco()
+	// 同服务并发启动串行化：否则两条 flow 抢回调端口、互相覆盖
+	// 登记，先返回的 auth_url 指向已被 shutdown 的死 flow。
+	startMu := e.flowStartLock(sp.ID)
+	startMu.Lock()
+	defer startMu.Unlock()
 	ep, err := e.discoverOAuthEndpoints(ctx, sp)
 	if err != nil {
 		return "", "", err
@@ -442,22 +481,26 @@ func (s *Server) startOAuthFlow(ctx context.Context, sp MCPServerSpec) (authURL,
 	})
 	flow.httpSrv = &http.Server{Handler: mux}
 
-	e.cancelFlow(sp.ID)
+	// 原子替换旧 flow 并关停之（新 flow 先登记，旧回调认领不到）。
 	e.mu.Lock()
+	oldFlow := e.flows[sp.ID]
 	e.flows[sp.ID] = flow
 	e.mu.Unlock()
+	if oldFlow != nil {
+		oldFlow.shutdown()
+	}
 	go func() { _ = flow.httpSrv.Serve(ln) }()
 	go func() {
 		select {
 		case <-flow.done:
 		case <-time.After(mcpOAuthFlowTTL):
-			e.cancelFlow(sp.ID)
+			e.cancelFlowIfSame(sp.ID, flow)
 		}
 	}()
 
 	authURL, err = buildAuthorizeURL(ep.AuthURL, clientID, flow.redirectURI, flow.state, pkceChallengeS256(verifier), sp.OAuthScopes)
 	if err != nil {
-		e.cancelFlow(sp.ID)
+		e.cancelFlowIfSame(sp.ID, flow)
 		return "", "", err
 	}
 	return authURL, flow.redirectURI, nil
@@ -477,11 +520,11 @@ func (s *Server) persistOAuthClientID(serverID, clientID string) {
 // finishOAuthFlow 回调/粘贴 code 共用的收尾：换 token、落盘、按需重启 server。
 func (s *Server) finishOAuthFlow(sp MCPServerSpec, flow *mcpOAuthFlow, code, flowErr string) {
 	e := s.eco()
-	e.mu.Lock()
-	if e.flows[sp.ID] == flow {
-		delete(e.flows, sp.ID)
+	// 认领收尾权：并发回调/粘贴 code/已被取代的旧 flow 只有一方
+	// 能继续换 token，其余直接返回（flow 由认领方或取代方 shutdown）。
+	if !e.claimFlow(sp.ID, flow) {
+		return
 	}
-	e.mu.Unlock()
 	defer flow.shutdown()
 
 	if flowErr != "" || code == "" {
@@ -789,11 +832,11 @@ func (s *Server) handleMCPOAuthComplete(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// 同步完成换 token，响应直接告诉 UI 结果（回调路径则走事件通知）。
-	e.mu.Lock()
-	if e.flows[id] == flow {
-		delete(e.flows, id)
+	// 认领收尾权：与浏览器回调并发时只有一方换 token。
+	if !e.claimFlow(id, flow) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "授权流程已被处理（回调已到达或已重新发起），请查看连接状态"})
+		return
 	}
-	e.mu.Unlock()
 	defer flow.shutdown()
 	tok, err := e.exchangeOAuthCode(r.Context(), flow, code)
 	if err != nil {

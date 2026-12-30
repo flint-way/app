@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"io/fs"
 	"log"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/flint-way/app/internal/runtime"
 	"github.com/flint-way/app/internal/server"
+	"github.com/flint-way/app/internal/singleinstance"
 	"github.com/flint-way/app/internal/tools"
 	"github.com/flint-way/app/internal/ui"
 
@@ -24,6 +26,19 @@ var appIcon []byte
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
+
+	// 单实例锁：重复启动时唤起已有实例主窗口后退出，避免双实例
+	// 抢同一批数据文件互相覆盖。锁机制故障时 fail-open 继续启动。
+	inst, instErr := singleinstance.Acquire("")
+	if errors.Is(instErr, singleinstance.ErrAlreadyRunning) {
+		log.Printf("Flintway 已在运行，已唤起已有窗口，本次启动退出")
+		return
+	}
+	if instErr != nil {
+		log.Printf("单实例锁获取失败（继续启动）: %v", instErr)
+	} else {
+		defer inst.Close()
+	}
 
 	cfg := newConfigStore()
 	snap := cfg.Snapshot()
@@ -111,6 +126,13 @@ func main() {
 	})
 	// 窗口创建完成后注入宿主引用，之后前端的 window.* / workspace.pick 才可用。
 	host.attach(app, win)
+	// 重复启动唤起：显示并聚焦主窗口（注册前的唤起会补发）。
+	if inst != nil {
+		inst.OnWake(func() {
+			win.Show()
+			win.Focus()
+		})
+	}
 	// 零打扰默认启动：桌宠默认隐藏，仅在用户主动从设置或托盘召唤时创建并显示
 	srv.SetPetVisible(false)
 

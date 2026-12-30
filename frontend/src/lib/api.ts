@@ -74,10 +74,8 @@ import type {
   SettingsResponse,
 } from './types';
 
-/** 带 HTTP 状态码的 API 错误（后端 CallAPI 以 "HTTP <code>: <msg>" 透传）。 */
-export interface ApiError extends Error {
-  status?: number;
-}
+export type { ApiError } from './apiError';
+import { parseApiBody, parseApiError } from './apiError';
 
 export async function apiJSON<T = Record<string, unknown>>(
   url: string,
@@ -89,21 +87,11 @@ export async function apiJSON<T = Record<string, unknown>>(
   try {
     text = await wailsCallAPI(method, url, bodyStr);
   } catch (e) {
-    const raw = e instanceof Error ? e.message : String(e);
-    const m = /^HTTP (\d{3}):\s*([\s\S]*)$/.exec(raw);
-    if (m) {
-      const err = new Error(m[2] || raw) as ApiError;
-      err.status = Number(m[1]);
-      throw err;
-    }
-    throw e;
+    // 非 2xx：status/code/hint/detail/完整错误体一并透传给调用方展示。
+    throw parseApiError(e);
   }
-  if (!text) return {} as T;
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return { raw: text } as unknown as T;
-  }
+  // 2xx 但响应体异常（非 JSON）同样抛错，绝不伪装成空数据。
+  return parseApiBody<T>(text);
 }
 
 function fileToBase64(file: File): Promise<string> {
@@ -680,7 +668,7 @@ export const api = {
       }))
     );
     const raw = await wailsUploadFiles(payload);
-    return JSON.parse(raw) as { files: Attachment[] };
+    return parseApiBody<{ files: Attachment[] }>(raw);
   },
 
   // FS & Workspace

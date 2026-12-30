@@ -111,6 +111,12 @@ func (b *WailsBridge) CallAPI(method, path, bodyJSON string) (string, error) {
 		if msg == "" {
 			msg = http.StatusText(rec.Code)
 		}
+		// 完整错误体随消息透传（第二行 JSON）：error_code/error_hint/
+		// error_detail 等字段前端 apiJSON 解析挂到 ApiError 上展示，
+		// 不能只留一句 error 把修复提示吞掉。
+		if trimmed := strings.TrimSpace(raw); trimmed != "" && trimmed != msg {
+			return "", fmt.Errorf("HTTP %d: %s\n%s", rec.Code, msg, trimmed)
+		}
 		return "", fmt.Errorf("HTTP %d: %s", rec.Code, msg)
 	}
 	return raw, nil

@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { PaneIntro } from '@/components/workbench/PaneIntro';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 import { useWorkbenchStore } from '@/store/useFlintwayStore';
 import type { CheckpointItem, CommitOutcome, DryRunState, VerifyState } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -33,6 +34,7 @@ export function TimeTravelPane() {
   const [label, setLabel] = useState('');
   const [loading, setLoading] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -41,8 +43,9 @@ export function TimeTravelPane() {
       setDryRun({ enabled: !!dr.enabled, staged: dr.staged || [] });
       setCheckpoints(cp.checkpoints || []);
       setVerify({ configured: !!vf.configured, verifier: vf.verifier || 'none', config: vf.config });
+      setLoadError(null);
     } catch (e) {
-      toast.error(`加载时间旅行状态失败：${(e as Error).message}`);
+      setLoadError(e);
     } finally {
       setLoading(false);
     }
@@ -149,6 +152,7 @@ export function TimeTravelPane() {
 
   return (
     <div className="space-y-4">
+      <PaneLoadError error={loadError} onRetry={() => void refresh()} label="加载时间旅行状态失败" />
       <PaneIntro
         title="时间旅行"
         what="给对话存档、随时读档的地方，外加一个「先预演再动手」的保险开关。检查点存的是对话进度（聊到哪、步骤到哪），不是文件备份；回退后文件不会跟着变回去。"

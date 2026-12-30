@@ -544,8 +544,20 @@ func (s *Server) serveNativeEvents(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(2500 * time.Millisecond)
 	defer ticker.Stop()
 
-	_, _ = fmt.Fprintf(w, "event: ready\ndata: {}\n\n")
-	flusher.Flush()
+	// 写 deadline：慢/失效客户端不让本 goroutine 无限卡在 socket 写上
+	// （生产者侧 emitNativeRaw 本就是有界非阻塞丢弃）。
+	rc := http.NewResponseController(w)
+	writeFrame := func(format string, args ...any) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+		if _, err := fmt.Fprintf(w, format, args...); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	if !writeFrame("event: ready\ndata: {}\n\n") {
+		return
+	}
 
 	for {
 		select {
@@ -556,14 +568,16 @@ func (s *Server) serveNativeEvents(w http.ResponseWriter, r *http.Request) {
 			if len(payload) == 0 {
 				payload = []byte("{}")
 			}
-			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, payload)
-			flusher.Flush()
+			if !writeFrame("event: %s\ndata: %s\n\n", ev.Type, payload) {
+				return
+			}
 		case <-ticker.C:
 			fp := s.workspaceFingerprint()
 			if fp != "" && fp != lastFP {
 				lastFP = fp
-				_, _ = fmt.Fprintf(w, "event: fs_changed\ndata: {\"source\":\"watcher\"}\n\n")
-				flusher.Flush()
+				if !writeFrame("event: fs_changed\ndata: {\"source\":\"watcher\"}\n\n") {
+					return
+				}
 			}
 		}
 	}

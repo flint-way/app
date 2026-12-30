@@ -27,6 +27,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 
 const SOURCE_LABEL: Record<string, string> = {
   manual: '手动添加',
@@ -100,20 +101,22 @@ export function PerceptionPane() {
   const [editContent, setEditContent] = useState('');
   const [blacklistText, setBlacklistText] = useState('');
   const [looking, setLooking] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const load = useCallback(async () => {
     try {
       const [st, mem, cand] = await Promise.all([
         api.getPerceptionStatus(),
         api.listPersonalMemories(),
-        api.listMemoryCandidates().catch(() => ({ candidates: [] })),
+        api.listMemoryCandidates(),
       ]);
       setStatus(st);
       setMemories(mem.memories || []);
       setCandidates(cand.candidates || []);
       setBlacklistText((st.settings.blacklist_extra || []).join('，'));
-    } catch {
-      // ignore
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     }
   }, []);
 
@@ -250,6 +253,7 @@ export function PerceptionPane() {
 
   return (
     <div className="space-y-5">
+      <PaneLoadError error={loadError} onRetry={() => void load()} label="加载感知状态失败（开关显示的可能不是后端真实状态）" />
       {/* 隐私总览 + 一键暂停 */}
       <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">

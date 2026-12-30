@@ -2,9 +2,10 @@ import { useState } from 'react';
 import { Search } from 'lucide-react';
 import { useWorkbenchStore } from '@/store/useFlintwayStore';
 import { Input } from '@/components/ui/input';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 
 export function ToolsPane() {
-  const { tools } = useWorkbenchStore();
+  const { tools, loadTools, panelErrors } = useWorkbenchStore();
   const [q, setQ] = useState('');
 
   const filtered = tools.filter(
@@ -16,6 +17,7 @@ export function ToolsPane() {
 
   return (
     <div className="space-y-3">
+      <PaneLoadError error={panelErrors.tools} onRetry={() => void loadTools()} label="加载工具列表失败" />
       <div className="relative">
         <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-[var(--text-muted)]" />
         <Input

@@ -81,6 +81,7 @@ type mcpEcoState struct {
 	tokens       map[string]*mcpOAuthToken
 	flows        map[string]*mcpOAuthFlow // serverID -> 进行中的授权流
 	refreshMu    sync.Mutex               // 串行化 token 刷新，防 refresh_token 轮换竞态
+	flowStartMu  sync.Map                 // serverID -> *sync.Mutex，串行化同服务授权流启动
 
 	marketMu     sync.Mutex
 	marketCache  *mcpMarketCacheFile

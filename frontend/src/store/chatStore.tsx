@@ -7,6 +7,7 @@ import { formatToolIntent } from '@/lib/toolIntent';
 import { acceptOnce, shouldHandleInjected } from './injectDedup';
 import { decideBusySync, hasBackendChatRun } from './busySync';
 import { decideNoticeRoute } from './noticeRouting';
+import { InterviewGuard } from './interviewGuard';
 import {
   enqueueApproval,
   isValidAskPayload,
@@ -255,6 +256,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const [interview, setInterview] = useState<InterviewState | null>(null);
   const interviewRef = useRef<InterviewState | null>(null);
   interviewRef.current = interview;
+  // 迟到结果守卫：放弃/结束后在途 answer/confirm 返回不得复活卡片。
+  const interviewGuardRef = useRef(new InterviewGuard());
   // 自动反问评估：assessing 期间 Composer 显示轻量状态；代次令牌让
   // 取消/超时后迟到的评估结果作废（Wails 桥无 abort）。
   const [assessing, setAssessing] = useState(false);
@@ -1003,15 +1006,18 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   const applyInterviewResponse = useCallback(
     (goal: string, res: InterviewResponse) => {
       if (res.stage === 'aborted') {
+        interviewGuardRef.current.end();
         setInterview(null);
         toast.info('访谈已结束');
         return;
       }
       if (res.stage === 'ready' && res.execution_prompt) {
+        interviewGuardRef.current.end();
         setInterview(null);
         void dispatchSend(res.execution_prompt);
         return;
       }
+      if (res.interview_id) interviewGuardRef.current.begin(res.interview_id);
       setInterview({
         interviewId: res.interview_id,
         goal,
@@ -1076,11 +1082,14 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     async (fn: (id: string) => Promise<InterviewResponse>, failLabel: string) => {
       const cur = interviewRef.current;
       if (!cur || !cur.interviewId || cur.busy) return;
+      const token = interviewGuardRef.current.capture(cur.interviewId);
       setInterview({ ...cur, busy: true, error: undefined });
       try {
         const res = await fn(cur.interviewId);
+        if (!interviewGuardRef.current.isCurrent(token, cur.interviewId)) return; // 已放弃/结束，迟到结果作废
         applyInterviewResponse(cur.goal, res);
       } catch (e) {
+        if (!interviewGuardRef.current.isCurrent(token, cur.interviewId)) return;
         setInterview({ ...cur, busy: false, error: `${failLabel}失败：${(e as Error).message}` });
       }
     },
@@ -1096,18 +1105,22 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         toast.warning('问题已更新，请按当前问题重新作答');
         return;
       }
+      const token = interviewGuardRef.current.capture(cur.interviewId);
       setInterview({ ...cur, busy: true, error: undefined });
       try {
         // 带 decision_id 幂等校验：重复提交同题同值后端返回当前
         // 视图，答错题 409，绝不把答案记到下一题。
         const res = await api.interviewAnswer(cur.interviewId, decisionId, value);
+        if (!interviewGuardRef.current.isCurrent(token, cur.interviewId)) return;
         applyInterviewResponse(cur.goal, res);
       } catch (e) {
+        if (!interviewGuardRef.current.isCurrent(token, cur.interviewId)) return;
         const status = (e as { status?: number }).status;
         if (status === 409) {
           // 问题已更新（另一窗口已答/重复提交改值）：刷新当前题重答。
           try {
             const view = await api.interviewView(cur.interviewId);
+            if (!interviewGuardRef.current.isCurrent(token, cur.interviewId)) return;
             applyInterviewResponse(cur.goal, view);
             toast.warning('该题已提交或问题已更新，已刷新到当前问题');
             return;
@@ -1129,9 +1142,12 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     async (approved: boolean, feedback = '') => {
       const cur = interviewRef.current;
       if (!cur || !cur.interviewId || cur.busy) return;
+      const token = interviewGuardRef.current.capture(cur.interviewId);
       setInterview({ ...cur, busy: true, error: undefined });
       try {
         const res = await api.interviewConfirm(cur.interviewId, approved, feedback);
+        if (!interviewGuardRef.current.isCurrent(token, cur.interviewId)) return; // 已放弃，迟到确认不得执行
+        interviewGuardRef.current.end();
         if (approved) {
           const prompt =
             res.execution_prompt ||
@@ -1146,7 +1162,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
         applyInterviewResponse(cur.goal, res);
         if (res.stage !== 'aborted') toast.info('已按修改意见更新计划，请再次确认');
       } catch (e) {
+        if (!interviewGuardRef.current.isCurrent(token, cur.interviewId)) return;
         if (approved) {
+          interviewGuardRef.current.end();
           // 确认接口不可用时仍按当前卡片上的计划执行，不让已确认的计划卡死
           const prompt = synthesizeExecutionPrompt(cur.goal, cur.plan, cur.sheet);
           setInterview(null);
@@ -1161,10 +1179,14 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     [applyInterviewResponse, dispatchSend, seedPlanSteps]
   );
 
-  const dismissInterview = useCallback(() => setInterview(null), []);
+  const dismissInterview = useCallback(() => {
+    interviewGuardRef.current.end();
+    setInterview(null);
+  }, []);
 
   const abandonInterviewAndSend = useCallback(async () => {
     const cur = interviewRef.current;
+    interviewGuardRef.current.end();
     setInterview(null);
     if (cur?.goal) await dispatchSend(cur.goal);
   }, [dispatchSend]);

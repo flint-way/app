@@ -300,7 +300,13 @@ func (s *Server) handleScheduleRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": fmt.Sprintf("未找到任务: %s", id)})
 		return
 	}
+	release, acquired := s.tryAcquireManualRun(id)
+	if !acquired {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "该任务正在运行中，请等本轮结束后再立即运行"})
+		return
+	}
 	go func() {
+		defer release()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		_, _ = s.sched.RunNow(ctx, id)

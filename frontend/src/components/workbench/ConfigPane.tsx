@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { useWorkbenchStore } from '@/store/useFlintwayStore';
 import { api } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 
 export function ConfigPane() {
   const { refreshMeta } = useWorkbenchStore();
@@ -16,10 +17,21 @@ export function ConfigPane() {
   const [savingRag, setSavingRag] = useState(false);
   const [savingPrompt, setSavingPrompt] = useState(false);
 
-  useEffect(() => {
-    void api.getRagStatus().then((st) => setRagDir(st.dir || '')).catch(() => {});
-    void api.getPrompt().then((d) => setPrompt(d.prompt || '')).catch(() => {});
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const load = useCallback(async () => {
+    try {
+      const [st, d] = await Promise.all([api.getRagStatus(), api.getPrompt()]);
+      setRagDir(st.dir || '');
+      setPrompt(d.prompt || '');
+      setLoadError(null);
+    } catch (e) {
+      // 加载失败时输入框是空的，绝不能让用户误以为没配置就保存覆盖。
+      setLoadError(e);
+    }
   }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   const handleSaveRag = async () => {
     setSavingRag(true);
@@ -72,6 +84,7 @@ export function ConfigPane() {
 
   return (
     <div className="space-y-4">
+      <PaneLoadError error={loadError} onRetry={() => void load()} label="加载知识库目录/系统提示词失败（下方为空不代表未配置，请勿直接保存覆盖）" />
       <div className="space-y-2">
         <label className="text-xs font-semibold text-[var(--text-primary)]">本地知识库目录</label>
         <div className="flex gap-2">

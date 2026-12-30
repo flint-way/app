@@ -12,6 +12,8 @@ import {
 import { useWorkbenchStore } from '@/store/useFlintwayStore';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
+import { apiErrorText } from '@/lib/apiError';
 import type { FSNode } from '@/lib/types';
 
 /**
@@ -23,6 +25,7 @@ function FileItem({ node, depth }: { node: FSNode; depth: number }) {
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState<FSNode[] | undefined>(node.children);
   const [loading, setLoading] = useState(false);
+  const [childError, setChildError] = useState<unknown>(null);
 
   const toggle = async () => {
     if (!node.is_dir) {
@@ -36,8 +39,9 @@ function FileItem({ node, depth }: { node: FSNode; depth: number }) {
       try {
         const res = await api.getFSTree(node.path, 1);
         setChildren(res.nodes || []);
-      } catch {
-        setChildren([]);
+        setChildError(null);
+      } catch (e) {
+        setChildError(e); // 不伪装成空目录；children 保持 undefined 可重试
       } finally {
         setLoading(false);
       }
@@ -83,6 +87,13 @@ function FileItem({ node, depth }: { node: FSNode; depth: number }) {
             >
               加载中…
             </div>
+          ) : childError ? (
+            <div
+              style={{ paddingLeft: `${24 + depth * 12}px` }}
+              className="py-1 text-[11px] text-[var(--danger)]"
+            >
+              读取目录失败：{apiErrorText(childError)}（收起再展开重试）
+            </div>
           ) : (
             (children || []).map((c) => <FileItem key={c.path} node={c} depth={depth + 1} />)
           )}
@@ -103,6 +114,7 @@ export function FilesPane() {
     previewDiff,
     workdir,
     workspaceScope,
+    panelErrors,
   } = useWorkbenchStore();
   const [showChanges, setShowChanges] = useState(true);
   const activeProject = projectItems.find((p) => p.id === activeProjectId);
@@ -114,6 +126,14 @@ export function FilesPane() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <PaneLoadError
+        error={panelErrors.files || panelErrors.changes || panelErrors.projects}
+        onRetry={() => {
+          void loadFileTree();
+          void loadChanges();
+        }}
+        label="加载文件/最近改动失败"
+      />
       <div className="flex items-center justify-between gap-2 pb-2">
         <div className="min-w-0">
           <div className="truncate text-xs font-medium text-[var(--text-primary)]">

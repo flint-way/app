@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock, FolderInput, Play, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
@@ -7,6 +7,9 @@ import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { Switch } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
+import { RunGuard } from '@/lib/runGuard';
+import { apiErrorText } from '@/lib/apiError';
 
 const PRESETS = [
   { label: '每日 09:00 早报', name: '每日早报总结', schedule: '0 9 * * *', prompt: '请整理今日工作待办与重点资讯摘要。' },
@@ -30,6 +33,9 @@ export function SchedulesPane() {
   const [ruleDir, setRuleDir] = useState('~/Downloads');
   const [ruleAutoWatch, setRuleAutoWatch] = useState(true);
   const [scenes, setScenes] = useState<SceneSpecItem[]>([]);
+  const [loadError, setLoadError] = useState<unknown>(null);
+  const [runningIds, setRunningIds] = useState<Set<string>>(new Set());
+  const runGuardRef = useRef(new RunGuard());
   const [runningSceneId, setRunningSceneId] = useState<string | null>(null);
 
   const loadAutomation = useCallback(async () => {
@@ -37,14 +43,15 @@ export function SchedulesPane() {
       const [clip, arch, sc] = await Promise.all([
         api.getClipboardState(),
         api.listArchiveRules(),
-        api.listScenes().catch(() => ({ scenes: [] })),
+        api.listScenes(),
       ]);
       setClipEnabled(clip.enabled);
       setArchiveRules(arch.rules || []);
       setArchiveHistory(arch.history || []);
       setScenes(sc.scenes || []);
-    } catch {
-      // ignore
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     }
   }, []);
 
@@ -116,8 +123,9 @@ export function SchedulesPane() {
     try {
       const res = await api.listSchedules();
       setJobs(res.schedules || []);
-    } catch {
-      setJobs([]);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e); // 不清空成「暂无定时任务」伪装空数据
     } finally {
       setLoading(false);
     }
@@ -161,11 +169,23 @@ export function SchedulesPane() {
   };
 
   const handleRunNow = async (id: string) => {
+    if (!runGuardRef.current.tryAcquire(id)) {
+      toast.info('该任务正在运行中，请等本轮结束');
+      return;
+    }
+    setRunningIds((prev) => new Set(prev).add(id));
     try {
       await api.runScheduleNow(id);
       toast.success('已触发立即执行，完成后将发送系统通知');
     } catch (e) {
-      toast.error('触发失败: ' + (e as Error).message);
+      toast.error('触发失败: ' + apiErrorText(e));
+    } finally {
+      runGuardRef.current.release(id);
+      setRunningIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -181,6 +201,14 @@ export function SchedulesPane() {
 
   return (
     <div className="space-y-5">
+      <PaneLoadError
+        error={loadError}
+        onRetry={() => {
+          void load();
+          void loadAutomation();
+        }}
+        label="加载定时/自动化数据失败"
+      />
       <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div>
@@ -293,11 +321,12 @@ export function SchedulesPane() {
                     <button
                       type="button"
                       onClick={() => void handleRunNow(job.id)}
-                      title="立即运行一次"
-                      className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      title={runningIds.has(job.id) ? '运行中…' : '立即运行一次'}
+                      disabled={runningIds.has(job.id)}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Play className="h-3 w-3" />
-                      <span>立即执行</span>
+                      <span>{runningIds.has(job.id) ? '运行中…' : '立即执行'}</span>
                     </button>
                     <button
                       type="button"

@@ -105,7 +105,7 @@ func OpenAssistantDB(dbPath string) (*AssistantDB, error) {
 	if strings.TrimSpace(dbPath) == "" {
 		return nil, fmt.Errorf("assistant_db: empty path")
 	}
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, fmt.Errorf("assistant_db: mkdir: %w", err)
 	}
 	db, err := sql.Open("sqlite", dbPath)
@@ -126,6 +126,12 @@ func OpenAssistantDB(dbPath string) (*AssistantDB, error) {
 		}
 	}
 
+	// 剪贴板/记忆等私有数据：db 及 WAL/SHM 一律 0600，存量文件打开即修正。
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if info, err := os.Stat(dbPath + suffix); err == nil && info.Mode().Perm()&0o077 != 0 {
+			_ = os.Chmod(dbPath+suffix, 0o600)
+		}
+	}
 	if err := initAssistantSchema(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("assistant_db: init schema: %w", err)

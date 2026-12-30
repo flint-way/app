@@ -153,6 +153,10 @@ export interface WorkbenchContextValue {
   clearAllowlist: () => Promise<void>;
 
   tools: ToolDef[];
+  loadTools: () => Promise<void>;
+  /** 各面板加载失败原因（key: meta/tools/metrics/files/changes/projects/models），
+   * 面板据此显示显式错误态+重试，不把失败伪装成空数据。 */
+  panelErrors: Record<string, unknown>;
   metrics: MetricsData | null;
   setMetrics: React.Dispatch<React.SetStateAction<MetricsData | null>>;
   refreshMetrics: () => Promise<void>;
@@ -199,6 +203,16 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const [sessionAllowed, setSessionAllowed] = useState<string[]>([]);
 
   const [tools, setTools] = useState<ToolDef[]>([]);
+  const [panelErrors, setPanelErrors] = useState<Record<string, unknown>>({});
+  const setPanelError = useCallback((key: string, err: unknown) => {
+    setPanelErrors((prev) => {
+      if (!err && !(key in prev)) return prev;
+      const next = { ...prev };
+      if (err) next[key] = err;
+      else delete next[key];
+      return next;
+    });
+  }, []);
   const [metrics, setMetrics] = useState<MetricsData | null>(null);
   const [contextTokens, setContextTokens] = useState(0);
   const [maxContextTokens, setMaxContextTokens] = useState(24000);
@@ -276,28 +290,31 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       if (meta.metrics) setMetrics(meta.metrics);
       setContextTokens(meta.context_tokens || 0);
       setMaxContextTokens(meta.max_context_tokens || 24000);
-    } catch {
-      // ignore
+      setPanelError('meta', null);
+    } catch (e) {
+      setPanelError('meta', e);
     }
-  }, [setLeftView, setWorkbenchTab]);
+  }, [setLeftView, setWorkbenchTab, setPanelError]);
 
   const loadTools = useCallback(async () => {
     try {
       const res = await api.getTools();
       setTools(res.tools || []);
-    } catch {
-      // ignore
+      setPanelError('tools', null);
+    } catch (e) {
+      setPanelError('tools', e);
     }
-  }, []);
+  }, [setPanelError]);
 
   const refreshMetrics = useCallback(async () => {
     try {
       const m = await api.getMetrics();
       setMetrics(m);
-    } catch {
-      // ignore
+      setPanelError('metrics', null);
+    } catch (e) {
+      setPanelError('metrics', e);
     }
-  }, []);
+  }, [setPanelError]);
 
   const loadModels = useCallback(async () => {
     try {
@@ -305,10 +322,12 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setModelsData(d);
       setCurrentModel(d.current || '');
       setModels(d.models || []);
+      setPanelError('models', null);
     } catch (e) {
+      setPanelError('models', e);
       toast.error('读取模型配置失败: ' + (e as Error).message);
     }
-  }, []);
+  }, [setPanelError]);
 
   const switchModel = useCallback(async (modelName: string) => {
     const m = modelName.trim();
@@ -372,28 +391,31 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
     try {
       const d = await api.getFSTree('.', 2);
       setFileTree(d.nodes || []);
-    } catch {
-      // ignore
+      setPanelError('files', null);
+    } catch (e) {
+      setPanelError('files', e);
     }
-  }, []);
+  }, [setPanelError]);
 
   const loadWorkspaceFiles = useCallback(async () => {
     try {
       const d = await api.getFSFiles();
       setWorkspaceFiles(d.files || []);
-    } catch {
-      // ignore
+      setPanelError('files', null);
+    } catch (e) {
+      setPanelError('files', e);
     }
-  }, []);
+  }, [setPanelError]);
 
   const loadChanges = useCallback(async () => {
     try {
       const d = await api.getFSDiff();
       setChanges(d.files || []);
-    } catch {
-      // ignore
+      setPanelError('changes', null);
+    } catch (e) {
+      setPanelError('changes', e);
     }
-  }, []);
+  }, [setPanelError]);
 
   const loadProjects = useCallback(async () => {
     try {
@@ -403,16 +425,18 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       setProjects(items.filter((p) => p.path).map((p) => ({ name: p.name, path: p.path as string })));
       setActiveProjectId(d.active_project_id || '');
       if (d.workdir) setWorkdir(d.workdir);
+      setPanelError('projects', null);
     } catch {
       try {
         const d = await api.getProjects();
         setProjects(d.projects || []);
         if (d.current) setWorkdir(d.current);
-      } catch {
-        // ignore
+        setPanelError('projects', null);
+      } catch (e) {
+        setPanelError('projects', e);
       }
     }
-  }, []);
+  }, [setPanelError]);
 
   const importProject = useCallback(
     async (payload: { path?: string; name?: string; icon?: string; instructions?: string }) => {
@@ -984,6 +1008,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       grantFastL1,
       clearAllowlist,
       tools,
+      loadTools,
+      panelErrors,
       metrics,
       setMetrics,
       refreshMetrics,
@@ -1055,6 +1081,8 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
       grantFastL1,
       clearAllowlist,
       tools,
+      loadTools,
+      panelErrors,
       metrics,
       refreshMetrics,
       contextTokens,

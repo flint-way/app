@@ -292,7 +292,8 @@ export function WorkspaceBrowserModal() {
 
   return (
     <Dialog open={workspaceModalOpen} onOpenChange={setWorkspaceModalOpen}>
-      <DialogContent className="max-w-lg">
+      {/* z-[100]：可从设置(z-60)/新手引导(z-90)内打开，必须盖过父层 */}
+      <DialogContent className="z-[100] max-w-lg" overlayClassName="z-[100]">
         <DialogHeader>
           <DialogTitle>选择工作区目录</DialogTitle>
         </DialogHeader>

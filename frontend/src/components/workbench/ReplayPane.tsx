@@ -5,6 +5,7 @@ import { api } from '@/lib/api';
 import type { ReplayDiff, ReplayResult, ReplaySummary } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { PaneIntro } from '@/components/workbench/PaneIntro';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 
 function fmtCost(c: number) {
   const sign = c < 0 ? '-' : '';
@@ -34,14 +35,16 @@ export function ReplayPane() {
   const [lastDiff, setLastDiff] = useState<ReplayDiff | null>(null);
   const [lastBase, setLastBase] = useState<ReplayResult | null>(null);
   const [compareMode, setCompareMode] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const refresh = useCallback(async () => {
     try {
       const res = await api.listReplays();
       setRuns(res.runs || []);
       setReplays(res.replays || []);
+      setLoadError(null);
     } catch (e) {
-      toast.error(`加载回放列表失败：${(e as Error).message}`);
+      setLoadError(e);
     }
   }, []);
 
@@ -122,6 +125,7 @@ export function ReplayPane() {
 
   return (
     <div className="space-y-4">
+      <PaneLoadError error={loadError} onRetry={() => void refresh()} label="加载回放列表失败" />
       <PaneIntro
         title="轨迹回放"
         what="把助理之前某次干活的过程（它想了什么、用了哪些工具、改了哪些文件）原样重跑一遍，或者换个模型/换套说法再跑一遍，对比哪种更好。这是给爱折腾的人调教助理用的，日常聊天用不上；回放会真实调用模型，产生费用。"

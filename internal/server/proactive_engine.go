@@ -74,6 +74,8 @@ func (s *Server) startProactiveCore() {
 	s.proactiveMu.Unlock()
 
 	eng, err := proactive.NewEngine(proactive.Config{
+		// 持久化投递历史：重启后去重/限频不失效，不重复投递。
+		Store:           newProactiveFileStore(s.proactiveStorePath()),
 		Runner:          proactive.RunnerFunc(s.proactiveRun),
 		Deliverer:       proactive.DelivererFunc(s.proactiveDeliver),
 		Judge:           proactive.JudgeFunc(s.proactiveJudge),
@@ -340,6 +342,21 @@ func (s *Server) proactiveJudge(_ context.Context, c proactive.Candidate) proact
 
 // proactiveGateDecision 纯规则门控（可单测）：task_done 豁免最小间隔。
 func proactiveGateDecision(c proactive.Candidate) proactive.Decision {
+	// DedupKey 去重：同一触发源同一 key 已投递（历史已持久化，
+	// 重启后仍有效）则抑制，即使正文微变。24h 窗口与内容去重一致。
+	if key := c.Wakeup.DedupKey; key != "" {
+		for _, d := range c.History {
+			if d.DedupKey != key {
+				continue
+			}
+			if d.Source != "" && c.Wakeup.TriggerID != "" && d.Source != c.Wakeup.TriggerID {
+				continue
+			}
+			if c.Now.Sub(d.CreatedAt) <= 24*time.Hour {
+				return proactive.Decision{Code: "duplicate", Reason: "同一 DedupKey 已投递（key 去重）"}
+			}
+		}
+	}
 	minInterval := 30 * time.Minute
 	if c.Wakeup.Kind == "task_done" {
 		minInterval = 0

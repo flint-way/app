@@ -269,20 +269,32 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var sseMu sync.Mutex
+	// 有界缓冲 SSE：生产者（agent 回调）非阻塞入队，writer goroutine
+	// 带写 deadline 串行写 socket；慢客户端队列满丢弃，超限取消
+	// 本轮 run 并断开，loop 永不被慢客户端同步阻塞。
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	rc := http.NewResponseController(w)
+	sink := newSSESink(func(frame []byte) error {
+		_ = rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+		if _, err := w.Write(frame); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}, cancel)
 	sendEvent := func(eventName string, payload interface{}) {
 		b, err := json.Marshal(payload)
 		if err != nil {
 			return
 		}
-		sseMu.Lock()
-		defer sseMu.Unlock()
-		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, b)
-		flusher.Flush()
+		sink.send([]byte(fmt.Sprintf("event: %s\ndata: %s\n\n", eventName, b)))
 	}
 
-	streamID := s.bindActiveStream(r.Context(), sendEvent)
-	s.runChatStream(r.Context(), streamID, req.Message, req.Attachments, sendEvent)
+	streamID := s.bindActiveStream(ctx, sendEvent)
+	s.runChatStream(ctx, streamID, req.Message, req.Attachments, sendEvent)
+	// 排空尾帧（metrics/done）后返回；慢连接最多多等 2s。
+	sink.finish(2 * time.Second)
 }
 
 func (s *Server) runChatStream(

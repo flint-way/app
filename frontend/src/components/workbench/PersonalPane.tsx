@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 
 export function PersonalPane() {
   const [briefing, setBriefing] = useState<PersonalBriefing | null>(null);
@@ -43,6 +44,7 @@ export function PersonalPane() {
   });
   const [todos, setTodos] = useState<PersonalTodo[]>([]);
   const [memories, setMemories] = useState<PersonalMemory[]>([]);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   const [todoTitle, setTodoTitle] = useState('');
   const [todoDue, setTodoDue] = useState('');
@@ -60,8 +62,8 @@ export function PersonalPane() {
         api.getPersonalProfile(),
         api.listPersonalTodos(),
         api.listPersonalMemories(memQuery),
-        api.getProactiveBriefing().catch(() => null),
-        api.listMemoryCandidates().catch(() => ({ candidates: [] })),
+        api.getProactiveBriefing(),
+        api.listMemoryCandidates(),
       ]);
       setBriefing(b);
       setProfile(p);
@@ -69,8 +71,9 @@ export function PersonalPane() {
       setMemories(mem.memories || []);
       if (mb) setMorningBriefing(mb);
       setCandidates(mc?.candidates || []);
-    } catch {
-      // ignore
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     }
   }, [memQuery]);
 
@@ -158,6 +161,7 @@ export function PersonalPane() {
 
   return (
     <div className="space-y-5">
+      <PaneLoadError error={loadError} onRetry={() => void loadAll()} label="加载画像/记忆/待办失败" />
       {/* 今日总览 / 晨报看板 */}
       {morningBriefing && (
         <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3">

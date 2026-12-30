@@ -278,6 +278,7 @@ func (s *Server) loadMCPLocked() {
 		return
 	}
 	s.mcpLoaded = true
+	securePrivateFile(s.resolveMCPConfigPath()) // 旧版 0644 明文 token 启动即收紧
 	if s.mcpSpecs == nil {
 		s.mcpSpecs = make(map[string]MCPServerSpec)
 	}

@@ -23,6 +23,7 @@ import type {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 import { cn } from '@/lib/utils';
 import { McpErrorDetail } from '@/components/workbench/McpErrorDetail';
 
@@ -59,6 +60,7 @@ export function McpEcoSection() {
   const [market, setMarket] = useState<MCPMarketResponse | null>(null);
   const [health, setHealth] = useState<MCPHealthView[]>([]);
   const [storageNote, setStorageNote] = useState('');
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('全部');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -76,8 +78,9 @@ export function McpEcoSection() {
       setRegistryInput(m.registry_url || '');
       setHealth(h.servers || []);
       setStorageNote(h.storage_note || '');
-    } catch {
-      // 后端未就绪时保持空白，事件/手动刷新会重试
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(e);
     }
   }, []);
 
@@ -240,6 +243,7 @@ export function McpEcoSection() {
 
   return (
     <div className="space-y-5">
+      <PaneLoadError error={loadError} onRetry={() => void loadAll()} label="加载 MCP 市场/健康状态失败" />
       {/* ---------- MCP 市场 ---------- */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">

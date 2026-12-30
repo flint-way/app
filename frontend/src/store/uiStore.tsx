@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { flushSync } from 'react-dom';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { apiErrorText } from '@/lib/apiError';
 import type {
   ActiveView,
   LeftView,
@@ -155,6 +156,10 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const [settings, setSettings] = useState<UserSettings>({});
+  const settingsRef = useRef<UserSettings>({});
+  settingsRef.current = settings;
+  const themeRef = useRef<ThemeMode>('dark');
+  themeRef.current = theme;
   const [appSettings, setAppSettings] = useState<AppSettings | null>(null);
   const [settingsPath, setSettingsPath] = useState('');
   const [onboardingOpen, setOnboardingOpen] = useState(false);
@@ -221,10 +226,17 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setTheme = useCallback((t: ThemeMode) => {
+    const prev = themeRef.current;
     setThemeState(t);
     document.documentElement.setAttribute('data-theme', t);
     document.documentElement.classList.toggle('dark', t === 'dark');
-    void api.patchAppState({ theme: t }).catch(() => {});
+    void api.patchAppState({ theme: t }).catch((e) => {
+      // 保存失败：主题恢复为后端已保存值并 toast 说明，不能假装已保存。
+      setThemeState(prev);
+      document.documentElement.setAttribute('data-theme', prev);
+      document.documentElement.classList.toggle('dark', prev === 'dark');
+      toast.error(`保存主题失败，已恢复原主题：${apiErrorText(e)}`);
+    });
   }, []);
 
   // 主题切换圆形扩散：以点击点为圆心，新主题 clip-path circle 扩散覆盖。
@@ -280,7 +292,8 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   }, [settings]);
 
   const updateSettings = useCallback((patch: Partial<UserSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
+    const prev = settingsRef.current;
+    setSettings((p) => ({ ...p, ...patch }));
     void api
       .patchAppState({
         scale: patch.scale,
@@ -288,15 +301,18 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
         pro_mode: patch.proMode,
         default_perm: patch.defaultPerm,
       })
-      .catch(() => {});
+      .catch((e) => {
+        // 保存失败：开关弹回后端已保存状态 + toast 说明原因。
+        setSettings(prev);
+        toast.error(`保存设置失败，开关已恢复原状态：${apiErrorText(e)}`);
+      });
   }, []);
 
   const patchAppSettings = useCallback(async (patch: Record<string, unknown>) => {
     try {
       const res = await api.patchSettings(patch);
-      // 后端保存失败回 500 + error（apiJSON 不抛错）：必须 toast，不能假装已保存
       if (res.error) {
-        toast.error(res.error);
+        toast.error(`保存设置失败，开关已恢复原状态：${res.error}`);
         return;
       }
       if (res.settings) {
@@ -311,7 +327,9 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
         });
       }
     } catch (e) {
-      toast.error('保存设置失败: ' + (e as Error).message);
+      // 未乐观更新 appSettings：开关保持后端已保存状态（弹回），
+      // toast 必须说明失败原因，不能无提示弹回。
+      toast.error(`保存设置失败，开关已恢复原状态：${apiErrorText(e)}`);
     }
   }, []);
 
@@ -332,7 +350,7 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
             chats_open: chatsSectionOpen,
           },
         })
-        .catch(() => {});
+        .catch((e) => toast.error(`保存布局设置失败：${apiErrorText(e)}`));
     }, 600);
   }, [leftCollapsed, rightOpen, rightWidth, workbenchTab, projectsSectionOpen, chatsSectionOpen]);
 
@@ -367,13 +385,18 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   );
 
   const toggleExtensionHidden = useCallback((name: string) => {
-    setHiddenExtensions((prev) =>
-      prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]
-    );
+    let prevList: string[] = [];
+    setHiddenExtensions((prev) => {
+      prevList = prev;
+      return prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name];
+    });
     void api
       .toggleExtensionTool(name)
       .then((res) => setHiddenExtensions(res.hidden_extensions || []))
-      .catch(() => {});
+      .catch((e) => {
+        setHiddenExtensions(prevList);
+        toast.error(`保存扩展开关失败，已恢复原状态：${apiErrorText(e)}`);
+      });
   }, []);
 
   const recordTaskHistory = useCallback((name: string) => {

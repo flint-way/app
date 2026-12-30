@@ -24,6 +24,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
+import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 import type { ModelGroup } from '@/lib/types';
 
 const PRESETS = [
@@ -35,7 +36,7 @@ const PRESETS = [
 ];
 
 export function ModelsPane() {
-  const { modelsData, loadModels, switchModel } = useWorkbenchStore();
+  const { modelsData, loadModels, switchModel, panelErrors } = useWorkbenchStore();
   const [syncing, setSyncing] = useState(false);
 
   // Modal state for creating / editing a Model Group
@@ -184,6 +185,7 @@ export function ModelsPane() {
 
   return (
     <div className="space-y-4">
+      <PaneLoadError error={panelErrors.models} onRetry={() => void loadModels()} label="加载模型配置失败" />
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>

@@ -23,6 +23,7 @@ import {
 import { createDragToTarget, dragTransition } from '@flint-way/utils';
 import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { cn, humanizeSessionTitle } from '@/lib/utils';
+import { decidePickFolder } from '@/lib/pickFolder';
 import type { ProjectItem, SessionItem } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -173,11 +174,13 @@ export function LeftSidebar() {
     : undefined;
 
   const pickFolder = async (): Promise<string> => {
-    if (platformMode === 'desktop' && caps.hostBridge) {
-      const res = await callNative('workspace.pick');
-      if (res?.ok && typeof res.path === 'string') return res.path;
-    }
-    setWorkspaceModalOpen(true);
+    const nativeAvailable = platformMode === 'desktop' && caps.hostBridge;
+    const res = nativeAvailable ? await callNative('workspace.pick') : null;
+    const outcome = decidePickFolder(nativeAvailable, res);
+    if (outcome.kind === 'path') return outcome.path;
+    // 原生对话框取消/失败：静默返回，绝不误弹工作区弹窗；
+    // 只有网页版无原生桥才回退工作区弹窗手动选。
+    if (outcome.kind === 'fallback') setWorkspaceModalOpen(true);
     return '';
   };
 

@@ -163,8 +163,11 @@ type Server struct {
 	settingsMu     sync.Mutex
 	settingsLoaded bool
 	settings       Settings
-	settingsPath   string
-	settingsMtime  time.Time
+	// settingsExtra 保存 settings.json 里结构体不认识的未知键（手改/未来版本），
+	// 落盘与 GET 时原样带回，绝不被一次保存抹掉。
+	settingsExtra map[string]any
+	settingsPath  string
+	settingsMtime time.Time
 
 	// Wails v3 事件推送槽位（Zero Local HTTP/SSE 模式）
 	eventSinkMu sync.RWMutex
@@ -189,8 +192,8 @@ type Server struct {
 	mcpClosed      bool
 	// MCP 连接缝（测试注入阻塞式 fake 连接编排竞态）；nil 用真实连接。
 	mcpConnectFn func(ctx context.Context, sp MCPServerSpec) (coremcp.Client, error)
-	mcpEco        *mcpEcoState // MCP 生态层（市场/OAuth/工具权限/健康，见 mcp_eco.go）
-	mcpEcoOnce    sync.Once
+	mcpEco       *mcpEcoState // MCP 生态层（市场/OAuth/工具权限/健康，见 mcp_eco.go）
+	mcpEcoOnce   sync.Once
 
 	// 全局 run 互斥（agent_run.go）：串行化所有 agent.Run* 入口与
 	// 尾注注入/移除；promptMu 保护系统提示 pending 状态。
@@ -268,12 +271,13 @@ type Server struct {
 	bellStop       context.CancelFunc
 
 	// 主动唤醒（core/proactive Engine）：Server 启动即跑，Close 停。
-	proactiveMu        sync.Mutex
-	proactiveEngine    *proactive.Engine
-	proactiveEventTrig *proactive.EventTrigger
-	proactiveTaskTrig  *proactive.TaskDoneTrigger
-	proactiveNow       func() time.Time // 仅测试注入时钟
-	completerOverride  modelCompleter   // 仅测试注入模型补全器
+	proactiveMu                sync.Mutex
+	proactiveEngine            *proactive.Engine
+	proactiveEventTrig         *proactive.EventTrigger
+	proactiveTaskTrig          *proactive.TaskDoneTrigger
+	proactiveNow               func() time.Time // 仅测试注入时钟
+	proactiveStorePathOverride string           // 仅测试注入投递历史路径
+	completerOverride          modelCompleter   // 仅测试注入模型补全器
 
 	// 当前 chat stream 运行登记（铃铛展示 + 停止/取消）。
 	chatRunMu     sync.Mutex
@@ -286,7 +290,7 @@ type Server struct {
 	perc             perceptionState
 	percCancel       context.CancelFunc
 	percNow          func() time.Time // 仅测试注入时钟
-	closeOnce        sync.Once // Shutdown/Close 幂等
+	closeOnce        sync.Once        // Shutdown/Close 幂等
 	percForegroundFn func() (app, title string, supported bool, err error)
 	percClipboardFn  func() (string, error)
 }

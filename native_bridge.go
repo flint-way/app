@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/flint-way/app/internal/server"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
-	"github.com/flint-way/app/internal/server"
 )
 
 // desktopHost 实现 server.Host：把统一桥接层的原生动作委派给 Wails 窗口与对话框。
@@ -496,7 +496,9 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"ok": true, "path": path}, nil
+		// 用户取消原生对话框返回空路径：显式 cancelled，前端据此
+		// 静默返回，绝不误弹工作区浏览器弹窗。
+		return map[string]any{"ok": true, "path": path, "cancelled": path == ""}, nil
 	case "files.pick":
 		paths, err := pickAttachments(app, win)
 		if err != nil {

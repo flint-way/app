@@ -291,7 +291,7 @@ func (s *Server) writeSessionFile(se *agent2.Session) error {
 	}
 	path := filepath.Join(s.agent.MemoryStore.Dir, se.ID+".json")
 	// tmp+rename 原子替换，失败直接报错，绝不回退直写会话文件。
-	return s.writeFileAtomically(path, raw, 0o644)
+	return s.writeFileAtomically(path, raw, 0o600) // 会话含对话全文，私有文件
 }
 
 func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {

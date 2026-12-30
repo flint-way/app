@@ -144,6 +144,28 @@ type automationStore struct {
 	lastEventRun map[string]time.Time
 	lastClipHash string
 	watchers     map[string]*fileWatcherState
+	// manualRunning 「立即运行」in-flight 集合：防连点/并发重复触发同一任务。
+	manualRunning map[string]bool
+}
+
+// tryAcquireManualRun 抢占任务的手动运行槽；已在跑返回 nil,false。
+// 成功时返回释放函数，运行结束必须调用。
+func (s *Server) tryAcquireManualRun(id string) (func(), bool) {
+	st := s.automation()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.manualRunning == nil {
+		st.manualRunning = map[string]bool{}
+	}
+	if st.manualRunning[id] {
+		return nil, false
+	}
+	st.manualRunning[id] = true
+	return func() {
+		st.mu.Lock()
+		delete(st.manualRunning, id)
+		st.mu.Unlock()
+	}, true
 }
 
 func (s *Server) automation() *automationStore {
@@ -889,15 +911,26 @@ func (s *Server) handleAutomationTaskRun(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "未找到该自动化任务"})
 		return
 	}
+	release, acquired := s.tryAcquireManualRun(id)
+	if !acquired {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "该任务正在运行中，请等本轮结束后再立即运行"})
+		return
+	}
 	if t.Kind == "schedule" && s.sched != nil {
 		// 复用 core scheduler runner 全链路（铃铛/桌宠/门控/历史钩子）。
 		go func() {
+			defer release()
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
 			_, _ = s.sched.RunNow(ctx, id)
 		}()
 	} else {
-		s.runAutomationTaskAsync(t, "manual", "")
+		go func() {
+			defer release()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			_ = s.runAutomationTask(ctx, t, "manual", "")
+		}()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "started": true})
 }
