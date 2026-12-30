@@ -180,7 +180,11 @@ func (s *Server) handlePersonalMemoryUpdate(w http.ResponseWriter, r *http.Reque
 		s.memories[i].SourceDetail = "manual-correct"
 		s.memories[i].UpdatedAt = time.Now().Format("2006-01-02 15:04")
 		mem := s.memories[i]
-		s.saveMemoriesLocked()
+		if err := s.saveMemoriesLocked(); err != nil {
+			s.personalMu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存记忆失败: " + err.Error()})
+			return
+		}
 		s.personalMu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "memory": mem})
 		return

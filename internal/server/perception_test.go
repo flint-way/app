@@ -250,7 +250,10 @@ func TestMemoryExtractionModelAndRuleAndDedup(t *testing.T) {
 func TestMemoryUpdateEndpoint(t *testing.T) {
 	srv := newPerceptionTestServer(t)
 	h := srv.Handler()
-	mem := srv.upsertPersonalMemory("偏好", "旧内容", nil, "manual")
+	mem, err := srv.upsertPersonalMemory("偏好", "旧内容", nil, "manual")
+	if err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
 
 	req := httptest.NewRequest(http.MethodPut, "/api/personal/memories/"+mem.ID,
 		strings.NewReader(`{"category":"事实","content":"纠正后的内容"}`))

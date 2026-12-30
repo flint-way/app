@@ -288,7 +288,11 @@ func (s *Server) handleMemoryCandidateResolve(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if action == "accept" && cand != nil {
-		mem := s.upsertPersonalMemory(cand.Category, cand.Content, []string{"auto"}, "auto")
+		mem, err := s.upsertPersonalMemory(cand.Category, cand.Content, []string{"auto"}, "auto")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存记忆失败: " + err.Error()})
+			return
+		}
 		// 回填沉淀来源明细（chat / chat-model / perception），面板可溯源。
 		s.personalMu.Lock()
 		for i := range s.memories {
@@ -297,7 +301,11 @@ func (s *Server) handleMemoryCandidateResolve(w http.ResponseWriter, r *http.Req
 				break
 			}
 		}
-		s.saveMemoriesLocked()
+		if err := s.saveMemoriesLocked(); err != nil {
+			s.personalMu.Unlock()
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存记忆失败: " + err.Error()})
+			return
+		}
 		s.personalMu.Unlock()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "candidate": cand})

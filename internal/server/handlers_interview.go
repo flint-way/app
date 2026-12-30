@@ -196,9 +196,11 @@ func (svc *interviewService) config(entry *interviewEntry) interview.Config {
 		OnSheetConfirmed: func(sheet *interview.RequirementSheet) {
 			// 需求单确认后沉淀到个人记忆（best-effort，不阻断确认流程）。
 			if svc.srv != nil && sheet != nil {
-				svc.srv.upsertPersonalMemory("工作",
+				if _, err := svc.srv.upsertPersonalMemory("工作",
 					"已确认需求："+truncateRunes(sheet.Goal, 120),
-					[]string{"interview"}, "auto")
+					[]string{"interview"}, "auto"); err != nil {
+					slog.Error("failed to save interview memory", "error", err)
+				}
 			}
 		},
 	}
