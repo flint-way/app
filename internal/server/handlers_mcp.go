@@ -20,6 +20,28 @@ import (
 	coremcp "github.com/flint-way/core/mcp"
 )
 
+// mcpService 是 MCP 域的状态与锁（嵌入 Server）：服务规格、运行中
+// client、启停代际与生态层。生态层在 New 构造期实例化；规格文件
+// 首用加载（mcpConfigPath 是测试注入缝，New 后可改指）。
+type mcpService struct {
+	mcpMu         sync.Mutex
+	mcpLoaded     bool
+	mcpConfigPath string
+	mcpSpecs      map[string]MCPServerSpec
+	mcpClients    map[string]*mcpRuntimeEntry
+	// MCP 启停代际：每次 start/stop/delete/close 递增代际并取消
+	// 在途启动，迟到完成的连接按代际校验丢弃并关闭，防并发启停
+	// 泄漏子进程、删除后复活。gen 表保留墓碑不删（同 id 重建时
+	// 防旧代际撞号）。
+	mcpGen         map[string]uint64
+	mcpStartCancel map[string]context.CancelFunc
+	mcpClosed      bool
+	// MCP 连接缝（测试注入阻塞式 fake 连接编排竞态）；nil 用真实连接。
+	mcpConnectFn func(ctx context.Context, sp MCPServerSpec) (coremcp.Client, error)
+	mcpEco       *mcpEcoState // MCP 生态层（市场/OAuth/工具权限/健康，见 mcp_eco.go）
+	mcpEcoOnce   sync.Once
+}
+
 // MCPServerSpec 描述一个标准 MCP 服务配置（stdio 子进程或 Streamable HTTP）。
 type MCPServerSpec struct {
 	ID        string            `json:"id"`

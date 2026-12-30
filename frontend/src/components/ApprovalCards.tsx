@@ -8,7 +8,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { useFlintway } from '@/store/useFlintwayStore';
+import { useChatApproval, useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -254,7 +254,8 @@ function ConfirmApprovalBody({
   /** 停靠卡退场动画期间传入上一条，避免内容先变空 */
   payload?: ConfirmPayload | null;
 }) {
-  const { pendingConfirm: headConfirm, confirmQueueCount, submitConfirm, fastL1Granted } = useFlintway();
+  const { pendingConfirm: headConfirm, confirmQueueCount, submitConfirm } = useChatApproval();
+  const { fastL1Granted } = useWorkbenchStore();
   const pendingConfirm = payload ?? headConfirm;
   const [submitting, setSubmitting] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -500,7 +501,8 @@ function ConfirmApprovalBody({
  * 同屏不重复两张）；关掉提醒时它是完整的审批入口。处理完变成记录卡留在流里。
  */
 export function ConfirmCard() {
-  const { pendingConfirm, appSettings } = useFlintway();
+  const { pendingConfirm } = useChatApproval();
+  const { appSettings } = useUIStore();
   if (!pendingConfirm) return null;
   if (appSettings?.agent.approval_reminder !== false) {
     return (
@@ -528,7 +530,7 @@ function PlanApprovalBody({
   docked?: boolean;
   payload?: PlanApprovalPayload | null;
 }) {
-  const { pendingPlan: headPlan, planQueueCount, submitPlan } = useFlintway();
+  const { pendingPlan: headPlan, planQueueCount, submitPlan } = useChatApproval();
   const pendingPlan = payload ?? headPlan;
   const [feedback, setFeedback] = useState('');
   const [rejectOpen, setRejectOpen] = useState(false);
@@ -646,7 +648,8 @@ function PlanApprovalBody({
 }
 
 export function PlanApprovalCard() {
-  const { pendingPlan, appSettings } = useFlintway();
+  const { pendingPlan } = useChatApproval();
+  const { appSettings } = useUIStore();
   if (!pendingPlan) return null;
   if (appSettings?.agent.approval_reminder !== false) {
     return (
@@ -674,7 +677,7 @@ const askDraftCache = new Map<
 >();
 
 export function AskUserCard() {
-  const { pendingAsk, askQueueCount, submitAsk } = useFlintway();
+  const { pendingAsk, askQueueCount, submitAsk } = useChatApproval();
   const [selected, setSelected] = useState<Record<number, string[]>>({});
   const [custom, setCustom] = useState<Record<number, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -941,7 +944,8 @@ type DockItem =
  * 设置「审批提醒」关掉后回到纯内嵌。
  */
 export function ApprovalDock() {
-  const { pendingConfirm, pendingPlan, appSettings } = useFlintway();
+  const { pendingConfirm, pendingPlan } = useChatApproval();
+  const { appSettings } = useUIStore();
   const enabled = appSettings?.agent.approval_reminder !== false;
   const current: DockItem | null = pendingConfirm
     ? { kind: 'confirm', id: pendingConfirm.confirm_id, payload: pendingConfirm }

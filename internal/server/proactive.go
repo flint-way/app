@@ -85,41 +85,27 @@ func ExtractMemoryCandidates(userMsg string) []MemoryCandidateDraft {
 }
 
 // CaptureMemoryCandidatesAsync 在后台将对话中的可复用偏好写入待审核记忆队列。
+// 入队与统一去重走 personal service（已沉淀记忆/候选都不重复入队）。
 func (s *Server) CaptureMemoryCandidatesAsync(sessionID, userMsg string) {
-	if s.assistantDB == nil {
-		return
-	}
 	drafts := ExtractMemoryCandidates(userMsg)
 	if len(drafts) == 0 {
 		return
 	}
 	go func() {
-		now := time.Now().Unix()
 		for _, d := range drafts {
-			cand := store.MemoryCandidate{
-				ID:        newPersonalID("mc"),
-				Category:  d.Category,
-				Content:   d.Content,
-				SessionID: sessionID,
-				Status:    "pending",
-				CreatedAt: now,
-			}
-			if err := s.assistantDB.AddMemoryCandidate(cand); err == nil {
-				s.emitWailsEvent("personal:memory_candidate", cand)
-			}
+			s.personal().addMemoryCandidateFrom(d.Category, d.Content, sessionID)
 		}
 	}()
 }
 
 // BuildMorningBriefing 汇总今日待办、归档回执、MCP 邮件状态、候选记忆与电脑健康快照。
 func (s *Server) BuildMorningBriefing() MorningBriefing {
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
-	nickname := s.profile.Nickname
-	memoriesCount := len(s.memories)
+	profile, memories, todos := s.personal().snapshot()
+	nickname := profile.Nickname
+	memoriesCount := len(memories)
 	pending, done := 0, 0
 	var topTodos []PersonalTodo
-	for _, t := range s.todos {
+	for _, t := range todos {
 		if t.Status == "done" {
 			done++
 		} else {
@@ -129,7 +115,6 @@ func (s *Server) BuildMorningBriefing() MorningBriefing {
 			}
 		}
 	}
-	s.personalMu.Unlock()
 
 	schedules := 0
 	if s.sched != nil {
@@ -281,32 +266,22 @@ func (s *Server) handleMemoryCandidateResolve(w http.ResponseWriter, r *http.Req
 	status := "dismissed"
 	if action == "accept" {
 		status = "accepted"
+		// 先落长期记忆再改候选状态：落库失败回 500 且候选保持
+		// pending 可重试；改状态失败时重试采纳会被统一去重吸收。
+		cand0, err := s.assistantDB.GetMemoryCandidate(id)
+		if err != nil {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		if _, err := s.personal().addMemory(cand0.Category, cand0.Content, []string{"auto"}, "auto", memoryCandidateSource(cand0.SessionID)); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存记忆失败: " + err.Error()})
+			return
+		}
 	}
 	cand, err := s.assistantDB.ResolveMemoryCandidate(id, status)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
-	}
-	if action == "accept" && cand != nil {
-		mem, err := s.upsertPersonalMemory(cand.Category, cand.Content, []string{"auto"}, "auto")
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存记忆失败: " + err.Error()})
-			return
-		}
-		// 回填沉淀来源明细（chat / chat-model / perception），面板可溯源。
-		s.personalMu.Lock()
-		for i := range s.memories {
-			if s.memories[i].ID == mem.ID {
-				s.memories[i].SourceDetail = memoryCandidateSource(cand.SessionID)
-				break
-			}
-		}
-		if err := s.saveMemoriesLocked(); err != nil {
-			s.personalMu.Unlock()
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存记忆失败: " + err.Error()})
-			return
-		}
-		s.personalMu.Unlock()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "candidate": cand})
 }

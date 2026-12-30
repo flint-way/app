@@ -31,10 +31,22 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/flint-way/core/proactive"
 )
+
+// proactiveService 是主动唤醒域的状态与锁（嵌入 Server）。
+// Engine 在 New 构造期创建并启动（startProactiveCore），Close 停。
+type proactiveService struct {
+	proactiveMu                sync.Mutex
+	proactiveEngine            *proactive.Engine
+	proactiveEventTrig         *proactive.EventTrigger
+	proactiveTaskTrig          *proactive.TaskDoneTrigger
+	proactiveNow               func() time.Time // 仅测试注入时钟
+	proactiveStorePathOverride string           // 仅测试注入投递历史路径
+}
 
 // completer 返回当前模型补全器（测试可注入 override）。
 func (s *Server) completer() modelCompleter {

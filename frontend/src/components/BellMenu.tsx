@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Bell, CheckCircle2, Loader2, Sparkles, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { useChatStore, useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
+import { useChatNotice, useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { api } from '@/lib/api';
 import { onWailsEvent } from '@/lib/wails';
 import { cn } from '@/lib/utils';
@@ -56,7 +56,7 @@ const sourceOf = (n: BellNotice) => n.source_conversation_id || n.session_id || 
 export function BellMenu() {
   const { setActiveView } = useUIStore();
   const { switchSession, currentSessionId } = useWorkbenchStore();
-  const { openBellNotice } = useChatStore();
+  const { openBellNotice } = useChatNotice();
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<BellResponse>({ running: [], notices: [], unread: 0 });
   const [loadError, setLoadError] = useState(false);

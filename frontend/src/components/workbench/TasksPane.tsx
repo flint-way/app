@@ -1,9 +1,11 @@
-import { useFlintway } from '@/store/useFlintwayStore';
+import { useChatApproval, useChatStream, useUIStore } from '@/store/useFlintwayStore';
 import { CheckCircle2, Circle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 export function TasksPane() {
-  const { liveSteps, taskHistory, approvalHistory } = useFlintway();
+  const { liveSteps } = useChatStream();
+  const { approvalHistory } = useChatApproval();
+  const { taskHistory } = useUIStore();
 
   return (
     <div className="space-y-4">

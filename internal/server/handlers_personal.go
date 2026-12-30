@@ -1,278 +1,24 @@
 package server
 
+// 个人画像/记忆/待办的 HTTP handler：只做请求解析、参数校验与
+// 响应组装；业务规则在 personal_service.go，数据存取在
+// store.PersonalRepository（SQL 不进 handler）。保存失败一律
+// 回 500 带可 toast 的 error，绝不静默。
+
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
-	"github.com/flint-way/core/scheduler"
 	"github.com/flint-way/core/tool"
 )
 
-// PersonalProfile 存储个人画像与常用偏好（100% 本地存储）。
-type PersonalProfile struct {
-	Nickname       string `json:"nickname"`
-	Language       string `json:"language"`
-	ReplyStyle     string `json:"reply_style"`
-	WorkHours      string `json:"work_hours"`
-	NotesDir       string `json:"notes_dir"`
-	DownloadsDir   string `json:"downloads_dir"`
-	Bio            string `json:"bio"`
-	MorningBriefAt string `json:"morning_brief_at"`
-}
-
-// PersonalMemory 表示一条长期个人记忆。
-type PersonalMemory struct {
-	ID       string   `json:"id"`
-	Category string   `json:"category"` // 偏好 | 事实 | 工作 | 生活
-	Content  string   `json:"content"`
-	Tags     []string `json:"tags,omitempty"`
-	Weight   int      `json:"weight"`
-	Source   string   `json:"source"` // manual | auto
-	// SourceDetail 沉淀来源明细：chat | chat-model | perception | manual-correct。
-	SourceDetail string `json:"source_detail,omitempty"`
-	CreatedAt    string `json:"created_at,omitempty"`
-	UpdatedAt    string `json:"updated_at"`
-}
-
-// PersonalTodo 表示个人待办与提醒事项。
-type PersonalTodo struct {
-	ID         string   `json:"id"`
-	Title      string   `json:"title"`
-	Notes      string   `json:"notes,omitempty"`
-	DueAt      string   `json:"due_at,omitempty"`
-	RemindAt   string   `json:"remind_at,omitempty"`
-	Priority   string   `json:"priority"` // low | normal | high
-	Status     string   `json:"status"`   // pending | done
-	Tags       []string `json:"tags,omitempty"`
-	Recurrence string   `json:"recurrence,omitempty"` // Cron 表达式（如 "0 9 * * *"）
-	CronJobID  string   `json:"cron_job_id,omitempty"`
-	CreatedAt  string   `json:"created_at"`
-	UpdatedAt  string   `json:"updated_at"`
-}
-
-func newPersonalID(prefix string) string {
-	var b [4]byte
-	_, _ = rand.Read(b[:])
-	return prefix + "_" + hex.EncodeToString(b[:])
-}
-
-func (s *Server) resolvePersonalDir() string {
-	if s.personalDir != "" {
-		return s.personalDir
-	}
-	dir, err := os.UserConfigDir()
-	if err != nil || dir == "" {
-		return ""
-	}
-	return filepath.Join(dir, "flintway")
-}
-
-func (s *Server) loadPersonalLocked() {
-	if s.personalLoaded {
-		return
-	}
-	s.personalLoaded = true
-	dir := s.resolvePersonalDir()
-	if dir == "" {
-		slog.Error("personal dir unavailable, skip load")
-		s.profile = PersonalProfile{Language: "zh-CN", ReplyStyle: "简洁清晰", MorningBriefAt: "09:00"}
-		s.memories = []PersonalMemory{}
-		s.todos = []PersonalTodo{}
-		return
-	}
-	// 损坏文件由 loadJSONFile 备份+告警，内存用默认值，绝不空状态覆盖原文件。
-	s.profile = PersonalProfile{Language: "zh-CN", ReplyStyle: "简洁清晰", MorningBriefAt: "09:00"}
-	profile := s.profile
-	if s.loadJSONFile(filepath.Join(dir, "profile.json"), &profile) {
-		s.profile = profile
-	}
-	var memDoc struct {
-		Memories []PersonalMemory `json:"memories"`
-	}
-	if s.loadJSONFile(filepath.Join(dir, "memories.json"), &memDoc) && memDoc.Memories != nil {
-		s.memories = memDoc.Memories
-	}
-	var todoDoc struct {
-		Todos []PersonalTodo `json:"todos"`
-	}
-	if s.loadJSONFile(filepath.Join(dir, "todos.json"), &todoDoc) && todoDoc.Todos != nil {
-		s.todos = todoDoc.Todos
-	}
-	if s.memories == nil {
-		s.memories = []PersonalMemory{}
-	}
-	if s.todos == nil {
-		s.todos = []PersonalTodo{}
-	}
-}
-
-// 原子写统一走 jsonstore.go 的 writeJSONAtomically（tmp+rename，无直写回退）。
-func (s *Server) saveProfileLocked() error {
-	dir := s.resolvePersonalDir()
-	if dir == "" {
-		return errors.New("personal dir unavailable")
-	}
-	return s.writeJSONAtomically(filepath.Join(dir, "profile.json"), s.profile)
-}
-
-func (s *Server) saveMemoriesLocked() error {
-	dir := s.resolvePersonalDir()
-	if dir == "" {
-		return errors.New("personal dir unavailable")
-	}
-	return s.writeJSONAtomically(filepath.Join(dir, "memories.json"), map[string]any{"memories": s.memories})
-}
-
-func (s *Server) saveTodosLocked() error {
-	dir := s.resolvePersonalDir()
-	if dir == "" {
-		return errors.New("personal dir unavailable")
-	}
-	return s.writeJSONAtomically(filepath.Join(dir, "todos.json"), map[string]any{"todos": s.todos})
-}
-
-// personalPromptLocked 计算拼入个人画像 + 项目指令后的 SystemPrompt
-// （调用方须持有 personalMu）。实际同步走 syncPersonalPrompt
-// （agent_run.go）：释放 personalMu 后才 SetSystemPrompt，避免与
-// run 内工具形成 personalMu -> core runMu 锁环自死锁。
-// 长期记忆不再进 SystemPrompt（稳定前缀）：改为对话时按相关性召回进
-// 上下文尾注（perception.go buildTailNote），记忆增删不击穿 Prompt Cache。
-func (s *Server) personalPromptLocked() string {
-	var parts []string
-	if s.profile.Nickname != "" {
-		parts = append(parts, "用户称呼："+s.profile.Nickname)
-	}
-	if s.profile.ReplyStyle != "" {
-		parts = append(parts, "偏好回复风格："+s.profile.ReplyStyle)
-	}
-	if s.profile.WorkHours != "" {
-		parts = append(parts, "作息时间："+s.profile.WorkHours)
-	}
-	if s.profile.Bio != "" {
-		parts = append(parts, "个人背景："+s.profile.Bio)
-	}
-	prompt := s.baseSystemPrompt
-	if len(parts) > 0 {
-		prompt += "\n\n【个人画像（100% 本地隐私）】\n" + strings.Join(parts, "\n")
-	}
-	if s.activeProjectInstructions != "" {
-		prompt += "\n\n【当前项目专属指令】\n" + s.activeProjectInstructions
-	}
-	return prompt
-}
-
-func (s *Server) syncTodoScheduleLocked(todo *PersonalTodo) {
-	if s.sched == nil || todo == nil {
-		return
-	}
-	if todo.Status == "done" || strings.TrimSpace(todo.Recurrence) == "" {
-		if todo.CronJobID != "" {
-			s.sched.Remove(todo.CronJobID)
-			s.saveSchedules()
-			todo.CronJobID = ""
-		}
-		return
-	}
-	jobID := todo.CronJobID
-	if jobID == "" {
-		jobID = "todo_" + todo.ID
-	}
-	spec := scheduler.JobSpec{
-		ID:       jobID,
-		Name:     "待办提醒: " + todo.Title,
-		Schedule: strings.TrimSpace(todo.Recurrence),
-		Prompt:   "请用简短友好的语气提醒用户处理待办事项：「" + todo.Title + "」。" + todo.Notes,
-		Enabled:  true,
-	}
-	if err := s.sched.Add(spec); err == nil {
-		todo.CronJobID = jobID
-		s.saveSchedules()
-	}
-}
-
-func (s *Server) upsertPersonalMemory(category, content string, tags []string, source string) (PersonalMemory, error) {
-	category = strings.TrimSpace(category)
-	if category == "" {
-		category = "偏好"
-	}
-	if source == "" {
-		source = "manual"
-	}
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
-	oldMemories := append([]PersonalMemory(nil), s.memories...)
-	now := time.Now().Format("2006-01-02 15:04")
-	mem := PersonalMemory{
-		ID:        newPersonalID("mem"),
-		Category:  category,
-		Content:   strings.TrimSpace(content),
-		Tags:      tags,
-		Weight:    1,
-		Source:    source,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	s.memories = append([]PersonalMemory{mem}, s.memories...)
-	if err := s.saveMemoriesLocked(); err != nil {
-		s.memories = oldMemories
-		s.personalMu.Unlock()
-		slog.Error("failed to save personal memories", "error", err)
-		return PersonalMemory{}, err
-	}
-	s.personalMu.Unlock()
-	// 释放 personalMu 后再同步 prompt：工具在 run 内调用时不形成锁环。
-	s.syncPersonalPrompt()
-	return mem, nil
-}
-
-func (s *Server) createPersonalTodo(title, notes, dueAt, priority, recurrence string, tags []string) (PersonalTodo, error) {
-	if priority == "" {
-		priority = "normal"
-	}
-	now := time.Now().Format("2006-01-02 15:04")
-	s.personalMu.Lock()
-	defer s.personalMu.Unlock()
-	s.loadPersonalLocked()
-	todo := PersonalTodo{
-		ID:         newPersonalID("td"),
-		Title:      strings.TrimSpace(title),
-		Notes:      strings.TrimSpace(notes),
-		DueAt:      strings.TrimSpace(dueAt),
-		Priority:   priority,
-		Status:     "pending",
-		Tags:       tags,
-		Recurrence: strings.TrimSpace(recurrence),
-		CreatedAt:  now,
-		UpdatedAt:  now,
-	}
-	s.syncTodoScheduleLocked(&todo)
-	oldTodos := s.todos
-	s.todos = append([]PersonalTodo{todo}, s.todos...)
-	if err := s.saveTodosLocked(); err != nil {
-		s.todos = oldTodos
-		slog.Error("failed to save personal todos", "error", err)
-		return PersonalTodo{}, err
-	}
-	return todo, nil
-}
-
 func (s *Server) handlePersonalProfileGet(w http.ResponseWriter, r *http.Request) {
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
-	prof := s.profile
-	s.personalMu.Unlock()
-	writeJSON(w, http.StatusOK, prof)
+	writeJSON(w, http.StatusOK, s.personal().profile())
 }
 
 func (s *Server) handlePersonalProfilePut(w http.ResponseWriter, r *http.Request) {
@@ -281,39 +27,18 @@ func (s *Server) handlePersonalProfilePut(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
-	oldProfile := s.profile
-	s.profile = patch
-	if err := s.saveProfileLocked(); err != nil {
-		s.profile = oldProfile
-		s.personalMu.Unlock()
+	prof, err := s.personal().updateProfile(patch)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存个人画像失败: " + err.Error()})
 		return
 	}
-	prof := s.profile
-	s.personalMu.Unlock()
-	s.syncPersonalPrompt()
 	writeJSON(w, http.StatusOK, prof)
 }
 
 func (s *Server) handlePersonalMemoriesList(w http.ResponseWriter, r *http.Request) {
-	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	q := r.URL.Query().Get("q")
 	cat := strings.TrimSpace(r.URL.Query().Get("category"))
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
-	out := make([]PersonalMemory, 0, len(s.memories))
-	for _, m := range s.memories {
-		if cat != "" && m.Category != cat {
-			continue
-		}
-		if q != "" && !strings.Contains(strings.ToLower(m.Content), q) && !strings.Contains(strings.ToLower(m.Category), q) {
-			continue
-		}
-		out = append(out, m)
-	}
-	s.personalMu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"memories": out})
+	writeJSON(w, http.StatusOK, map[string]any{"memories": s.personal().listMemories(q, cat)})
 }
 
 func (s *Server) handlePersonalMemoriesAdd(w http.ResponseWriter, r *http.Request) {
@@ -330,7 +55,7 @@ func (s *Server) handlePersonalMemoriesAdd(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "记忆内容不能为空"})
 		return
 	}
-	mem, err := s.upsertPersonalMemory(req.Category, req.Content, req.Tags, "manual")
+	mem, err := s.personal().addMemory(req.Category, req.Content, req.Tags, "manual", "")
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存记忆失败: " + err.Error()})
 		return
@@ -340,46 +65,16 @@ func (s *Server) handlePersonalMemoriesAdd(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handlePersonalMemoriesDelete(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
-	next := make([]PersonalMemory, 0, len(s.memories))
-	found := false
-	for _, m := range s.memories {
-		if m.ID == id {
-			found = true
-			continue
-		}
-		next = append(next, m)
-	}
-	oldMemories := s.memories
-	s.memories = next
-	if found {
-		if err := s.saveMemoriesLocked(); err != nil {
-			s.memories = oldMemories
-			s.personalMu.Unlock()
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除记忆失败: " + err.Error()})
-			return
-		}
-	}
-	s.personalMu.Unlock()
-	if found {
-		s.syncPersonalPrompt()
+	found, err := s.personal().deleteMemory(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除记忆失败: " + err.Error()})
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": found, "id": id})
 }
 
 func (s *Server) handlePersonalTodosList(w http.ResponseWriter, r *http.Request) {
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
-	out := append([]PersonalTodo(nil), s.todos...)
-	s.personalMu.Unlock()
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Status != out[j].Status {
-			return out[i].Status != "done"
-		}
-		return out[i].UpdatedAt > out[j].UpdatedAt
-	})
-	writeJSON(w, http.StatusOK, map[string]any{"todos": out})
+	writeJSON(w, http.StatusOK, map[string]any{"todos": s.personal().listTodos()})
 }
 
 func (s *Server) handlePersonalTodosCreate(w http.ResponseWriter, r *http.Request) {
@@ -399,7 +94,7 @@ func (s *Server) handlePersonalTodosCreate(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "待办标题不能为空"})
 		return
 	}
-	todo, err := s.createPersonalTodo(req.Title, req.Notes, req.DueAt, req.Priority, req.Recurrence, req.Tags)
+	todo, err := s.personal().createTodo(req.Title, req.Notes, req.DueAt, req.Priority, req.Recurrence, req.Tags)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存待办失败: " + err.Error()})
 		return
@@ -414,97 +109,48 @@ func (s *Server) handlePersonalTodosUpdate(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	s.personalMu.Lock()
-	defer s.personalMu.Unlock()
-	s.loadPersonalLocked()
-	for i := range s.todos {
-		if s.todos[i].ID == id {
-			if strings.TrimSpace(req.Title) != "" {
-				s.todos[i].Title = strings.TrimSpace(req.Title)
-			}
-			s.todos[i].Notes = req.Notes
-			s.todos[i].DueAt = req.DueAt
-			if req.Priority != "" {
-				s.todos[i].Priority = req.Priority
-			}
-			if req.Status != "" {
-				s.todos[i].Status = req.Status
-			}
-			s.todos[i].Recurrence = strings.TrimSpace(req.Recurrence)
-			s.todos[i].UpdatedAt = time.Now().Format("2006-01-02 15:04")
-			s.syncTodoScheduleLocked(&s.todos[i])
-			if err := s.saveTodosLocked(); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存待办失败: " + err.Error()})
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "todo": s.todos[i]})
-			return
-		}
+	todo, err := s.personal().updateTodo(id, req)
+	if errors.Is(err, ErrPersonalNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "待办不存在"})
+		return
 	}
-	writeJSON(w, http.StatusNotFound, map[string]any{"error": "待办不存在"})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存待办失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "todo": todo})
 }
 
 func (s *Server) handlePersonalTodosToggle(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	s.personalMu.Lock()
-	defer s.personalMu.Unlock()
-	s.loadPersonalLocked()
-	for i := range s.todos {
-		if s.todos[i].ID == id {
-			if s.todos[i].Status == "done" {
-				s.todos[i].Status = "pending"
-			} else {
-				s.todos[i].Status = "done"
-			}
-			s.todos[i].UpdatedAt = time.Now().Format("2006-01-02 15:04")
-			s.syncTodoScheduleLocked(&s.todos[i])
-			if err := s.saveTodosLocked(); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存待办失败: " + err.Error()})
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "todo": s.todos[i]})
-			return
-		}
+	todo, err := s.personal().toggleTodo(id)
+	if errors.Is(err, ErrPersonalNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "待办不存在"})
+		return
 	}
-	writeJSON(w, http.StatusNotFound, map[string]any{"error": "待办不存在"})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存待办失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "todo": todo})
 }
 
 func (s *Server) handlePersonalTodosDelete(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
-	next := make([]PersonalTodo, 0, len(s.todos))
-	found := false
-	for _, t := range s.todos {
-		if t.ID == id {
-			found = true
-			t.Status = "done"
-			s.syncTodoScheduleLocked(&t)
-			continue
-		}
-		next = append(next, t)
+	found, err := s.personal().deleteTodo(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除待办失败: " + err.Error()})
+		return
 	}
-	oldTodos := s.todos
-	s.todos = next
-	if found {
-		if err := s.saveTodosLocked(); err != nil {
-			s.todos = oldTodos
-			s.personalMu.Unlock()
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除待办失败: " + err.Error()})
-			return
-		}
-	}
-	s.personalMu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": found, "id": id})
 }
 
 func (s *Server) handlePersonalBriefing(w http.ResponseWriter, r *http.Request) {
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
+	profile, memories, todos := s.personal().snapshot()
 	pendingCount := 0
 	doneCount := 0
 	topTodos := make([]PersonalTodo, 0, 5)
-	for _, t := range s.todos {
+	for _, t := range todos {
 		if t.Status == "done" {
 			doneCount++
 		} else {
@@ -514,19 +160,15 @@ func (s *Server) handlePersonalBriefing(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 	}
-	memCount := len(s.memories)
-	nick := s.profile.Nickname
-	s.personalMu.Unlock()
-
 	schedCount := 0
 	if s.sched != nil {
 		schedCount = len(s.sched.List())
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"nickname":       nick,
+		"nickname":       profile.Nickname,
 		"pending_todos":  pendingCount,
 		"done_todos":     doneCount,
-		"memories_count": memCount,
+		"memories_count": len(memories),
 		"schedules":      schedCount,
 		"top_todos":      topTodos,
 		"date":           time.Now().Format("2006-01-02"),
@@ -603,29 +245,13 @@ func (t *personalMemoryTool) Execute(ctx context.Context, argument string) (stri
 		b, _ := json.Marshal(mem)
 		return "已记住：" + string(b), nil
 	case "list":
-		t.srv.personalMu.Lock()
-		t.srv.loadPersonalLocked()
-		b, _ := json.Marshal(t.srv.memories)
-		t.srv.personalMu.Unlock()
+		_, memories, _ := t.srv.personal().snapshot()
+		b, _ := json.Marshal(memories)
 		return string(b), nil
 	case "delete":
-		t.srv.personalMu.Lock()
-		t.srv.loadPersonalLocked()
-		next := make([]PersonalMemory, 0, len(t.srv.memories))
-		for _, m := range t.srv.memories {
-			if m.ID != args.ID {
-				next = append(next, m)
-			}
-		}
-		oldMemories := t.srv.memories
-		t.srv.memories = next
-		if err := t.srv.saveMemoriesLocked(); err != nil {
-			t.srv.memories = oldMemories
-			t.srv.personalMu.Unlock()
+		if _, err := t.srv.personal().deleteMemory(args.ID); err != nil {
 			return "", fmt.Errorf("删除记忆失败: %w", err)
 		}
-		t.srv.personalMu.Unlock()
-		t.srv.syncPersonalPrompt()
 		return "已删除记忆 " + args.ID, nil
 	default:
 		return "", fmt.Errorf("未知 action: %s", args.Action)
@@ -714,32 +340,19 @@ func (t *personalTodoTool) Execute(ctx context.Context, argument string) (string
 		b, _ := json.Marshal(todo)
 		return "已创建待办：" + string(b), nil
 	case "list":
-		t.srv.personalMu.Lock()
-		t.srv.loadPersonalLocked()
-		b, _ := json.Marshal(t.srv.todos)
-		t.srv.personalMu.Unlock()
+		_, _, todos := t.srv.personal().snapshot()
+		b, _ := json.Marshal(todos)
 		return string(b), nil
 	case "toggle":
-		t.srv.personalMu.Lock()
-		defer t.srv.personalMu.Unlock()
-		t.srv.loadPersonalLocked()
-		for i := range t.srv.todos {
-			if t.srv.todos[i].ID == args.ID {
-				if t.srv.todos[i].Status == "done" {
-					t.srv.todos[i].Status = "pending"
-				} else {
-					t.srv.todos[i].Status = "done"
-				}
-				t.srv.todos[i].UpdatedAt = time.Now().Format("2006-01-02 15:04")
-				t.srv.syncTodoScheduleLocked(&t.srv.todos[i])
-				if err := t.srv.saveTodosLocked(); err != nil {
-					return "", fmt.Errorf("保存待办失败: %w", err)
-				}
-				b, _ := json.Marshal(t.srv.todos[i])
-				return "已更新待办：" + string(b), nil
-			}
+		todo, err := t.srv.personal().toggleTodo(args.ID)
+		if errors.Is(err, ErrPersonalNotFound) {
+			return "", fmt.Errorf("未找到待办: %s", args.ID)
 		}
-		return "", fmt.Errorf("未找到待办: %s", args.ID)
+		if err != nil {
+			return "", fmt.Errorf("保存待办失败: %w", err)
+		}
+		b, _ := json.Marshal(todo)
+		return "已更新待办：" + string(b), nil
 	default:
 		return "", fmt.Errorf("未知 action: %s", args.Action)
 	}

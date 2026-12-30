@@ -93,6 +93,16 @@ type bellRunEntry struct {
 	cancel func() bool // 取消实现；nil 表示不可取消
 }
 
+// bellService 是铃铛域的状态与锁（嵌入 Server，s.bellMu 等经提升
+// 访问）。bellStore 在 New 构造期实例化；bellPath 仅测试注入。
+type bellService struct {
+	bellMu    sync.Mutex
+	bellStore *bellStore
+	bellPath  string
+	bellCtx   context.Context
+	bellStop  context.CancelFunc
+}
+
 type bellStore struct {
 	mu       sync.Mutex
 	loaded   bool

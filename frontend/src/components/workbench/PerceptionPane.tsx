@@ -22,7 +22,7 @@ import type {
   PerceptionStatus,
   PersonalMemory,
 } from '@/lib/types';
-import { useChatStore, useUIStore } from '@/store/useFlintwayStore';
+import { useChatStream, useUIStore } from '@/store/useFlintwayStore';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -91,7 +91,7 @@ const CAP_LABEL: Record<string, string> = {
 
 export function PerceptionPane() {
   const { setActiveView, insertIntoComposer } = useUIStore();
-  const { setAttachments } = useChatStore();
+  const { setAttachments } = useChatStream();
   const [status, setStatus] = useState<PerceptionStatus | null>(null);
   const [memories, setMemories] = useState<PersonalMemory[]>([]);
   const [candidates, setCandidates] = useState<MemoryCandidateItem[]>([]);

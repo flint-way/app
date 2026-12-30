@@ -205,6 +205,8 @@ func initAssistantSchema(db *sql.DB) error {
 			created_at INTEGER NOT NULL
 		);`,
 	}
+	// 个人画像/记忆/待办表 + schema_version（见 personal.go）。
+	stmts = append(stmts, personalSchemaStmts...)
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
 			return err
@@ -786,10 +788,15 @@ func (a *AssistantDB) AddMemoryCandidate(c MemoryCandidate) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	// 统一去重：已沉淀的长期记忆 + 待审核/已采纳候选都不再重复入队
+	// （与 MemoryContentKnown 同口径；此处已持 a.mu，直接查）。
 	var count int
 	if err := a.db.QueryRow(
-		`SELECT COUNT(*) FROM memory_candidates WHERE content = ? AND status IN ('pending', 'accepted')`,
-		c.Content,
+		`SELECT
+		   (SELECT COUNT(*) FROM personal_memories WHERE content_norm = ?) +
+		   (SELECT COUNT(*) FROM memory_candidates
+		     WHERE lower(trim(content)) = ? AND status IN ('pending', 'accepted'))`,
+		NormalizeMemoryContent(c.Content), NormalizeMemoryContent(c.Content),
 	).Scan(&count); err == nil && count > 0 {
 		return nil
 	}

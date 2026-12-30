@@ -13,7 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { useFlintway } from '@/store/useFlintwayStore';
+import { useChatInterview, useChatStream } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
 import type { InterviewPlan, RequirementSheet } from '@/lib/types';
 
@@ -182,8 +182,8 @@ export function InterviewCard() {
     confirmInterviewPlan,
     dismissInterview,
     abandonInterviewAndSend,
-    busy,
-  } = useFlintway();
+  } = useChatInterview();
+  const { busy } = useChatStream();
   const [selected, setSelected] = useState<string>('');
   const [freeText, setFreeText] = useState('');
   const [feedbackOpen, setFeedbackOpen] = useState(false);

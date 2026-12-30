@@ -28,11 +28,23 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
 	"github.com/flint-way/app/internal/capability"
 )
+
+// perceptionService 是感知域的状态与锁（嵌入 Server）：默认全关、
+// 逐项授权，尾注注入不进前缀。watcher 在 New 构造期启动。
+type perceptionService struct {
+	percMu           sync.Mutex
+	perc             perceptionState
+	percCancel       context.CancelFunc
+	percNow          func() time.Time // 仅测试注入时钟
+	percForegroundFn func() (app, title string, supported bool, err error)
+	percClipboardFn  func() (string, error)
+}
 
 // PerceptionSettings 感知逐项授权开关（默认全关）。
 type PerceptionSettings struct {
@@ -550,14 +562,6 @@ func (s *Server) recallMemories(input string, limit int) []PersonalMemory {
 // ---------------------------------------------------------------------------
 // HTTP：/api/perception/*
 // ---------------------------------------------------------------------------
-
-func (s *Server) registerPerceptionRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/perception/status", s.handlePerceptionStatus)
-	mux.HandleFunc("PUT /api/perception/settings", s.handlePerceptionSettingsPut)
-	mux.HandleFunc("POST /api/perception/pause", s.handlePerceptionPause)
-	mux.HandleFunc("POST /api/perception/screen-look", s.handlePerceptionScreenLook)
-	mux.HandleFunc("PUT /api/personal/memories/{id}", s.handlePersonalMemoryUpdate)
-}
 
 // perceptionCapabilities 平台能力明示（降级说明随状态一起返回）。
 func (s *Server) perceptionCapabilities() map[string]any {

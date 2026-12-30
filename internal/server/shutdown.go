@@ -138,6 +138,9 @@ func (s *Server) Shutdown(timeout time.Duration) {
 		if s.assistantDB != nil {
 			_ = s.assistantDB.Close()
 			s.assistantDB = nil
+			s.assistantDBOpenedPath = ""
+			// 关闭后个人数据保存明确报错，不再把 DB 重新打开复活。
+			s.assistantDBClosed = true
 		}
 	})
 }

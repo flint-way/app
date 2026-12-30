@@ -9,12 +9,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	agent2 "github.com/flint-way/core/agent"
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/flint-way/app/internal/store"
-	agent2 "github.com/flint-way/core/agent"
 )
 
 // memoryCandidateSource 把来源编码进候选 SessionID 字段（兼容既有表结构）：
@@ -24,48 +23,6 @@ func memoryCandidateSource(sessionID string) string {
 		return strings.TrimPrefix(sessionID, "src:")
 	}
 	return "chat"
-}
-
-// addMemoryCandidate 写入待审核记忆候选（与已有记忆/待审核候选去重）。
-func (s *Server) addMemoryCandidate(category, content, source string) bool {
-	content = strings.TrimSpace(content)
-	if content == "" || len([]rune(content)) > 200 || s.assistantDB == nil {
-		return false
-	}
-	if category == "" {
-		category = "偏好"
-	}
-	// 与已沉淀记忆去重。
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
-	for _, m := range s.memories {
-		if strings.EqualFold(strings.TrimSpace(m.Content), content) {
-			s.personalMu.Unlock()
-			return false
-		}
-	}
-	s.personalMu.Unlock()
-	// 与待审核候选去重。
-	if pending, err := s.assistantDB.ListMemoryCandidates("pending", 50); err == nil {
-		for _, c := range pending {
-			if strings.EqualFold(strings.TrimSpace(c.Content), content) {
-				return false
-			}
-		}
-	}
-	cand := store.MemoryCandidate{
-		ID:        newPersonalID("mc"),
-		Category:  category,
-		Content:   content,
-		SessionID: "src:" + source,
-		Status:    "pending",
-		CreatedAt: time.Now().Unix(),
-	}
-	if err := s.assistantDB.AddMemoryCandidate(cand); err != nil {
-		return false
-	}
-	s.emitWailsEvent("personal:memory_candidate", cand)
-	return true
 }
 
 // afterChatExtract 每轮对话后异步沉淀记忆候选。仅当用户开启
@@ -164,31 +121,18 @@ func (s *Server) handlePersonalMemoryUpdate(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "记忆内容不能为空"})
 		return
 	}
-	s.personalMu.Lock()
-	s.loadPersonalLocked()
-	for i := range s.memories {
-		if s.memories[i].ID != id {
-			continue
-		}
-		if strings.TrimSpace(req.Category) != "" {
-			s.memories[i].Category = strings.TrimSpace(req.Category)
-		}
-		s.memories[i].Content = strings.TrimSpace(req.Content)
-		if req.Tags != nil {
-			s.memories[i].Tags = req.Tags
-		}
-		s.memories[i].SourceDetail = "manual-correct"
-		s.memories[i].UpdatedAt = time.Now().Format("2006-01-02 15:04")
-		mem := s.memories[i]
-		if err := s.saveMemoriesLocked(); err != nil {
-			s.personalMu.Unlock()
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存记忆失败: " + err.Error()})
-			return
-		}
-		s.personalMu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "memory": mem})
+	mem, err := s.personal().updateMemory(id, req.Category, req.Content, req.Tags)
+	if errors.Is(err, ErrPersonalNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "记忆不存在"})
 		return
 	}
-	s.personalMu.Unlock()
-	writeJSON(w, http.StatusNotFound, map[string]any{"error": "记忆不存在"})
+	if errors.Is(err, ErrDuplicateMemory) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存记忆失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "memory": mem})
 }

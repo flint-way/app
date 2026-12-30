@@ -32,7 +32,7 @@ func TestCorruptProjectsFileBackedUpNotOverwritten(t *testing.T) {
 	if err := os.WriteFile(projFile, []byte(corrupt), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	srv := &Server{projectsFile: projFile, bellPath: filepath.Join(tmp, "bell_notices.json")}
+	srv := &Server{projectsFile: projFile, bellService: bellService{bellPath: filepath.Join(tmp, "bell_notices.json")}}
 
 	srv.projMu.Lock()
 	srv.loadProjectsLocked()
@@ -85,9 +85,9 @@ func TestCorruptSettingsAndMCPFilesBackedUp(t *testing.T) {
 		}
 	}
 	srv := &Server{
-		settingsPath:  settingsFile,
-		mcpConfigPath: mcpFile,
-		bellPath:      filepath.Join(tmp, "bell_notices.json"),
+		settingsPath: settingsFile,
+		mcpService:   mcpService{mcpConfigPath: mcpFile},
+		bellService:  bellService{bellPath: filepath.Join(tmp, "bell_notices.json")},
 	}
 
 	srv.settingsMu.Lock()
@@ -142,7 +142,7 @@ func TestProjectsDuplicateIDNoPanic(t *testing.T) {
 	if err := os.WriteFile(projFile, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	srv := &Server{projectsFile: projFile, bellPath: filepath.Join(tmp, "bell.json")}
+	srv := &Server{projectsFile: projFile, bellService: bellService{bellPath: filepath.Join(tmp, "bell.json")}}
 	srv.projMu.Lock()
 	srv.loadProjectsLocked() // 不得 panic
 	projects := append([]ProjectSpec(nil), srv.projects...)
@@ -167,7 +167,7 @@ func TestProjectsLegacyMissingPathKeptNeedsReauth(t *testing.T) {
 	if err := os.WriteFile(projFile, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	srv := &Server{projectsFile: projFile, bellPath: filepath.Join(tmp, "bell.json")}
+	srv := &Server{projectsFile: projFile, bellService: bellService{bellPath: filepath.Join(tmp, "bell.json")}}
 	srv.projMu.Lock()
 	srv.loadProjectsLocked()
 	projects := append([]ProjectSpec(nil), srv.projects...)
@@ -201,7 +201,7 @@ func TestSettingsPatchSaveFailureReturns500(t *testing.T) {
 		appStatePath: filepath.Join(tmp, "app_state.json"),
 		petStatePath: filepath.Join(tmp, "pet_state.json"),
 		personalDir:  tmp,
-		bellPath:     filepath.Join(tmp, "bell.json"),
+		bellService:  bellService{bellPath: filepath.Join(tmp, "bell.json")},
 	}
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPatch, "/api/settings",

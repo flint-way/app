@@ -719,17 +719,3 @@ func (s *Server) handleMCPToolPermission(w http.ResponseWriter, r *http.Request)
 		"note":             note,
 	})
 }
-
-// registerMCPEcoRoutes 生态层路由注册点（server.go 只加一行调用）。
-func (s *Server) registerMCPEcoRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/mcp/market", s.handleMCPMarketList)
-	mux.HandleFunc("PUT /api/mcp/market/registry", s.handleMCPMarketRegistry)
-	mux.HandleFunc("POST /api/mcp/market/{id}/install", s.handleMCPMarketInstall)
-	mux.HandleFunc("GET /api/mcp/health", s.handleMCPHealth)
-	mux.HandleFunc("POST /api/mcp/servers/{id}/reconnect", s.handleMCPReconnect)
-	mux.HandleFunc("PUT /api/mcp/servers/{id}/tools/{tool}/permission", s.handleMCPToolPermission)
-	mux.HandleFunc("POST /api/mcp/servers/{id}/oauth/start", s.handleMCPOAuthStart)
-	mux.HandleFunc("POST /api/mcp/servers/{id}/oauth/complete", s.handleMCPOAuthComplete)
-	mux.HandleFunc("PUT /api/mcp/servers/{id}/oauth/config", s.handleMCPOAuthConfig)
-	mux.HandleFunc("DELETE /api/mcp/servers/{id}/oauth", s.handleMCPOAuthDisconnect)
-}

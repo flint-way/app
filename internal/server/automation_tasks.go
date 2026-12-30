@@ -168,6 +168,19 @@ func (s *Server) tryAcquireManualRun(id string) (func(), bool) {
 	}, true
 }
 
+// automationService 是自动化域的状态与锁（嵌入 Server）。
+// automationPath/…Override 仅测试注入；automationStore 在 New
+// 构造期实例化，任务文件在 startAutomation 构造期加载。
+type automationService struct {
+	automationMu                sync.Mutex
+	automationStore             *automationStore
+	automationPath              string
+	automationCtx               context.Context
+	automationStop              context.CancelFunc
+	automationBootDelayOverride time.Duration
+	automationPollOverride      time.Duration
+}
+
 func (s *Server) automation() *automationStore {
 	s.automationMu.Lock()
 	defer s.automationMu.Unlock()
@@ -719,19 +732,6 @@ func (s *Server) runAutomationTask(ctx context.Context, t AutomationTask, trigge
 // ---------------------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------------------
-
-func (s *Server) registerAutomationRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/automation/tasks", s.handleAutomationTasksList)
-	mux.HandleFunc("POST /api/automation/tasks", s.handleAutomationTaskUpsert)
-	mux.HandleFunc("POST /api/automation/parse", s.handleAutomationParse)
-	mux.HandleFunc("POST /api/automation/tasks/nl", s.handleAutomationTaskNL)
-	mux.HandleFunc("PUT /api/automation/tasks/{id}", s.handleAutomationTaskUpsert)
-	mux.HandleFunc("DELETE /api/automation/tasks/{id}", s.handleAutomationTaskDelete)
-	mux.HandleFunc("POST /api/automation/tasks/{id}/toggle", s.handleAutomationTaskToggle)
-	mux.HandleFunc("POST /api/automation/tasks/{id}/run", s.handleAutomationTaskRun)
-	mux.HandleFunc("GET /api/automation/runs", s.handleAutomationRunsList)
-	mux.HandleFunc("POST /api/automation/recipes/{id}/enable", s.handleAutomationRecipeEnable)
-}
 
 func (s *Server) handleAutomationTasksList(w http.ResponseWriter, r *http.Request) {
 	tasks := s.listAutomationTasks()

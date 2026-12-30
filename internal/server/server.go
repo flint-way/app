@@ -10,11 +10,8 @@ import (
 	"github.com/flint-way/app/internal/tools"
 	"github.com/flint-way/app/internal/ui"
 	agent2 "github.com/flint-way/core/agent"
-	coremcp "github.com/flint-way/core/mcp"
-	"github.com/flint-way/core/proactive"
 	"github.com/flint-way/core/scheduler"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -77,10 +74,22 @@ type planDecision struct {
 
 // Server 为 Web 与 Desktop 提供统一的 HTTP REST + 结构化 SSE 接口及共享静态资源。
 type Server struct {
-	agent         *agent2.Agent
-	mode          string
-	workDir       string
-	sandbox       *tools.FileSandbox
+	agent   *agent2.Agent
+	mode    string
+	workDir string
+	sandbox *tools.FileSandbox
+
+	// 功能域 service（阶段 2 拆分）：各域状态与锁归自己的结构体，
+	// 定义在各域文件（bell.go/automation_tasks.go/handlers_mcp.go/
+	// proactive_engine.go/perception.go/routes_interview.go），
+	// Server 只做装配容器。嵌入使既有 s.<域字段> 访问不变、零值
+	// Server 仍可用；New() 构造期实例化各域指针状态（见 New）。
+	bellService
+	interviewState
+	automationService
+	mcpService
+	proactiveService
+	perceptionService
 	confirmMu     sync.Mutex
 	confirms      map[string]confirmEntry
 	confirmID     atomic.Uint64
@@ -143,16 +152,6 @@ type Server struct {
 	schedPath string
 	host      atomic.Value
 
-	// 自动化任务中枢（feat/automation）：统一任务/历史/配方/事件触发，
-	// 见 automation_tasks.go。automationPath/…Override 仅测试注入。
-	automationMu                sync.Mutex
-	automationStore             *automationStore
-	automationPath              string
-	automationCtx               context.Context
-	automationStop              context.CancelFunc
-	automationBootDelayOverride time.Duration
-	automationPollOverride      time.Duration
-
 	// 统一应用状态持久化（主题、字号、扩展开关、审批与任务历史、会话标签）
 	appStateMu     sync.Mutex
 	appStateLoaded bool
@@ -177,24 +176,6 @@ type Server struct {
 	// 供直接构造 agent 的测试/宿主）。关闭时整树回收。
 	bgTasks *tools.BackgroundTasks
 
-	// 标准 MCP 进程与服务管理器
-	mcpMu         sync.Mutex
-	mcpLoaded     bool
-	mcpConfigPath string
-	mcpSpecs      map[string]MCPServerSpec
-	mcpClients    map[string]*mcpRuntimeEntry
-	// MCP 启停代际（handlers_mcp.go）：每次 start/stop/delete/close
-	// 递增代际并取消在途启动，迟到完成的连接按代际校验丢弃并关闭，
-	// 防并发启停泄漏子进程、删除后复活。gen 表保留墓碑不删（同 id
-	// 重建时防旧代际撞号）。
-	mcpGen         map[string]uint64
-	mcpStartCancel map[string]context.CancelFunc
-	mcpClosed      bool
-	// MCP 连接缝（测试注入阻塞式 fake 连接编排竞态）；nil 用真实连接。
-	mcpConnectFn func(ctx context.Context, sp MCPServerSpec) (coremcp.Client, error)
-	mcpEco       *mcpEcoState // MCP 生态层（市场/OAuth/工具权限/健康，见 mcp_eco.go）
-	mcpEcoOnce   sync.Once
-
 	// 全局 run 互斥（agent_run.go）：串行化所有 agent.Run* 入口与
 	// 尾注注入/移除；promptMu 保护系统提示 pending 状态。
 	agentRunMu          sync.Mutex
@@ -218,10 +199,23 @@ type Server struct {
 	pendingModelMu sync.Mutex
 	pendingModel   string // run 进行中排队的切模型，run 结束后应用
 
-	// 个人画像、长期记忆与待办中枢
-	personalMu                sync.Mutex
-	personalLoaded            bool
-	personalDir               string
+	// 个人画像、长期记忆与待办中枢。持久化在 SQLite personal_* 表
+	// （store.PersonalRepository），profile/memories/todos 是其内存
+	// 缓存视图；业务规则见 personal_service.go，handler 只管 HTTP。
+	personalMu     sync.Mutex
+	personalLoaded bool
+	personalDir    string
+	// personalRepo 仅测试注入（失败仓储验证报错/回滚）；nil 时用
+	// assistantDB 实现。personalLoadErr/personalMigrationPending
+	// 记录 DB 不可用或旧 JSON 损坏未迁移的回退状态：缓存走 JSON
+	// 只读回退，保存时重试迁移/开库，失败明确报错绝不静默。
+	personalRepo             store.PersonalRepository
+	personalLoadErr          error
+	personalMigrationPending bool
+	// personalCorruptFiles 记录曾损坏被隔离的旧 JSON 文件名：
+	// 文件被改名备份后「不存在」不等于已修复，只有文件重新出现
+	// 且解析通过（或备份也被用户删除=明确放弃）才允许定版迁移。
+	personalCorruptFiles      map[string]bool
 	baseSystemPrompt          string
 	activeProjectInstructions string
 	profile                   PersonalProfile
@@ -248,17 +242,12 @@ type Server struct {
 	// 本地统一检索库 (assistant.db) 与增量索引器
 	assistantDB     *store.AssistantDB
 	assistantDBPath string
-	indexer         *PersonalIndexer
-
-	// 反问+计划（core/interview）：懒初始化，interviewPath 仅测试注入。
-	interviewMu   sync.Mutex
-	interviewSvc  *interviewService
-	interviewPath string
-
-	// 铃铛（运行中任务 + 完成提醒）：bellPath 仅测试注入。
-	bellMu    sync.Mutex
-	bellStore *bellStore
-	bellPath  string
+	// assistantDBOpenedPath 是 assistantDB 实际打开的路径：个人数据
+	// 目录被改指（测试注入 personalDir）时据此判断是否要换库，
+	// 避免把个人数据写进另一个目录的 DB。
+	assistantDBOpenedPath string
+	assistantDBClosed     bool
+	indexer               *PersonalIndexer
 
 	// 损坏 JSON 隔离（见 jsonstore.go）：待投铃铛的损坏提醒队列，
 	// 以及备份改名失败、拒绝被保存覆盖的路径集合。
@@ -267,17 +256,10 @@ type Server struct {
 	corruptBlocked map[string]bool
 	corruptFlushMu sync.Mutex
 	startedAt      time.Time
-	bellCtx        context.Context
-	bellStop       context.CancelFunc
 
-	// 主动唤醒（core/proactive Engine）：Server 启动即跑，Close 停。
-	proactiveMu                sync.Mutex
-	proactiveEngine            *proactive.Engine
-	proactiveEventTrig         *proactive.EventTrigger
-	proactiveTaskTrig          *proactive.TaskDoneTrigger
-	proactiveNow               func() time.Time // 仅测试注入时钟
-	proactiveStorePathOverride string           // 仅测试注入投递历史路径
-	completerOverride          modelCompleter   // 仅测试注入模型补全器
+	// completerOverride 模型补全器测试注入缝（interview/automation/
+	// proactive 共用，故留在 Server 而非某个域 service）。
+	completerOverride modelCompleter
 
 	// 当前 chat stream 运行登记（铃铛展示 + 停止/取消）。
 	chatRunMu     sync.Mutex
@@ -285,14 +267,7 @@ type Server struct {
 	chatRunCancel context.CancelFunc
 	chatRunCtx    context.Context
 
-	// 感知+记忆（perception.go）：默认全关，逐项授权；尾注注入不进前缀。
-	percMu           sync.Mutex
-	perc             perceptionState
-	percCancel       context.CancelFunc
-	percNow          func() time.Time // 仅测试注入时钟
-	closeOnce        sync.Once        // Shutdown/Close 幂等
-	percForegroundFn func() (app, title string, supported bool, err error)
-	percClipboardFn  func() (string, error)
+	closeOnce sync.Once // Shutdown/Close 幂等
 }
 
 // New 创建统一服务实例，mode 通常为 "web" 或 "desktop"。
@@ -354,7 +329,20 @@ func New(ag *agent2.Agent, mode string) *Server {
 		_ = ag.Register(&personalMemoryTool{srv: s})
 		_ = ag.Register(&personalTodoTool{srv: s})
 	}
+	// 构造期实例化各域 service 的指针状态，消除首用懒创建：
+	// bell store、interview service、automation store、MCP 生态层
+	// 在 New 里就绪。文件内容加载仍在首用时进行——各域路径是
+	// 测试注入缝（New 后改指 bellPath/interviewPath/mcpConfigPath
+	// 等），构造期读文件会把真实配置读进测试。零值 Server{}
+	// （未走 New 的测试构造）仍靠各 accessor 的 nil 兜底。
+	s.bell()
+	s.interviews()
+	s.automation()
+	s.eco()
+
 	// 主动唤醒常驻后台 + 铃铛后台任务 watcher：Server 启动即跑，Close 停。
+	// 启动顺序固定：bell → proactive → automation（依赖 scheduler 与
+	// proactive 就绪）→ perception。
 	s.startedAt = time.Now()
 	s.bellCtx, s.bellStop = context.WithCancel(context.Background())
 	s.startBellWatcher(s.bellCtx)
@@ -618,178 +606,27 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 }
 
 // Handler 返回注册了所有静态资源与 API 路由的 http.Handler。
+// 路由按域拆在 routes_<域>.go，Handler 只做装配；注册顺序不影响
+// 行为（ServeMux 按模式特异性匹配，重复注册仍 panic）。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	subFS, err := fs.Sub(ui.Assets, "assets")
-	if err == nil {
-		fileServer := http.FileServer(http.FS(subFS))
-		mux.Handle("GET /assets/", fileServer)
-		mux.Handle("GET /brand.svg", fileServer)
-		mux.Handle("GET /brand.png", fileServer)
-	}
-	mux.HandleFunc("GET /{$}", s.serveAsset("assets/index.html", "text/html; charset=utf-8"))
-
-	mux.HandleFunc("POST /api/chat/stream", s.handleChatStream)
-	mux.HandleFunc("POST /api/chat/queue", s.handleChatQueue)
-	mux.HandleFunc("POST /api/chat/preempt", s.handleChatPreempt)
-	mux.HandleFunc("POST /api/chat/stop", s.handleChatStop)
-	mux.HandleFunc("POST /api/interview/assess", s.handleInterviewAssess)
-	mux.HandleFunc("POST /api/interview/start", s.handleInterviewStart)
-	mux.HandleFunc("POST /api/interview/answer", s.handleInterviewAnswer)
-	mux.HandleFunc("POST /api/interview/view", s.handleInterviewView)
-	mux.HandleFunc("POST /api/interview/just-do-it", s.handleInterviewJustDoIt)
-	mux.HandleFunc("POST /api/interview/confirm", s.handleInterviewConfirm)
-	mux.HandleFunc("GET /api/bell", s.handleBellGet)
-	mux.HandleFunc("POST /api/bell/tasks/{id}/cancel", s.handleBellTaskCancel)
-	mux.HandleFunc("POST /api/bell/notices/read", s.handleBellNoticesRead)
-	mux.HandleFunc("DELETE /api/chat/queue", s.handleChatQueueClear)
-	mux.HandleFunc("GET /api/master", s.handleMasterGet)
-	mux.HandleFunc("POST /api/master", s.handleMasterSet)
-	mux.HandleFunc("POST /api/confirm", s.handleConfirm)
-	mux.HandleFunc("POST /api/upload", s.handleUpload)
-	mux.HandleFunc("GET /api/meta", s.handleMeta)
-	mux.HandleFunc("GET /api/capabilities", s.handleCapabilities)
-	mux.HandleFunc("GET /api/app/state", s.handleAppStateGet)
-	mux.HandleFunc("PATCH /api/app/state", s.handleAppStatePatch)
-	mux.HandleFunc("POST /api/app/state", s.handleAppStatePatch)
-	mux.HandleFunc("POST /api/app/task-history", s.handleTaskHistoryAdd)
-	mux.HandleFunc("GET /api/settings", s.handleSettingsGet)
-	mux.HandleFunc("PATCH /api/settings", s.handleSettingsPatch)
-	mux.HandleFunc("POST /api/settings", s.handleSettingsPatch)
-	mux.HandleFunc("GET /api/extensions", s.handleExtensionsGet)
-	mux.HandleFunc("POST /api/extensions/presets/{id}/toggle", s.handleExtensionPresetToggle)
-	mux.HandleFunc("POST /api/extensions/tools/{name}/toggle", s.handleExtensionToolToggle)
-	mux.HandleFunc("GET /api/mcp/runtimes", s.handleMCPRuntimes)
-	mux.HandleFunc("POST /api/mcp/runtimes/install", s.handleMCPRuntimeInstall)
-	mux.HandleFunc("GET /api/mcp/servers", s.handleMCPServersList)
-	mux.HandleFunc("POST /api/mcp/servers", s.handleMCPServerUpsert)
-	mux.HandleFunc("DELETE /api/mcp/servers/{id}", s.handleMCPServerDelete)
-	mux.HandleFunc("POST /api/mcp/servers/{id}/start", s.handleMCPServerStart)
-	mux.HandleFunc("POST /api/mcp/servers/{id}/stop", s.handleMCPServerStop)
-	mux.HandleFunc("POST /api/mcp/presets/{id}/install", s.handleMCPPresetInstall)
-	s.registerMCPEcoRoutes(mux) // MCP 生态：市场 / OAuth / 工具权限 / 健康重连
-	mux.HandleFunc("GET /api/personal/profile", s.handlePersonalProfileGet)
-	mux.HandleFunc("PUT /api/personal/profile", s.handlePersonalProfilePut)
-	mux.HandleFunc("GET /api/personal/memories", s.handlePersonalMemoriesList)
-	mux.HandleFunc("POST /api/personal/memories", s.handlePersonalMemoriesAdd)
-	mux.HandleFunc("DELETE /api/personal/memories/{id}", s.handlePersonalMemoriesDelete)
-	mux.HandleFunc("GET /api/personal/todos", s.handlePersonalTodosList)
-	mux.HandleFunc("POST /api/personal/todos", s.handlePersonalTodosCreate)
-	mux.HandleFunc("PUT /api/personal/todos/{id}", s.handlePersonalTodosUpdate)
-	mux.HandleFunc("POST /api/personal/todos/{id}/toggle", s.handlePersonalTodosToggle)
-	mux.HandleFunc("DELETE /api/personal/todos/{id}", s.handlePersonalTodosDelete)
-	mux.HandleFunc("GET /api/personal/briefing", s.handlePersonalBriefing)
-	mux.HandleFunc("GET /api/automation/clipboard", s.handleClipboardGet)
-	mux.HandleFunc("POST /api/automation/clipboard/toggle", s.handleClipboardToggle)
-	mux.HandleFunc("GET /api/clipboard/search", s.handleClipboardSearch)
-	mux.HandleFunc("POST /api/clipboard/pin", s.handleClipboardPin)
-	mux.HandleFunc("POST /api/clipboard/delete", s.handleClipboardDelete)
-	mux.HandleFunc("POST /api/clipboard/clear", s.handleClipboardClear)
-	mux.HandleFunc("GET /api/knowledge/sources", s.handleKnowledgeSourcesList)
-	mux.HandleFunc("POST /api/knowledge/sources", s.handleKnowledgeSourceUpsert)
-	mux.HandleFunc("DELETE /api/knowledge/sources", s.handleKnowledgeSourceDelete)
-	mux.HandleFunc("POST /api/knowledge/reindex", s.handleKnowledgeReindex)
-	mux.HandleFunc("GET /api/knowledge/search", s.handleKnowledgeSearch)
-	mux.HandleFunc("POST /api/proactive/trigger", s.handleProactiveTrigger)
-	mux.HandleFunc("GET /api/proactive/briefing", s.handleProactiveBriefing)
-	mux.HandleFunc("GET /api/proactive/health", s.handleProactiveHealth)
-	mux.HandleFunc("GET /api/proactive/memory-candidates", s.handleMemoryCandidatesList)
-	mux.HandleFunc("POST /api/proactive/memory-candidates/resolve", s.handleMemoryCandidateResolve)
-	mux.HandleFunc("GET /api/scenes", s.handleScenesList)
-	mux.HandleFunc("POST /api/scenes", s.handleSceneUpsert)
-	mux.HandleFunc("DELETE /api/scenes/{id}", s.handleSceneDelete)
-	mux.HandleFunc("POST /api/scenes/{id}/run", s.handleSceneRun)
-	mux.HandleFunc("GET /api/batch", s.handleBatchList)
-	mux.HandleFunc("POST /api/batch/apply", s.handleBatchApply)
-	mux.HandleFunc("POST /api/batch/undo", s.handleBatchUndo)
-	mux.HandleFunc("GET /api/automation/archive/rules", s.handleArchiveRulesList)
-	mux.HandleFunc("POST /api/automation/archive/rules", s.handleArchiveRuleUpsert)
-	mux.HandleFunc("DELETE /api/automation/archive/rules/{id}", s.handleArchiveRuleDelete)
-	mux.HandleFunc("POST /api/automation/archive/rules/{id}/run", s.handleArchiveRuleRun)
-	mux.HandleFunc("POST /api/automation/archive/undo/{id}", s.handleArchiveUndo)
-	mux.HandleFunc("GET /api/pet/state", s.handlePetStateGet)
-	mux.HandleFunc("POST /api/pet/config", s.handlePetConfigPost)
-	mux.HandleFunc("POST /api/pet/toggle", s.handlePetToggle)
-	mux.HandleFunc("POST /api/pet/open", s.handlePetOpen)
-	mux.HandleFunc("GET /api/metrics", s.handleMetrics)
-	mux.HandleFunc("GET /api/cost", s.handleCost)
-	mux.HandleFunc("GET /api/tools", s.handleTools)
-	mux.HandleFunc("GET /api/models", s.handleModelsGet)
-	mux.HandleFunc("POST /api/models", s.handleModelsSet)
-	mux.HandleFunc("POST /api/models/add", s.handleModelsAdd)
-	mux.HandleFunc("POST /api/models/remove", s.handleModelsRemove)
-	mux.HandleFunc("GET /api/models/remote", s.handleRemoteModels)
-	mux.HandleFunc("POST /api/models/sync", s.handleModelsSync)
-	mux.HandleFunc("POST /api/models/fetch", s.handleModelsFetchFrom)
-	mux.HandleFunc("POST /api/models/store", s.handleModelsStore)
-	mux.HandleFunc("POST /api/models/groups", s.handleModelGroupUpsert)
-	mux.HandleFunc("DELETE /api/models/groups/{id}", s.handleModelGroupDelete)
-	mux.HandleFunc("POST /api/models/groups/{id}/fetch", s.handleModelGroupFetch)
-	mux.HandleFunc("GET /api/permissions", s.handlePermissionsGet)
-	mux.HandleFunc("POST /api/permissions", s.handlePermissionsSet)
-	mux.HandleFunc("GET /api/projects", s.handleProjectsList)
-	mux.HandleFunc("POST /api/projects", s.handleProjectImport)
-	mux.HandleFunc("PUT /api/projects", s.handleProjectUpdate)
-	mux.HandleFunc("DELETE /api/projects", s.handleProjectDelete)
-	mux.HandleFunc("POST /api/projects/cleanup", s.handleProjectsCleanup)
-	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
-	mux.HandleFunc("GET /api/sessions/{id}/messages", s.handleSessionMessages)
-	mux.HandleFunc("POST /api/sessions", s.handleNewSession)
-	mux.HandleFunc("POST /api/sessions/switch", s.handleSwitchSession)
-	mux.HandleFunc("POST /api/sessions/rename", s.handleRenameSession)
-	mux.HandleFunc("POST /api/sessions/archive", s.handleArchiveSession)
-	mux.HandleFunc("POST /api/sessions/move", s.handleMoveSession)
-	mux.HandleFunc("POST /api/sessions/pin", s.handlePinSession)
-	mux.HandleFunc("POST /api/sessions/rollback", s.handleRollback)
-	mux.HandleFunc("DELETE /api/sessions", s.handleDeleteSession)
-	mux.HandleFunc("GET /api/rag/status", s.handleRAGStatus)
-	mux.HandleFunc("POST /api/rag/dir", s.handleRAGSetDir)
-	mux.HandleFunc("POST /api/rag/document", s.handleRAGAddDocument)
-	mux.HandleFunc("DELETE /api/rag/document", s.handleRAGDeleteDocument)
-	mux.HandleFunc("GET /api/schedules", s.handleSchedulesList)
-	mux.HandleFunc("POST /api/schedules", s.handleScheduleUpsert)
-	mux.HandleFunc("DELETE /api/schedules/{id}", s.handleScheduleDelete)
-	mux.HandleFunc("POST /api/schedules/{id}/toggle", s.handleScheduleToggle)
-	mux.HandleFunc("POST /api/schedules/{id}/run", s.handleScheduleRun)
+	s.registerCoreRoutes(mux)
+	s.registerChatRoutes(mux)
+	s.registerInterviewRoutes(mux)
+	s.registerBellRoutes(mux)
+	s.registerSettingsRoutes(mux)
+	s.registerMCPRoutes(mux)
+	s.registerPersonalRoutes(mux)
 	s.registerAutomationRoutes(mux)
-	mux.HandleFunc("GET /api/prompt", s.handlePromptGet)
-	mux.HandleFunc("POST /api/prompt", s.handlePromptSet)
-	mux.HandleFunc("GET /api/fs/tree", s.handleFSTree)
-	mux.HandleFunc("GET /api/fs/files", s.handleFSFiles)
-	mux.HandleFunc("GET /api/fs/read", s.handleFSRead)
-	mux.HandleFunc("GET /api/fs/diff", s.handleFSDiff)
-
-	mux.HandleFunc("GET /api/health/models", s.handleModelHealth)
-	mux.HandleFunc("GET /api/cache/stats", s.handleCacheStats)
-	mux.HandleFunc("DELETE /api/cache", s.handleCacheClear)
-	mux.HandleFunc("GET /api/experiences", s.handleExperiencesGet)
-	mux.HandleFunc("POST /api/experiences", s.handleExperiencesAdd)
-	mux.HandleFunc("DELETE /api/experiences/{id}", s.handleExperiencesDelete)
-	mux.HandleFunc("GET /api/checkpoints", s.handleCheckpointsList)
-	mux.HandleFunc("POST /api/checkpoints", s.handleCheckpointsSave)
-	mux.HandleFunc("POST /api/checkpoints/restore", s.handleCheckpointsRestore)
-	mux.HandleFunc("POST /api/checkpoints/fork", s.handleCheckpointsFork)
-	mux.HandleFunc("GET /api/dryrun", s.handleDryRunGet)
-	mux.HandleFunc("POST /api/dryrun", s.handleDryRunSet)
-	mux.HandleFunc("POST /api/dryrun/commit", s.handleDryRunCommit)
-	mux.HandleFunc("POST /api/dryrun/discard", s.handleDryRunDiscard)
-	mux.HandleFunc("GET /api/replay/list", s.handleReplayList)
-	mux.HandleFunc("POST /api/replay/run", s.handleReplayRun)
-	mux.HandleFunc("GET /api/replay/get", s.handleReplayGet)
-	mux.HandleFunc("POST /api/replay/compare", s.handleReplayCompare)
-	mux.HandleFunc("POST /api/replay/diff", s.handleReplayDiff)
-	mux.HandleFunc("GET /api/verify", s.handleVerifyGet)
-	mux.HandleFunc("POST /api/verify/reload", s.handleVerifyReload)
-	mux.HandleFunc("GET /api/tasks", s.handleTasksList)
-	mux.HandleFunc("GET /api/tasks/{id}", s.handleTaskStatus)
-	mux.HandleFunc("DELETE /api/tasks/{id}", s.handleTaskKill)
-	mux.HandleFunc("GET /api/mode", s.handleModeGet)
-	mux.HandleFunc("POST /api/mode", s.handleModeSet)
-	mux.HandleFunc("POST /api/plan/approve", s.handlePlanApprove)
-	mux.HandleFunc("POST /api/ask_user", s.handleAskUserSubmit)
-	mux.HandleFunc("GET /api/policy/replay", s.handlePolicyReplay)
+	s.registerKnowledgeRoutes(mux)
+	s.registerProactiveRoutes(mux)
+	s.registerPetRoutes(mux)
+	s.registerModelsRoutes(mux)
+	s.registerProjectsRoutes(mux)
+	s.registerSessionsRoutes(mux)
+	s.registerSchedulesRoutes(mux)
+	s.registerWorkbenchRoutes(mux)
 	s.registerPerceptionRoutes(mux)
-
 	return mux
 }
 

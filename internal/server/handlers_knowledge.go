@@ -24,20 +24,33 @@ func (s *Server) resolveAssistantDBPath() string {
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil || dir == "" {
-		return filepath.Join(os.TempDir(), "flintway", "assistant.db")
+		// 不回退 TempDir：个人数据落临时目录等于静默丢数据。
+		// 返回空由调用方明确报错，保存路径回 500。
+		return ""
 	}
 	return filepath.Join(dir, "flintway", "assistant.db")
 }
 
 func (s *Server) initAssistantStore() {
 	dbPath := s.resolveAssistantDBPath()
+	if dbPath == "" {
+		slog.Error("用户配置目录不可用，assistant.db 未初始化，个人数据保存将明确报错")
+		return
+	}
 	db, err := store.OpenAssistantDB(dbPath)
 	if err != nil {
-		slog.Warn("初始化 assistant.db 失败，本地全文检索将不可用", "path", dbPath, "err", err)
+		slog.Error("初始化 assistant.db 失败，本地检索与个人数据持久化将不可用", "path", dbPath, "err", err)
 		return
 	}
 	s.assistantDB = db
+	s.assistantDBOpenedPath = dbPath
+	s.assistantDBClosed = false
 	s.indexer = NewPersonalIndexer(db)
+	// 启动一次性迁移：旧 JSON 个人数据 -> SQLite（已迁移为空操作；
+	// 失败只记 Error 并保持 JSON 只读回退，首次个人数据访问/保存时
+	// 重试，绝不静默）。不标记 personalLoaded：缓存仍懒加载，
+	// 目录被改指时按新目录重新判定。
+	s.migratePersonalAtStartup()
 
 	if s.agent != nil {
 		_ = s.agent.Register(&tools.PCFileSearchTool{

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Flame, ListOrdered } from 'lucide-react';
-import { useChatStore } from '@/store/chatStore';
+import { useChatStream } from '@/store/chatStore';
 import { cn } from '@/lib/utils';
 
 /**
@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils';
  * 开 = 主人抢占：立刻打断当前回答、按新话改向重答（Preempt）。
  */
 export function MasterModeRadio({ compact = false }: { compact?: boolean }) {
-  const { masterMode, toggleMasterMode } = useChatStore();
+  const { masterMode, toggleMasterMode } = useChatStream();
   const options = [
     {
       value: false,

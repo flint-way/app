@@ -99,7 +99,7 @@ func TestSettingsPatchSaveFailureRollsBackMemory(t *testing.T) {
 		appStatePath: filepath.Join(tmp, "app_state.json"),
 		petStatePath: filepath.Join(tmp, "pet_state.json"),
 		personalDir:  tmp,
-		bellPath:     filepath.Join(tmp, "bell.json"),
+		bellService:  bellService{bellPath: filepath.Join(tmp, "bell.json")},
 	}
 	before := srv.snapshotSettings()
 	rec := httptest.NewRecorder()
