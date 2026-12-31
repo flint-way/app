@@ -124,6 +124,7 @@ export function resetAssistantForRetry(
         reasoning: '',
         content: '',
         toolGroups: [],
+        segments: undefined,
         retries: [],
         status: 'streaming' as const,
         error: undefined,

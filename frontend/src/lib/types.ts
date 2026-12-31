@@ -102,12 +102,20 @@ export interface RetryNotice {
   message: string;
 }
 
+/** 交错渲染段：思考/回复/工具按时间顺序，见 lib/segments。 */
+export type TurnSegment =
+  | { kind: 'reasoning'; text: string }
+  | { kind: 'text'; text: string }
+  | { kind: 'tool'; groupKey: string };
+
 export interface AssistantTurnData {
   id: string;
   promptForRetry?: string;
   reasoning: string;
   content: string;
   toolGroups: ToolGroup[];
+  /** 交错段序（新回合有，历史回合无则走旧渲染）。 */
+  segments?: TurnSegment[];
   retries: RetryNotice[];
   status: 'streaming' | 'done' | 'error' | 'aborted';
   interrupted?: boolean;

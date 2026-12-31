@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import { onWailsEvent } from '@/lib/wails';
 import { acceptOnce, shouldHandleInjected } from '../injectDedup';
 import { reconcilePendingByContent } from '@/lib/optimistic';
+import { appendTextSegment, appendToolSegment } from '@/lib/segments';
 import type { WorkbenchContextValue } from '../workbenchStore';
 import {
   activeError,
@@ -81,13 +82,13 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
         const turnId = activeTurnIdRef.current;
         if (turnId && typeof payload.text === 'string' && payload.text) {
           reasoningLenRef.current += payload.text.length;
-          updateTurn(turnId, (t) => ({ ...t, reasoning: t.reasoning + payload.text }));
+          updateTurn(turnId, (t) => ({ ...t, reasoning: t.reasoning + payload.text, segments: appendTextSegment(t.segments, 'reasoning', payload.text!) }));
         }
       }),
       onWailsEvent<{ text?: string }>('chat:chunk', (payload) => {
         const turnId = activeTurnIdRef.current;
         if (turnId && typeof payload.text === 'string' && payload.text) {
-          updateTurn(turnId, (t) => ({ ...t, content: t.content + payload.text }));
+          updateTurn(turnId, (t) => ({ ...t, content: t.content + payload.text, segments: appendTextSegment(t.segments, 'text', payload.text!) }));
         }
       }),
       onWailsEvent<Record<string, unknown>>('chat:tool', (payload) => {
@@ -160,7 +161,7 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
               startedAt: Date.now(),
             });
           }
-          return { ...t, toolGroups: groups };
+          return { ...t, toolGroups: groups, segments: appendToolSegment(t.segments, grp.key) };
         });
       }),
       onWailsEvent<{ message?: string; reason?: string }>('chat:failover', (payload) => {

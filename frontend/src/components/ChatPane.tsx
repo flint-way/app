@@ -714,6 +714,63 @@ function ChatErrorCard({ data }: { data: AssistantTurnData }) {
   );
 }
 
+
+/** 交错渲染：思考一段、回复一段、工具一段，按事件顺序。 */
+function ReasoningSegment({ text, live }: { text: string; live: boolean }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div className="space-y-1">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
+      >
+        <Atom className={cn('h-3.5 w-3.5 shrink-0', live && 'animate-spin [animation-duration:6s] text-[var(--accent)]')} />
+        <span>{live ? '正在分析…' : '思考'}</span>
+        {open ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+      </button>
+      {open && (
+        <div className="max-h-72 overflow-y-auto border-l-2 border-[var(--border-subtle)]/90 pl-3 whitespace-pre-wrap text-[12.5px] leading-[1.68] text-[var(--text-muted)]/85">
+          {text}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InterleavedTurn({ data }: { data: AssistantTurnData }) {
+  const segs = data.segments || [];
+  return (
+    <div className="space-y-2.5">
+      {segs.map((seg, i) => {
+        const live = data.status === 'streaming' && i === segs.length - 1;
+        if (seg.kind === 'reasoning') {
+          return <ReasoningSegment key={i} text={seg.text} live={live} />;
+        }
+        if (seg.kind === 'text') {
+          return <MarkdownRenderer key={i} content={seg.text} streaming={live} />;
+        }
+        const grp = data.toolGroups.find((g) => g.key === seg.groupKey);
+        return grp ? (
+          <div key={i} className="pl-1">
+            <ToolGroupRow group={grp} />
+          </div>
+        ) : null;
+      })}
+      {data.retries.length > 0 && (
+        <div className="space-y-1">
+          {data.retries.map((r) => (
+            <div key={r.id} className="flex items-center gap-2 text-[13px] text-[var(--text-muted)]">
+              <Wifi className="h-3.5 w-3.5 shrink-0" />
+              <span className="leading-snug">{r.message}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AssistantBubble({ data }: { data: AssistantTurnData }) {
   const { retryMessage, busy } = useFlintway();
   const [copied, setCopied] = useState(false);
@@ -747,12 +804,17 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
         <FlintLogo className="h-5 w-5" active={data.status === 'streaming'} interactive />
       </div>
       <div className="min-w-0 flex-1 space-y-2">
-        {hasProcess && <ProcessTimeline data={data} />}
-
-        {/* Main Content */}
-        {data.content ? (
-          <MarkdownRenderer content={data.content} streaming={data.status === 'streaming'} />
-        ) : data.status === 'streaming' && !hasProcess ? (
+        {data.segments && data.segments.length > 0 ? (
+          <InterleavedTurn data={data} />
+        ) : (
+          <>
+            {hasProcess && <ProcessTimeline data={data} />}
+            {data.content ? (
+              <MarkdownRenderer content={data.content} streaming={data.status === 'streaming'} />
+            ) : null}
+          </>
+        )}
+        {!data.content && data.status === 'streaming' && !hasProcess ? (
           <div className="flex items-center gap-2 py-1 text-xs text-[var(--text-muted)]">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
             <span className="fw-thinking-shimmer font-medium">思考与检索中…</span>
