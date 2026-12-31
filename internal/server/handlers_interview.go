@@ -614,10 +614,10 @@ func (svc *interviewService) viewLocked(ctx context.Context, entry *interviewEnt
 	return resp, nil
 }
 
-// assessModelTimeout 评估模型调用上限：前端后台静默评估 8 秒超时
-// 自动直发，后端同步掐断，避免迟到结果建出无人接收的孤儿访谈。
-// var 便于测试注入短超时。
-var assessModelTimeout = 8 * time.Second
+// assessModelTimeout 评估模型调用上限：前端后台静默评估 3 秒超时
+// 自动直发（真机反馈发送太慢，评估不该让用户等 8 秒），后端同步
+// 掐断，避免迟到结果建出无人接收的孤儿访谈。var 便于测试注入。
+var assessModelTimeout = 3 * time.Second
 
 // assess 发送前评估：设置关/无模型/评估失败一律 direct（失败标注
 // degraded 供前端提示），判定 interview 时用评估产出的决策点直接

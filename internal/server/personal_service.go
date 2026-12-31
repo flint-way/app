@@ -944,6 +944,9 @@ func (s *Server) personalPromptLocked() string {
 	if len(parts) > 0 {
 		prompt += "\n\n【个人画像（100% 本地隐私）】\n" + strings.Join(parts, "\n")
 	}
+	if persona, _ := s.personaCache.Load().(string); strings.TrimSpace(persona) != "" {
+		prompt += "\n\n【用户自定义人设/系统提示（用户经设置或 manage_settings 设定，优先于默认人设）】\n" + strings.TrimSpace(persona)
+	}
 	if s.activeProjectInstructions != "" {
 		prompt += "\n\n【当前项目专属指令】\n" + s.activeProjectInstructions
 	}

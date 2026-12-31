@@ -21,6 +21,29 @@ export function appendTextSegment(
   return segs;
 }
 
+export type RenderBlock =
+  | { kind: 'process'; segments: TurnSegment[]; reasoningCount: number; toolCount: number }
+  | { kind: 'text'; text: string };
+
+/** 连续 reasoning+tool 合并为一个过程组，text 段分隔交错。 */
+export function groupProcessSegments(segments: TurnSegment[]): RenderBlock[] {
+  const blocks: RenderBlock[] = [];
+  for (const seg of segments) {
+    if (seg.kind === 'text') { blocks.push({ kind: 'text', text: seg.text }); continue; }
+    const last = blocks[blocks.length - 1];
+    if (last?.kind === 'process') {
+      last.segments.push(seg);
+      if (seg.kind === 'reasoning') last.reasoningCount++;
+      else last.toolCount++;
+    } else {
+      blocks.push({ kind: 'process', segments: [seg],
+        reasoningCount: seg.kind === 'reasoning' ? 1 : 0,
+        toolCount: seg.kind === 'tool' ? 1 : 0 });
+    }
+  }
+  return blocks;
+}
+
 export function appendToolSegment(
   segments: TurnSegment[] | undefined,
   groupKey: string

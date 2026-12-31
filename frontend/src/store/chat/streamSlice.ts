@@ -11,6 +11,8 @@ import {
   mergePendingIntoHistory,
   removeOptimistic,
   resetAssistantForRetry,
+  setOptimisticPhase,
+  type SendPhase,
 } from '@/lib/optimistic';
 import type { StepMeta } from '@/lib/taskSteps';
 import type { UIContextValue } from '../uiStore';
@@ -346,13 +348,19 @@ export function useStreamSlice(deps: StreamSliceDeps) {
   }, [clearStreamState, loadSessions]);
 
   /** 乐观气泡：点击发送立即上屏，评估/后端确认后对账转正。 */
-  const addOptimisticUser = useCallback((text: string, atts: Attachment[] = []) => {
-    const id = `u_opt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const count = entriesRef.current.filter((e) => e.kind === 'user').length;
-    turnIdxRef.current = Math.max(turnIdxRef.current, count) + 1;
-    const turnIndex = turnIdxRef.current;
-    setEntries((prev) => [...prev, makeOptimisticEntry(id, text, atts, turnIndex)]);
-    return id;
+  const addOptimisticUser = useCallback(
+    (text: string, atts: Attachment[] = [], phase: SendPhase = 'sending') => {
+      const id = `u_opt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const count = entriesRef.current.filter((e) => e.kind === 'user').length;
+      turnIdxRef.current = Math.max(turnIdxRef.current, count) + 1;
+      const turnIndex = turnIdxRef.current;
+      setEntries((prev) => [...prev, makeOptimisticEntry(id, text, atts, turnIndex, phase)]);
+      return id;
+    },
+    []
+  );
+  const setOptimisticPhaseById = useCallback((id: string, phase: SendPhase) => {
+    setEntries((prev) => setOptimisticPhase(prev, id, phase));
   }, []);
   const confirmOptimisticUser = useCallback(
     (id: string, opts?: { reconciled?: boolean }) => {
@@ -391,6 +399,10 @@ export function useStreamSlice(deps: StreamSliceDeps) {
       // 用 busyRef 而非渲染期 busy：评估队列里前一条刚启动生成时，
       // 后一条必须走排队/打断，不能误判空闲再开一轮。
       if (busyRef.current) {
+        // 进度阶段先上屏：抢占=已发出打断，排队=等当前回复。
+        if (optimisticId) {
+          setOptimisticPhaseById(optimisticId, masterMode ? 'sending' : 'queued');
+        }
         try {
           if (masterMode) {
             await api.preemptChat(text, atts);
@@ -486,7 +498,7 @@ export function useStreamSlice(deps: StreamSliceDeps) {
         // 同 clearStreamState：审批/排队态由 presenter 投影驱动，不本地清零。
       }
     },
-    [addOptimisticUser, attachments, confirmOptimisticUser, masterMode, removeOptimisticUser, resetSteps]
+    [addOptimisticUser, attachments, confirmOptimisticUser, masterMode, removeOptimisticUser, resetSteps, setOptimisticPhaseById]
   );
 
   /** 原地重试失败回合：同一会话、同一条目，不走反问评估、不新建对话。 */
@@ -553,6 +565,7 @@ export function useStreamSlice(deps: StreamSliceDeps) {
     addOptimisticUser,
     confirmOptimisticUser,
     removeOptimisticUser,
+    setOptimisticPhaseById,
     clearStreamState,
     loadSessionMessages,
     entriesRef,

@@ -139,6 +139,12 @@ export function formatToolIntent(name: string, rawArgs: string): ToolIntent {
         summary: '新建/切换项目或对话',
         target: strVal(args, 'name', 'title', 'action') || undefined,
       };
+    case 'manage_settings':
+      return {
+        verb: '修改人设/设置',
+        summary: '查看或修改人设/系统提示',
+        target: strVal(args, 'action') || undefined,
+      };
     case 'manage_mcp': {
       const action = strVal(args, 'action');
       const map: Record<string, { verb: string; summary: string }> = {

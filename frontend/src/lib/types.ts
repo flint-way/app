@@ -143,6 +143,10 @@ export interface UserMessageData {
   optimistic?: boolean;
   /** 已与后端事件/发送对账，injected/preempt 不再匹配它。 */
   reconciled?: boolean;
+  /** pending 阶段：assessing 判断是否先确认 / queued 排队等当前回复 / sending 已发出等首字。 */
+  phase?: 'assessing' | 'queued' | 'sending';
+  /** 乐观气泡上屏时刻（ms），进度计时用。 */
+  createdAt?: number;
 }
 
 /** 预演事务事件（来自 /api/native/events 的 `dryrun` SSE），与聊天轮次无关、独立成条。 */

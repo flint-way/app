@@ -175,6 +175,10 @@ type Server struct {
 	settingsExtra map[string]any
 	settingsPath  string
 	settingsMtime time.Time
+	// personaCache 人设缓存（settings.agent.persona 的原子镜像），
+	// personalPromptLocked 持 personalMu 时读它拼系统提示，避免
+	// personalMu->settingsMu 与设置路径反向锁序。
+	personaCache atomic.Value // string
 
 	// Wails v3 事件推送槽位（Zero Local HTTP/SSE 模式）
 	eventSinkMu sync.RWMutex
@@ -345,6 +349,7 @@ func New(ag *agent2.Agent, mode string) *Server {
 		_ = ag.Register(&imageGenTool{srv: s})
 		_ = ag.Register(&notifyTool{srv: s})
 		_ = ag.Register(&manageMCPTool{srv: s})
+		_ = ag.Register(&manageSettingsTool{srv: s})
 	}
 	// 构造期实例化各域 service 的指针状态，消除首用懒创建：
 	// bell store、interview service、automation store、MCP 生态层

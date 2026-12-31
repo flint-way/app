@@ -32,8 +32,8 @@ const check = async (name, fn) => {
 };
 const delay = (ms, value) => new Promise((r) => setTimeout(() => r(value), ms));
 
-await check('timeout budget is 8s, not 45s', () => {
-  assert.equal(A.ASSESS_TIMEOUT_MS, 8_000);
+await check('timeout budget is 3s, assess never blocks send long', () => {
+  assert.equal(A.ASSESS_TIMEOUT_MS, 3_000);
 });
 
 await check('clear task -> direct', async () => {
@@ -91,3 +91,18 @@ await check('serial queue preserves send order, failure does not jam', async () 
 });
 
 console.log(`interview-assess: ${passed} passed`);
+
+await check('needsAssess: clear tasks send immediately, no assess', () => {
+  for (const s of [
+    '你好', '杭州明天天气怎么样？', '把 report.md 里的标题改成周报',
+    '帮我查一下 C:\\Users\\me\\a.txt 的内容', '总结 https://example.com/a 这篇文章',
+    '写一个贪吃蛇游戏，用方向键控制，分数显示在右上角，撞墙结束并可重开，画面用深色主题',
+    '提醒我明天下午3点开会', '这段代码为什么报错？',
+  ]) assert.equal(A.needsAssess(s), false, s);
+});
+
+await check('needsAssess: vague or high-risk tasks assess first', () => {
+  for (const s of ['帮我做个应用', '优化一下', '随便弄一下吧', '删除所有旧文件', '把钱转账给张三']) {
+    assert.equal(A.needsAssess(s), true, s);
+  }
+});

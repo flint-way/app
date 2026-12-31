@@ -71,6 +71,15 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
   // 自动反问评估在后台静默串行进行：不显示状态条、不占输入框、
   // 不阻塞继续打字/发送；明确任务直发，模糊才出卡，超时自动直发。
   const assessQueueRef = useRef(createSerialQueue());
+  // 评估取消代际：主人抢占/停止时作废在途评估，其消息不再发出、
+  // 气泡撤回，新消息立即真正发送（评估绝不挡抢占）。
+  const assessGenRef = useRef(0);
+  const pendingAssessBubblesRef = useRef<Set<string>>(new Set());
+  const cancelPendingAssess = useCallback(() => {
+    assessGenRef.current += 1;
+    for (const id of pendingAssessBubblesRef.current) removeOptimisticUser(id);
+    pendingAssessBubblesRef.current.clear();
+  }, [removeOptimisticUser]);
 
   /* ---------- 自动反问（interview）：发送前评估，模糊/高风险才问 ---------- */
 
@@ -122,22 +131,30 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
       const text = goal.trim();
       if (!text) return Promise.resolve();
       const sessionId = currentSessionIdRef.current || undefined;
-      // 乐观气泡同步上屏：评估再慢也不等，确认后对账不重复。
-      const optimisticId = addOptimisticUser(text);
+      // 乐观气泡同步上屏并标明阶段：正在判断是否需要先确认。
+      const optimisticId = addOptimisticUser(text, [], 'assessing');
+      const gen = assessGenRef.current;
+      pendingAssessBubblesRef.current.add(optimisticId);
       return assessQueueRef.current.enqueue(async () => {
-        if (interviewRef.current) {
-          await dispatchSend(text, { optimisticId });
-          return;
-        }
-        const outcome = await runAssess(() => api.interviewAssess(text, sessionId));
-        if (outcome.kind === 'interview') {
+        try {
+          if (gen !== assessGenRef.current) return; // 已被抢占作废
+          if (interviewRef.current) {
+            await dispatchSend(text, { optimisticId });
+            return;
+          }
+          const outcome = await runAssess(() => api.interviewAssess(text, sessionId));
+          if (gen !== assessGenRef.current) return; // 评估期间被抢占
+          if (outcome.kind === 'interview') {
           // 出卡先转正显示，但不对账：放弃访谈直接执行时若走排队，
           // injected 事件仍要能匹配这条气泡去重。
-          confirmOptimisticUser(optimisticId, { reconciled: false });
-          applyInterviewResponse(text, outcome.response, optimisticId);
-          return;
+            confirmOptimisticUser(optimisticId, { reconciled: false });
+            applyInterviewResponse(text, outcome.response, optimisticId);
+            return;
+          }
+          await dispatchSend(text, { optimisticId });
+        } finally {
+          pendingAssessBubblesRef.current.delete(optimisticId);
         }
-        await dispatchSend(text, { optimisticId });
       });
     },
     [addOptimisticUser, applyInterviewResponse, confirmOptimisticUser, currentSessionIdRef, dispatchSend]
@@ -274,6 +291,7 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
     dismissInterview,
     // 内部
     assessAndSend,
+    cancelPendingAssess,
     hasActiveInterview,
   };
 }

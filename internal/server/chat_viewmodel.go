@@ -125,6 +125,8 @@ func ToolMeta(name string) (label, category string) {
 		return "发送通知", "personal"
 	case "manage_mcp":
 		return "接入 MCP", "personal"
+	case "manage_settings":
+		return "修改人设/设置", "personal"
 	default:
 		return name, "tool"
 	}

@@ -106,6 +106,10 @@ type AgentSettings struct {
 	// 输入框上方（不再全屏弹框）；关掉后审批只出现在对话流
 	// 内嵌卡片与右栏步骤树里。
 	ApprovalReminder bool `json:"approval_reminder"`
+	// Persona 用户自定义人设/系统提示追加：拼入系统提示（见
+	// personalPromptLocked），agent 经 manage_settings 工具修改
+	// （L1 审批），也可手改 settings.json。空=默认人设。
+	Persona string `json:"persona,omitempty"`
 }
 
 // UnmarshalJSON 兼容旧键 approval_modal / interview_default：新键缺席
@@ -542,7 +546,27 @@ func (s *Server) snapshotSettings() Settings {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	s.loadSettingsLocked()
+	s.personaCache.Store(s.settings.Agent.Persona)
 	return s.settings
+}
+
+// updatePersona 改人设并落盘（manage_settings 工具用）：失败回滚
+// 内存，成功刷新缓存并同步系统提示（run 中走 pending 机制，
+// 本轮结束后生效，不阻塞工具执行）。
+func (s *Server) updatePersona(persona string) error {
+	s.settingsMu.Lock()
+	s.loadSettingsLocked()
+	prev := s.settings.Agent.Persona
+	s.settings.Agent.Persona = persona
+	if err := s.saveSettingsLocked(); err != nil {
+		s.settings.Agent.Persona = prev
+		s.settingsMu.Unlock()
+		return err
+	}
+	s.personaCache.Store(persona)
+	s.settingsMu.Unlock()
+	s.syncPersonalPrompt()
+	return nil
 }
 
 func (s *Server) settingsResponse(extra map[string]any) map[string]any {

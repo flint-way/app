@@ -47,10 +47,12 @@ import { DotNav } from '@/components/DotNav';
 import type { DotQuestion } from '@/components/DotNav';
 import { FlintLogo } from '@/components/FlintLogo';
 import { cn, fmtStepDur, formatMaybeJSON, humanizeSessionTitle, summarizeOutput, toolMeta } from '@/lib/utils';
+import { sendPhaseLabel } from '@/lib/optimistic';
 import { api } from '@/lib/api';
 import { parseScreenAttachment } from '@/lib/screenAttachment';
 import { speakText, stopSpeaking } from '@/lib/voice';
 import { apiErrorText } from '@/lib/apiError';
+import { groupProcessSegments } from '@/lib/segments';
 import type { AssistantTurnData, DryRunNoticeData, ToolGroup, UserMessageData } from '@/lib/types';
 
 const QUICK_PROMPTS = [
@@ -264,6 +266,15 @@ function ToolGroupRow({ group }: { group: ToolGroup }) {
   );
 }
 
+function ElapsedLabel({ since, label }: { since?: number; label: (ms: number) => string }) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setTick((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <span className="animate-pulse">{label(since ? Date.now() - since : 0)}</span>;
+}
+
 function UserBubble({ data }: { data: UserMessageData }) {
   const { rollbackToTurn, busy } = useFlintway();
   return (
@@ -298,7 +309,9 @@ function UserBubble({ data }: { data: UserMessageData }) {
           <span className="inline-flex items-center gap-1">
             <User className="h-3 w-3" /> 你
           </span>
-          {data.pending && <span className="animate-pulse">发送中…</span>}
+          {data.pending && (
+            <ElapsedLabel since={data.createdAt} label={(ms) => sendPhaseLabel(data.phase, ms)} />
+          )}
           {!busy && !data.pending && (
             <button
               type="button"
@@ -715,23 +728,24 @@ function ChatErrorCard({ data }: { data: AssistantTurnData }) {
 }
 
 
-/** 交错渲染：思考一段、回复一段、工具一段，按事件顺序。 */
-function ReasoningSegment({ text, live }: { text: string; live: boolean }) {
-  const [open, setOpen] = useState(true);
+/** 过程组：连续思考+工具合并折叠，回复段交错分隔。 */
+function ProcessGroup({ block, data, live }: { block: Extract<ReturnType<typeof groupProcessSegments>[number], { kind: 'process' }>; data: AssistantTurnData; live: boolean }) {
+  const [open, setOpen] = useState(live);
+  useEffect(() => { if (live) setOpen(true); }, [live]);
+  const toolCalls = block.segments.reduce((n, seg) => seg.kind === 'tool' ? n + (data.toolGroups.find((g) => g.key === seg.groupKey)?.calls.length || 0) : n, 0);
+  const label = [block.reasoningCount ? `思考 ${block.reasoningCount} 步` : '', toolCalls ? `工具 ${toolCalls} 次` : ''].filter(Boolean).join(' · ');
   return (
-    <div className="space-y-1">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] cursor-pointer"
-      >
+    <div className="space-y-1.5">
+      <button type="button" onClick={() => setOpen((v) => !v)} className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-muted)] transition-colors hover:text-[var(--text-primary)] cursor-pointer">
         <Atom className={cn('h-3.5 w-3.5 shrink-0', live && 'animate-spin [animation-duration:6s] text-[var(--accent)]')} />
-        <span>{live ? '正在分析…' : '思考'}</span>
+        <span>{live ? '正在分析…' : label}</span>
         {open ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
       </button>
       {open && (
-        <div className="max-h-72 overflow-y-auto border-l-2 border-[var(--border-subtle)]/90 pl-3 whitespace-pre-wrap text-[12.5px] leading-[1.68] text-[var(--text-muted)]/85">
-          {text}
+        <div className="space-y-2 border-l-2 border-[var(--border-subtle)]/90 pl-3">
+          {block.segments.map((seg, i) => seg.kind === 'reasoning' ? (
+            <div key={i} className="max-h-72 overflow-y-auto whitespace-pre-wrap text-[12.5px] leading-[1.68] text-[var(--text-muted)]/85">{seg.text}</div>
+          ) : (() => { const grp = seg.kind === 'tool' ? data.toolGroups.find((g) => g.key === seg.groupKey) : undefined; return grp ? <ToolGroupRow key={i} group={grp} /> : null; })())}
         </div>
       )}
     </div>
@@ -739,23 +753,14 @@ function ReasoningSegment({ text, live }: { text: string; live: boolean }) {
 }
 
 function InterleavedTurn({ data }: { data: AssistantTurnData }) {
-  const segs = data.segments || [];
+  const blocks = groupProcessSegments(data.segments || []);
   return (
     <div className="space-y-2.5">
-      {segs.map((seg, i) => {
-        const live = data.status === 'streaming' && i === segs.length - 1;
-        if (seg.kind === 'reasoning') {
-          return <ReasoningSegment key={i} text={seg.text} live={live} />;
-        }
-        if (seg.kind === 'text') {
-          return <MarkdownRenderer key={i} content={seg.text} streaming={live} />;
-        }
-        const grp = data.toolGroups.find((g) => g.key === seg.groupKey);
-        return grp ? (
-          <div key={i} className="pl-1">
-            <ToolGroupRow group={grp} />
-          </div>
-        ) : null;
+      {blocks.map((block, i) => {
+        const live = data.status === 'streaming' && i === blocks.length - 1;
+        return block.kind === 'text'
+          ? <MarkdownRenderer key={i} content={block.text} streaming={live} />
+          : <ProcessGroup key={i} block={block} data={data} live={live} />;
       })}
       {data.retries.length > 0 && (
         <div className="space-y-1">
@@ -817,7 +822,16 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
         {!data.content && data.status === 'streaming' && !hasProcess ? (
           <div className="flex items-center gap-2 py-1 text-xs text-[var(--text-muted)]">
             <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
-            <span className="fw-thinking-shimmer font-medium">思考与检索中…</span>
+            <span className="fw-thinking-shimmer font-medium">
+              <ElapsedLabel
+                since={data.startedAt}
+                label={(ms) =>
+                  ms >= 1000
+                    ? `已发送，等待模型首字…（已等 ${Math.floor(ms / 1000)} 秒）`
+                    : '已发送，等待模型首字…'
+                }
+              />
+            </span>
           </div>
         ) : null}
 

@@ -10,16 +10,53 @@ import type { Attachment, ChatEntry } from '@/lib/types';
  * - 历史加载：pending 气泡若历史里还没有，保留在尾部不被冲掉。
  */
 
+export type SendPhase = 'assessing' | 'queued' | 'sending';
+
 export function makeOptimisticEntry(
   id: string,
   content: string,
   attachments: Attachment[],
-  turnIndex: number
+  turnIndex: number,
+  phase: SendPhase = 'sending',
+  now: number = Date.now()
 ): ChatEntry {
   return {
     kind: 'user',
-    data: { id, content, attachments, turnIndex, pending: true, optimistic: true },
+    data: {
+      id, content, attachments, turnIndex,
+      pending: true, optimistic: true, phase, createdAt: now,
+    },
   };
+}
+
+/** 更新 pending 气泡的进度阶段（评估中/排队中/已发出）。 */
+export function setOptimisticPhase(
+  entries: ChatEntry[],
+  id: string,
+  phase: SendPhase
+): ChatEntry[] {
+  return entries.map((e) =>
+    e.kind === 'user' && e.data.id === id && e.data.pending
+      ? { kind: 'user' as const, data: { ...e.data, phase } }
+      : e
+  );
+}
+
+/** pending 阶段的人话进度文案（带已等待秒数，用户知道在做什么）。 */
+export function sendPhaseLabel(
+  phase: SendPhase | undefined,
+  elapsedMs: number
+): string {
+  const sec = Math.max(0, Math.floor(elapsedMs / 1000));
+  const wait = sec >= 1 ? `（已等 ${sec} 秒）` : '';
+  switch (phase) {
+    case 'assessing':
+      return `判断是否需要先确认…${wait}`;
+    case 'queued':
+      return `排队中，等当前回复完成…${wait}`;
+    default:
+      return `已发出，等待模型回复…${wait}`;
+  }
 }
 
 /** 确认转正：去掉 pending 标记；找不到原样返回。 */
@@ -33,7 +70,7 @@ export function confirmOptimistic(
     e.kind === 'user' && e.data.id === id
       ? {
           kind: 'user' as const,
-          data: { ...e.data, pending: false, reconciled: reconciled || e.data.reconciled },
+          data: { ...e.data, pending: false, phase: undefined, reconciled: reconciled || e.data.reconciled },
         }
       : e
   );

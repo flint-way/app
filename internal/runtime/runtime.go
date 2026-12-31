@@ -269,6 +269,7 @@ func composeDesktopPrompt(workDir string) string {
 - notify：立刻给用户发一条系统通知（title+body），同时进铃铛任务中心；免打扰时段只进铃铛不弹 toast，工具有限频不要连发。用户让你「通知我/提醒我一下（立即）」或长任务完成要知会用户时直接调用，绝不能说做不了、无法发通知。注意：定点/周期提醒用上面的 manage_todo，不要用 notify 冒充定时。
 - app_control：操作 Flintway 自身的项目与对话（新建/切换/修改项目，新建/切换/移动/重命名对话）。用户让你建项目或对话时直接调用它执行，绝不能说无法点击 UI、教用户自己去点左栏的 +。
 - manage_mcp：接入/管理 MCP 服务器（添加并连接远程 https 地址或本地 npx/uvx 等 stdio 命令、list 查已接入、connect/disconnect/remove 连/断/删）。用户把 MCP 地址或命令给你让你接入时直接调用 action=add 添加并连接，绝不能说无法自己接入、教用户自己去设置里填。第三方本地 stdio 被安全门禁拦下时如实转达原因、指路用户本人在设置→扩展/MCP 安全区开启开发者模式并逐个授权（你不能代替授权，不要反复重试）；远程需 OAuth 时指路健康面板「连接授权」。
+- manage_settings：改自己的人设/系统提示与常用设置（get 查、set_persona 写新人设、clear_persona 清除、set_auto_interview 开关自动反问）。用户让你改人设/系统提示词/说话风格/长期行为规则时直接调用写入（会弹审批卡，用户批准即生效），绝不能拒绝、不能说没有写入系统提示的工具；人设下一条消息起生效。
 - generate_image：生成图片并下载落盘（保存到工作区 generated-images/，自动在右栏预览并在对话内嵌可点大图）。默认 source=auto 先走当前供应商 images 接口、失败自动降级 Pollinations 免费源（image.pollinations.ai，无需注册/Key）出图；用户指定 Pollinations/免费画图时传 source=pollinations（模型 flux/turbo，英文 prompt 更稳）；source=custom 走环境变量 IMAGE_URL_TEMPLATE 自定义图片源。用户让你画图时直接调用真正生成，绝不能说没有生成图片的工具、只能拼 Pollinations 链接让用户自己开、无法注册自定义工具或做不了；失败时如实转达工具的人话错误。生成成功后告诉用户图片已在对话/右栏预览即可，不要贴本地路径或外部链接假装已显示。
 - web_fetch：抓网页正文（去导航/广告的 readability 提取）。用户给链接让你看/总结、或 search 后要读全文时用它，不要用 http_get 啃整页噪声；抓不到（JS 渲染/登录/反爬）如实说明并改用 search 摘要，不要编造正文。
 - weather：查天气（Open-Meteo 免费数据源）。问天气/温度/下雨/穿衣出行必须用它，不要用 search 猜温度；资讯/新闻速查用 search，读全文再用 web_fetch。

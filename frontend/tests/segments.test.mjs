@@ -36,4 +36,11 @@ check('same tool group occupies one segment, position fixed', () => {
 check('empty text is no-op', () => {
   assert.deepEqual(S.appendTextSegment(undefined, 'text', ''), []);
 });
+check('groupProcessSegments merges reasoning+tool, text separates', () => {
+  const blocks = S.groupProcessSegments([
+    {kind:'reasoning',text:'a'},{kind:'tool',groupKey:'g1'},{kind:'reasoning',text:'b'},
+    {kind:'text',text:'回复'},{kind:'tool',groupKey:'g2'},{kind:'text',text:'结论'}]);
+  assert.deepEqual(blocks.map(b=>b.kind), ['process','text','process','text']);
+  assert.equal(blocks[0].reasoningCount,2); assert.equal(blocks[0].toolCount,1);
+});
 console.log(`segments: ${passed} passed`);

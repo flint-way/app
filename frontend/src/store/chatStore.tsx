@@ -15,6 +15,7 @@ import type {
   StreamSlice,
 } from './chat/types';
 import type { ProactiveMessageData } from '@/lib/types';
+import { needsAssess } from '@/lib/interviewAssess';
 
 export type {
   ApprovalSlice,
@@ -117,24 +118,29 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   });
 
   const { dispatchSend } = stream;
-  const { assessAndSend, hasActiveInterview } = interview;
+  const { assessAndSend, cancelPendingAssess, hasActiveInterview } = interview;
   const attachmentsLength = stream.attachments.length;
   const streamBusy = stream.busy;
+  const masterMode = stream.masterMode;
   const sendMessage = useCallback(
     async (overrideText?: string) => {
       const text = (overrideText ?? '').trim();
-      // 自动反问：空闲、无附件、设置未关时后台静默评估——不阻塞
-      // 输入、不占输入框，明确任务直发、模糊才出卡、超时自动直发；
-      // 评估期间继续发送的消息串行排队。生成中的插话/排队、带附件
-      // 发送仍走普通 chat。设置未加载完时默认评估，后端再把关一次。
+      // 发送不被评估阻塞：默认回车即真正发出。评估是模型调用，
+      // 只对启发式判定明显模糊/高风险的任务触发（needsAssess），
+      // 且主人模式下永不评估——抢占必须立即生效；在途评估被
+      // 抢占作废（其消息不再发出），新消息直接真发/打断。
+      if (masterMode && text) cancelPendingAssess();
       const autoInterview = appSettings?.agent.auto_interview !== false;
-      if (autoInterview && text && attachmentsLength === 0 && !streamBusy && !hasActiveInterview()) {
+      if (
+        autoInterview && text && attachmentsLength === 0 && !streamBusy &&
+        !masterMode && !hasActiveInterview() && needsAssess(text)
+      ) {
         await assessAndSend(text);
         return;
       }
       await dispatchSend(overrideText);
     },
-    [appSettings, assessAndSend, attachmentsLength, dispatchSend, hasActiveInterview, streamBusy]
+    [appSettings, assessAndSend, attachmentsLength, cancelPendingAssess, dispatchSend, hasActiveInterview, masterMode, streamBusy]
   );
 
   const streamValue = useMemo<StreamSlice>(
