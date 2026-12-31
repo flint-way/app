@@ -431,7 +431,8 @@ export function ModelsPane() {
 
       {/* Create / Edit Model Group Dialog */}
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-        <DialogContent className="max-w-md">
+        {/* z-[100]：本面板在设置层(z-[60])内，默认 z-50 会被设置遮挡 */}
+        <DialogContent className="z-[100] max-h-[90vh] max-w-md overflow-y-auto" overlayClassName="z-[100]">
           <DialogHeader>
             <DialogTitle>{editingGroupId ? '编辑模型组' : '新建模型组'}</DialogTitle>
           </DialogHeader>
