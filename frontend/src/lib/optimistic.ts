@@ -137,3 +137,59 @@ export function resetAssistantForRetry(
   });
   return { entries: found ? next : entries, found };
 }
+
+/**
+ * 回合收尾不变量：同一时刻至多一条 assistant 处于 streaming。
+ * 新回合开始（普通发送/排队注入/主人打断/原地重试）或流终态
+ * （done/停止/看门狗同步）时，之前所有仍 streaming 的条目必须
+ * 收尾，绝不残留「思考与检索中…」转圈与上一条并存。
+ * - outcome='superseded'：有内容/工具/思考的记 done，空回合记
+ *   aborted（避免空 done 误报 empty_response 错误卡）；
+ * - outcome='aborted'：强制 aborted（打断/停止），interrupted
+ *   标记主人模式打断。
+ * 未收尾的工具调用（start/confirm）一并关闭，不留转圈。
+ * exceptId 是新回合自身，不动它；已终态条目原样保留。
+ */
+export function finalizeStreamingTurns(
+  entries: ChatEntry[],
+  opts: {
+    exceptId?: string;
+    outcome: 'superseded' | 'aborted';
+    interrupted?: boolean;
+    now: number;
+  }
+): ChatEntry[] {
+  let changed = false;
+  const next = entries.map((e) => {
+    if (e.kind !== 'assistant' || e.data.status !== 'streaming') return e;
+    if (opts.exceptId && e.data.id === opts.exceptId) return e;
+    changed = true;
+    const hasBody = Boolean(
+      e.data.content?.trim() || e.data.reasoning?.trim() || e.data.toolGroups.length > 0
+    );
+    const status =
+      opts.outcome === 'aborted' || !hasBody ? ('aborted' as const) : ('done' as const);
+    return {
+      kind: 'assistant' as const,
+      data: {
+        ...e.data,
+        status,
+        interrupted: opts.interrupted ? true : e.data.interrupted,
+        finishedAt: e.data.finishedAt ?? opts.now,
+        toolGroups: e.data.toolGroups.map((g) => ({
+          ...g,
+          calls: g.calls.map((c) =>
+            c.phase === 'start' || c.phase === 'confirm'
+              ? {
+                  ...c,
+                  phase: 'done' as const,
+                  durationMs: c.durationMs ?? Math.max(0, opts.now - c.startedAt),
+                }
+              : c
+          ),
+        })),
+      },
+    };
+  });
+  return changed ? next : entries;
+}

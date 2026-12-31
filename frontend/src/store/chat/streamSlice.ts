@@ -6,6 +6,7 @@ import { onWailsEvent } from '@/lib/wails';
 import { decideBusySync, hasBackendChatRun } from '../busySync';
 import {
   confirmOptimistic,
+  finalizeStreamingTurns,
   makeOptimisticEntry,
   mergePendingIntoHistory,
   removeOptimistic,
@@ -272,19 +273,10 @@ export function useStreamSlice(deps: StreamSliceDeps) {
 
   const stopStreaming = useCallback(() => {
     void api.stopChatStream().catch(() => {});
-    const turnId = activeTurnIdRef.current;
-    if (turnId) {
-      setEntries((prev) =>
-        prev.map((item) =>
-          item.kind === 'assistant' && item.data.id === turnId && item.data.status === 'streaming'
-            ? {
-                kind: 'assistant',
-                data: { ...item.data, status: 'aborted', finishedAt: Date.now() },
-              }
-            : item
-        )
-      );
-    }
+    // 停止即收尾全部 streaming 条目，不只 active 那条，防残留转圈。
+    setEntries((prev) =>
+      finalizeStreamingTurns(prev, { outcome: 'aborted', now: Date.now() })
+    );
     // 清 activeTurnId：迟到的 chunk/done 不再命中已中止的回合，
     // 也不会误伤切换后新开的回合。
     clearStreamState();
@@ -319,22 +311,19 @@ export function useStreamSlice(deps: StreamSliceDeps) {
         busyRef.current = true;
         setBusy(true);
       } else if (action === 'clear-remote') {
+        // 后端已无 chat run：本地 streaming 条目一并收尾，不残留思考态。
+        setEntries((prev) =>
+          finalizeStreamingTurns(prev, { outcome: 'superseded', now: Date.now() })
+        );
         busyRemoteRef.current = false;
         busySinceRef.current = 0;
         busyRef.current = false;
         setBusy(false);
         void loadSessions();
       } else if (action === 'clear-stuck') {
-        const turnId = activeTurnIdRef.current;
-        if (turnId) {
-          setEntries((prev) =>
-            prev.map((item) =>
-              item.kind === 'assistant' && item.data.id === turnId && item.data.status === 'streaming'
-                ? { kind: 'assistant' as const, data: { ...item.data, status: 'done' as const, finishedAt: Date.now() } }
-                : item
-            )
-          );
-        }
+        setEntries((prev) =>
+          finalizeStreamingTurns(prev, { outcome: 'superseded', now: Date.now() })
+        );
         clearStreamState();
         void loadSessions();
         toast.info('生成状态已同步重置，可以继续发送');
@@ -428,7 +417,13 @@ export function useStreamSlice(deps: StreamSliceDeps) {
         setEntries((prev) => {
           const r = resetAssistantForRetry(prev, activeTurnId, text, Date.now());
           found = r.found;
-          return r.entries;
+          return found
+            ? finalizeStreamingTurns(r.entries, {
+                exceptId: activeTurnId,
+                outcome: 'superseded',
+                now: Date.now(),
+              })
+            : r.entries;
         });
         if (!found) {
           activeTurnIdRef.current = null;
@@ -436,8 +431,9 @@ export function useStreamSlice(deps: StreamSliceDeps) {
           return;
         }
       } else {
+        // 新回合开始：上一条思考状态必须先收尾，至多一条 streaming。
         setEntries((prev) => [
-          ...prev,
+          ...finalizeStreamingTurns(prev, { outcome: 'superseded', now: Date.now() }),
           {
             kind: 'assistant',
             data: {

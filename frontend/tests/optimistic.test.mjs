@@ -104,3 +104,34 @@ check('retry unknown entry is no-op, never falls back to new turn', () => {
   assert.equal(found, false);
   assert.equal(entries, es);
 });
+
+const asst = (id, over = {}) => ({
+  kind: 'assistant',
+  data: { id, reasoning: '', content: '', toolGroups: [], retries: [], status: 'streaming', startedAt: 1000, ...over },
+});
+
+check('new turn finalizes prior streaming thinking, no residual spinner', () => {
+  const es = [asst('a1'), { kind: 'user', data: { id: 'u2', content: '下一条', attachments: [], turnIndex: 2 } }, asst('a2')];
+  const out = O.finalizeStreamingTurns(es, { exceptId: 'a2', outcome: 'superseded', now: 5000 });
+  assert.equal(out[0].data.status, 'aborted'); // 空回合不记 done，避免误报空响应错误卡
+  assert.equal(out[0].data.finishedAt, 5000);
+  assert.equal(out[2].data.status, 'streaming');
+});
+
+check('superseded turn with content/tool closes as done and tool spinner stops', () => {
+  const es = [asst('a1', { content: '已回复一半', toolGroups: [{ key: 'k', name: 'search', calls: [{ id: 'c1', name: 'search', arguments: '{}', phase: 'start', brief: '', startedAt: 2000 }] }] })];
+  const out = O.finalizeStreamingTurns(es, { outcome: 'superseded', now: 5000 });
+  assert.equal(out[0].data.status, 'done');
+  assert.equal(out[0].data.toolGroups[0].calls[0].phase, 'done');
+  assert.equal(out[0].data.toolGroups[0].calls[0].durationMs, 3000);
+});
+
+check('preempt finalizes all prior streaming as interrupted, terminal untouched', () => {
+  const es = [asst('a0', { status: 'done', content: '旧' }), asst('a1', { content: 'x' }), asst('a2')];
+  const out = O.finalizeStreamingTurns(es, { outcome: 'aborted', interrupted: true, now: 9000 });
+  assert.equal(out[0].data.status, 'done');
+  assert.equal(out[1].data.status, 'aborted');
+  assert.equal(out[1].data.interrupted, true);
+  assert.equal(out[2].data.status, 'aborted');
+  assert.equal(out.filter((e) => e.data.status === 'streaming').length, 0);
+});

@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { onWailsEvent } from '@/lib/wails';
 import { acceptOnce, shouldHandleInjected } from '../injectDedup';
-import { reconcilePendingByContent } from '@/lib/optimistic';
+import { finalizeStreamingTurns, reconcilePendingByContent } from '@/lib/optimistic';
 import { appendTextSegment, appendToolSegment } from '@/lib/segments';
 import type { WorkbenchContextValue } from '../workbenchStore';
 import {
@@ -203,20 +203,17 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
           : false;
         if (!reconciled && msg && !acceptOnce(injectSeenRef.current, msg, Date.now())) return;
         const injAtts = payload.attachments || [];
-        const finishedId = activeTurnIdRef.current;
         const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         activeTurnIdRef.current = nextTurnId;
         if (!reconciled) turnIdxRef.current += 1;
         const injTurnIndex = turnIdxRef.current;
         setEntries((prev) => [
-          ...reconcilePendingByContent(prev, msg).entries.map((item) =>
-            item.kind === 'assistant' && item.data.id === finishedId
-              ? {
-                  kind: 'assistant' as const,
-                  data: { ...item.data, status: 'done' as const, finishedAt: Date.now() },
-                }
-              : item
-          ),
+          // 排队注入新回合开始：之前全部 streaming 条目收尾
+          // （不只 active 那条，防 busy 被提前清掉时旧条目残留转圈）。
+          ...finalizeStreamingTurns(reconcilePendingByContent(prev, msg).entries, {
+            outcome: 'superseded',
+            now: Date.now(),
+          }),
           ...(reconciled
             ? []
             : [
@@ -271,23 +268,15 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
           return acceptOnce(injectSeenRef.current, it.message, Date.now());
         });
         if (fresh.length === 0) return;
-        const finishedId = activeTurnIdRef.current;
         const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         activeTurnIdRef.current = nextTurnId;
         setEntries((prev) => {
-          const next = prev.map((item) =>
-            item.kind === 'assistant' && item.data.id === finishedId
-              ? {
-                  kind: 'assistant' as const,
-                  data: {
-                    ...item.data,
-                    status: 'aborted' as const,
-                    interrupted: true,
-                    finishedAt: Date.now(),
-                  },
-                }
-              : item
-          );
+          // 打断新回合开始：之前全部 streaming 条目记打断收尾。
+          const next = [...finalizeStreamingTurns(prev, {
+            outcome: 'aborted',
+            interrupted: true,
+            now: Date.now(),
+          })];
           fresh.forEach((it) => {
             // 乐观气泡已上屏的只对账转正，不重复建条。
             const rec = reconcilePendingByContent(next, it.message as string);
@@ -381,14 +370,11 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
         // 终局对账：presenter Patch 万一丢失，done 时全量拉回
         // （排队 deferred/审批结局以投影为准，不靠 done 载荷猜）。
         void presenter.reconcile();
-        const turnId = activeTurnIdRef.current;
-        if (turnId) {
-          updateTurn(turnId, (t) => ({
-            ...t,
-            status: t.status === 'error' ? 'error' : t.status === 'aborted' ? 'aborted' : 'done',
-            finishedAt: Date.now(),
-          }));
-        }
+        // done 是终态：全部 streaming 条目收尾（error/aborted 已
+        // 终态不受影响），不只 active 那条，防旧条目残留思考态。
+        setEntries((prev) =>
+          finalizeStreamingTurns(prev, { outcome: 'superseded', now: Date.now() })
+        );
         finishStream();
       }),
     ];
