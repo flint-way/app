@@ -44,6 +44,7 @@ import (
 	"sync"
 	"time"
 
+	agent2 "github.com/flint-way/core/agent"
 	"github.com/flint-way/core/interview"
 )
 
@@ -627,6 +628,12 @@ func (svc *interviewService) assess(ctx context.Context, goal, sessionID, extraC
 	}
 	if !svc.srv.snapshotSettings().Agent.AutoInterview {
 		return direct("自动反问已在设置中关闭"), nil
+	}
+	// 简单对话（问候/致谢/确认/能力询问）不跑评估模型调用：
+	// 一句你好先等一次完整模型推理才发送，是真机「打招呼回复
+	// 这么慢」的组成部分。判定与 core loop 直答共用同一白名单。
+	if agent2.IsSimpleChatInput(goal) {
+		return direct("简单对话，直接发送"), nil
 	}
 	if svc.srv.completer() == nil || !svc.srv.completer().Configured() {
 		resp := direct("未配置模型，跳过自动反问")

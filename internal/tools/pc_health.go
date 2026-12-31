@@ -31,7 +31,7 @@ func (t *PCHealthTool) Metadata() tool.ToolMetadata {
 func (t *PCHealthTool) Definition() tool.ToolDefinition {
 	return tool.ToolDefinition{
 		Name:        "pc_system_info",
-		Description: "电脑体检工具：查看本机 CPU/内存/磁盘空间状态、占用最高的进程，或扫描指定目录中的大文件。",
+		Description: "电脑体检工具（仅当用户明确问电脑状态/卡顿/磁盘时才调用，问候闲聊不要调用，同一参数不要重复调用）：查看本机 CPU/内存/磁盘空间状态、占用最高的进程，或扫描指定目录中的大文件。",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

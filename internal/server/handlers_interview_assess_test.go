@@ -197,3 +197,22 @@ func TestInterviewPlanFailureRetryable(t *testing.T) {
 		t.Fatalf("重试应出计划: code=%d resp=%v", code, resp)
 	}
 }
+
+// TestAssessSimpleChatSkipsModel 问候等简单对话不跑评估模型调用，
+// 直接 direct 发送（真机：打招呼先等一次评估推理）。
+func TestAssessSimpleChatSkipsModel(t *testing.T) {
+	srv := newInteractionTestServer(t)
+	comp := &seqCompleter{outs: []string{assessInterviewJSON}}
+	srv.completerOverride = comp
+	for _, goal := range []string{"你好", "？", "谢谢", "你能做什么"} {
+		code, resp := postJSON(t, srv.Handler(), "/api/interview/assess", map[string]any{
+			"goal": goal,
+		})
+		if code != http.StatusOK || resp["decision"] != "direct" {
+			t.Fatalf("goal %q 应 direct: code=%d resp=%v", goal, code, resp)
+		}
+	}
+	if comp.calls != 0 {
+		t.Fatalf("简单对话应零评估模型调用, calls=%d", comp.calls)
+	}
+}

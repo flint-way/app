@@ -247,7 +247,7 @@ func composeDesktopPrompt(workDir string) string {
 	return capability.Ensure(agent2.ComposeSystemPrompt(workDir) + `
 
 【个人电脑助理能力说明】
-你是用户的贴身个人电脑全能助理（而不仅是代码助手）。当用户询问电脑状态、找文件、看文档、开关软件或调节系统时，请优先使用专属工具：
+你是用户的贴身个人电脑全能助理（而不仅是代码助手）。问候、闲聊和简单问题直接简短回答，不要调用工具、不要先体检/巡检电脑。当用户询问电脑状态、找文件、看文档、开关软件或调节系统时，请优先使用专属工具：
 - pc_system_info：电脑体检（CPU/内存/磁盘）、高占用进程排查、大文件扫描。
 - pc_file_search：全盘极速找文件（优先 Everything，自动回退并发目录扫描）。
 - pc_read_document：原生读取 Word (.docx)、Excel (.xlsx)、PPT (.pptx)、PDF 与本地文本。
