@@ -139,6 +139,22 @@ export function formatToolIntent(name: string, rawArgs: string): ToolIntent {
         summary: '新建/切换项目或对话',
         target: strVal(args, 'name', 'title', 'action') || undefined,
       };
+    case 'manage_mcp': {
+      const action = strVal(args, 'action');
+      const map: Record<string, { verb: string; summary: string }> = {
+        add: { verb: '接入 MCP', summary: '添加并连接 MCP 服务器' },
+        list: { verb: '查看 MCP', summary: '查看已接入的 MCP 服务器' },
+        connect: { verb: '连接 MCP', summary: '连接 MCP 服务器' },
+        disconnect: { verb: '断开 MCP', summary: '断开 MCP 服务器' },
+        remove: { verb: '删除 MCP', summary: '删除 MCP 服务器配置' },
+      };
+      const hit = map[action] || { verb: '管理 MCP', summary: '管理 MCP 服务器' };
+      return {
+        verb: hit.verb,
+        summary: hit.summary,
+        target: strVal(args, 'name', 'url', 'command') || undefined,
+      };
+    }
     case 'web_fetch':
       return {
         verb: '抓取网页',

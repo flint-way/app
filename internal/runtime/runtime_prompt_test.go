@@ -13,7 +13,7 @@ func TestDesktopPromptCoversP0Tools(t *testing.T) {
 	for _, want := range []string{
 		"clipboard", "open_target", "pc_file_batch", "notify",
 		"manage_todo", "due_at", "recurrence",
-		"app_control", "generate_image",
+		"app_control", "generate_image", "manage_mcp",
 		"绝不能说做不了",
 	} {
 		if !strings.Contains(p, want) {

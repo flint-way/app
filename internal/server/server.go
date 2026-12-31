@@ -344,6 +344,7 @@ func New(ag *agent2.Agent, mode string) *Server {
 		_ = ag.Register(&appControlTool{srv: s})
 		_ = ag.Register(&imageGenTool{srv: s})
 		_ = ag.Register(&notifyTool{srv: s})
+		_ = ag.Register(&manageMCPTool{srv: s})
 	}
 	// 构造期实例化各域 service 的指针状态，消除首用懒创建：
 	// bell store、interview service、automation store、MCP 生态层

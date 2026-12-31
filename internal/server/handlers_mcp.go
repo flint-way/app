@@ -938,72 +938,15 @@ func (s *Server) handleMCPServerUpsert(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	sp.Name = strings.TrimSpace(sp.Name)
-	if sp.Name == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "服务名称不能为空"})
+	// 保存逻辑与 manage_mcp 工具共用 upsertMCPServer。
+	out, err := s.upsertMCPServer(sp)
+	if err != nil {
+		code := http.StatusBadRequest
+		if strings.Contains(err.Error(), "保存 MCP 服务配置失败") {
+			code = http.StatusInternalServerError
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error()})
 		return
-	}
-	if sp.Transport == "" {
-		sp.Transport = "stdio"
-	}
-	if sp.Transport == "stdio" && strings.TrimSpace(sp.Command) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "stdio 命令不能为空"})
-		return
-	}
-	if sp.Transport == "http" && strings.TrimSpace(sp.URL) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "HTTP 端点 URL 不能为空"})
-		return
-	}
-	if strings.TrimSpace(sp.ID) == "" {
-		sp.ID = newMCPServerID()
-	}
-
-	s.mcpMu.Lock()
-	s.loadMCPLocked()
-	// 编辑既有服务时保留生态层字段（市场来源 / OAuth 配置），前端表单不回传它们。
-	if prev, ok := s.mcpSpecs[sp.ID]; ok {
-		if sp.MarketID == "" {
-			sp.MarketID = prev.MarketID
-		}
-		if sp.OAuthClientID == "" {
-			sp.OAuthClientID = prev.OAuthClientID
-		}
-		if sp.OAuthAuthURL == "" {
-			sp.OAuthAuthURL = prev.OAuthAuthURL
-		}
-		if sp.OAuthTokenURL == "" {
-			sp.OAuthTokenURL = prev.OAuthTokenURL
-		}
-		if len(sp.OAuthScopes) == 0 {
-			sp.OAuthScopes = prev.OAuthScopes
-		}
-		// 凭据空值保留旧值：列表 API 已脱敏，前端编辑时 token/env
-		// 只回传空值表示「不改」，不能把已存凭据清掉。
-		if sp.Token == "" {
-			sp.Token = prev.Token
-		}
-		sp.Env = mergeMCPEnv(prev.Env, sp.Env)
-	}
-	if _, exists := s.mcpSpecs[sp.ID]; exists {
-		// 配置已变更：取消按旧配置在途的启动，迟到结果按代际丢弃。
-		// 运行中 client 不强停（重启后新配置生效，与历史行为一致）。
-		s.bumpMCPGenLocked(sp.ID)
-	}
-	s.mcpSpecs[sp.ID] = sp
-	saveErr := s.saveMCPLocked()
-	servers, _ := s.listMCPStatusLocked()
-	s.mcpMu.Unlock()
-	if saveErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存 MCP 服务配置失败：" + saveErr.Error()})
-		return
-	}
-
-	var out MCPServerStatus
-	for _, item := range servers {
-		if item.ID == sp.ID {
-			out = item
-			break
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "server": out})
 }
@@ -1014,27 +957,15 @@ func (s *Server) handleMCPServerDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 id"})
 		return
 	}
-	s.mcpMu.Lock()
-	s.loadMCPLocked()
-	// 代际递增 + 取消在途启动：启动迟到完成时按代际丢弃并关闭
-	// 子进程，删除的服务不复活、不落盘。gen 墓碑保留防同 id 重建撞号。
-	s.bumpMCPGenLocked(id)
-	var cli coremcp.Client
-	if rt, ok := s.mcpClients[id]; ok && rt != nil {
-		cli = rt.client
-	}
-	delete(s.mcpClients, id)
-	delete(s.mcpSpecs, id)
-	saveErr := s.saveMCPLocked()
-	s.mcpMu.Unlock()
-	closeMCPClientBounded(cli)
-	if saveErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存 MCP 服务配置失败：" + saveErr.Error()})
+	// 删除逻辑与 manage_mcp 工具共用 deleteMCPServer。
+	if err := s.deleteMCPServer(id); err != nil {
+		code := http.StatusBadRequest
+		if strings.Contains(err.Error(), "保存 MCP 服务配置失败") {
+			code = http.StatusInternalServerError
+		}
+		writeJSON(w, code, map[string]any{"error": err.Error()})
 		return
 	}
-	s.eco().onDelete(id) // 清权限记录与 OAuth token
-	s.deleteMCPSecret("static:" + id)
-	s.mcpSecurityActionRevoke(id) // 清安全授权，防同 id 重建继承旧授权
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 

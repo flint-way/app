@@ -123,6 +123,8 @@ func ToolMeta(name string) (label, category string) {
 		return "批量整理文件", "pc"
 	case "notify":
 		return "发送通知", "personal"
+	case "manage_mcp":
+		return "接入 MCP", "personal"
 	default:
 		return name, "tool"
 	}

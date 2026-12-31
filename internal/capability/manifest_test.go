@@ -45,7 +45,7 @@ func TestPromptContainsReplayEntryAndRules(t *testing.T) {
 		"时间旅行", "铃铛任务中心", "主人模式", "先问清再做",
 		"绝不能说没有",  // 清单内功能不得否认
 		"绝不能说做不了", // 有工具必须直接调用，不得推给用户手动
-		"clipboard", "open_target", "manage_todo", "pc_file_batch", "notify", "generate_image",
+		"clipboard", "open_target", "manage_todo", "pc_file_batch", "notify", "generate_image", "manage_mcp",
 		"due_at", "recurrence", // 提醒用法
 		"不要断言",       // 清单外不得断言不存在
 		"默认不自动唤起",    // 右栏默认不唤起

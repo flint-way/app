@@ -89,6 +89,7 @@ export function toolMeta(name: string): { label: string; category: string } {
     notify: { label: '发送通知', category: 'personal' },
     manage_todo: { label: '待办提醒', category: 'personal' },
     app_control: { label: '操作项目/对话', category: 'personal' },
+    manage_mcp: { label: '接入 MCP', category: 'personal' },
   };
   return map[name] || { label: name, category: 'tool' };
 }
