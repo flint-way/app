@@ -21,5 +21,11 @@ func (s *Server) registerPersonalRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/personal/todos/{id}", s.handlePersonalTodosUpdate)
 	mux.HandleFunc("POST /api/personal/todos/{id}/toggle", s.handlePersonalTodosToggle)
 	mux.HandleFunc("DELETE /api/personal/todos/{id}", s.handlePersonalTodosDelete)
+	mux.HandleFunc("POST /api/personal/todos/{id}/snooze", s.handlePersonalTodosSnooze)
 	mux.HandleFunc("GET /api/personal/briefing", s.handlePersonalBriefing)
+	// 本地日历（calendar.go）：与待办同域注册，云端 CalDAV 走 MCP 预设。
+	mux.HandleFunc("GET /api/calendar/events", s.handleCalendarEventsList)
+	mux.HandleFunc("POST /api/calendar/events", s.handleCalendarEventsCreate)
+	mux.HandleFunc("PUT /api/calendar/events/{id}", s.handleCalendarEventsUpdate)
+	mux.HandleFunc("DELETE /api/calendar/events/{id}", s.handleCalendarEventsDelete)
 }

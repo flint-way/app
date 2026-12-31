@@ -23,11 +23,13 @@ import {
 import { toast } from 'sonner';
 import { extractClipboardFiles, isImageAttachment } from '@flint-way/utils';
 import { useFlintway } from '@/store/useFlintwayStore';
+import { api } from '@/lib/api';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { cn } from '@/lib/utils';
 import type { PermissionMode } from '@/lib/types';
 import { MasterModeRadio } from '@/components/MasterModeRadio';
+import { VoiceMicButton } from '@/components/VoiceMicButton';
 import { ApprovalDock } from '@/components/ApprovalCards';
 
 const PERM_OPTIONS: Array<{
@@ -126,6 +128,36 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
   }, []);
   const compact = boxW < 720;
   const narrow = boxW < 600;
+
+  // 读取剪贴板：先试图片（clipboard.read_image，Win/Mac）入附件，
+  // 无图片/平台降级时回退既有文本导入，不弹错误打扰。
+  const readClipboardSmart = async () => {
+    try {
+      const res = await api.nativeCall('clipboard.read_image');
+      if (res?.ok && typeof res.url === 'string') {
+        if (attachments.length >= 8) {
+          toast.warning('附件已满（最多 8 个），先删掉一个再加剪贴板图片');
+          return;
+        }
+        setAttachments((prev) =>
+          [
+            ...prev,
+            {
+              url: res.url as string,
+              name: typeof res.name === 'string' ? res.name : 'clipboard.png',
+              mime: typeof res.mime === 'string' ? res.mime : 'image/png',
+              type: 'image',
+            },
+          ].slice(0, 8)
+        );
+        toast.success('剪贴板图片已加入附件');
+        return;
+      }
+    } catch {
+      // 宿主不支持图片剪贴板时静默回退文本路径
+    }
+    await readClipboardToComposer();
+  };
 
   const slashCommands = useMemo(
     () => [
@@ -427,12 +459,18 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
               >
                 <Paperclip className="h-3.5 w-3.5" />
               </button>
+              <VoiceMicButton
+                onText={(text) => {
+                  setInput((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+                  textareaRef.current?.focus();
+                }}
+              />
               {caps.hostBridge && !narrow && (
                 <>
                   <button
                     type="button"
-                    onClick={() => void readClipboardToComposer()}
-                    title="读取系统剪贴板并导入提问"
+                    onClick={() => void readClipboardSmart()}
+                    title="读取系统剪贴板（图片入附件，文本导入提问）"
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
                     <ClipboardPaste className="h-3.5 w-3.5" />
@@ -465,7 +503,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                       <>
                         <button
                           type="button"
-                          onClick={() => { setMoreOpen(false); void readClipboardToComposer(); }}
+                          onClick={() => { setMoreOpen(false); void readClipboardSmart(); }}
                           className="flex w-full cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-2 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         >
                           <ClipboardPaste className="h-3.5 w-3.5 shrink-0" /> 读取剪贴板

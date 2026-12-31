@@ -48,8 +48,11 @@ func (s *Server) initScheduler() {
 		s.schedPath = defaultSchedulesPath()
 	}
 	runner := func(ctx context.Context, job scheduler.JobSpec) (string, error) {
+		// 周期待办提醒直投文案：提醒不该依赖模型配置，没配模型也
+		// 必须响（铃铛+桌宠+proactive toast 在下方统一投递）。
+		isTodoReminder := job.Metadata["kind"] == "todo_reminder"
 		// direct 配方（自动化晨报/下载建议）无 agent 也能跑；其余需要 agent。
-		if s.agent == nil {
+		if s.agent == nil && !isTodoReminder {
 			if _, isDirect := s.automationDirectOutput(job); !isDirect {
 				s.recordAutomationScheduleRun(job, "", errors.New("agent not initialized"), time.Now())
 				return "", errors.New("agent not initialized")
@@ -89,6 +92,9 @@ func (s *Server) initScheduler() {
 		// 其余任务 agent 带当前会话记忆后台跑。
 		out, isDirect := s.automationDirectOutput(job)
 		var err error
+		if isTodoReminder {
+			out, isDirect = job.Prompt, true
+		}
 		if !isDirect {
 			out, err = s.runAgent(runCtx, job.Prompt, func() (string, error) { return s.agent.Run(runCtx, job.Prompt) })
 		}

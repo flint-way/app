@@ -17,6 +17,7 @@ func (s *Server) registerWorkbenchRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/fs/tree", s.handleFSTree)
 	mux.HandleFunc("GET /api/fs/files", s.handleFSFiles)
 	mux.HandleFunc("GET /api/fs/read", s.handleFSRead)
+	mux.HandleFunc("GET /api/fs/image", s.handleFSImage)
 	mux.HandleFunc("GET /api/fs/diff", s.handleFSDiff)
 	mux.HandleFunc("GET /api/cache/stats", s.handleCacheStats)
 	mux.HandleFunc("DELETE /api/cache", s.handleCacheClear)

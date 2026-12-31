@@ -27,6 +27,8 @@ func TestManifestWellFormed(t *testing.T) {
 		"automation", "perception-memory", "extensions-mcp", "pet",
 		"settings", "projects", "conversations", "approval", "steps",
 		"right-rail", "preview", "terminal",
+		// P0 工具补齐：已注册工具必须在清单里有入口与用法。
+		"clipboard", "open-target", "todo-reminder", "file-batch", "notify", "image-gen",
 	} {
 		if ByID(id) == nil {
 			t.Errorf("missing capability %q", id)
@@ -41,7 +43,10 @@ func TestPromptContainsReplayEntryAndRules(t *testing.T) {
 		"轨迹回放", "高级模式", "右栏「轨迹回放」", // 入口
 		"历史运行轨迹", "对比", // 用法
 		"时间旅行", "铃铛任务中心", "主人模式", "先问清再做",
-		"绝不能说没有",     // 清单内功能不得否认
+		"绝不能说没有",  // 清单内功能不得否认
+		"绝不能说做不了", // 有工具必须直接调用，不得推给用户手动
+		"clipboard", "open_target", "manage_todo", "pc_file_batch", "notify", "generate_image",
+		"due_at", "recurrence", // 提醒用法
 		"不要断言",       // 清单外不得断言不存在
 		"默认不自动唤起",    // 右栏默认不唤起
 		"产出文件时才自动打开", // 有文件产出才开预览

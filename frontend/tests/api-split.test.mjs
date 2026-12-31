@@ -51,11 +51,11 @@ const lastCall = () => globalThis.__fwCalls.at(-1).slice(1); // [method, path, b
 await check('api 方法集完整且域对象无重叠', () => {
   const domains = [
     mod.systemApi, mod.mcpApi, mod.personalApi, mod.automationApi, mod.knowledgeApi,
-    mod.modelsApi, mod.sessionsApi, mod.chatApi, mod.opsApi,
+    mod.modelsApi, mod.sessionsApi, mod.chatApi, mod.opsApi, mod.voiceApi,
   ];
   const names = domains.flatMap((d) => Object.keys(d));
   assert.equal(names.length, new Set(names).size, '域之间不应有重名方法');
-  assert.equal(Object.keys(api).length, 181); // 含 getPresenterView + E2 四防线 6 方法
+  assert.equal(Object.keys(api).length, 187); // 含 getPresenterView + E2 四防线 6 方法 + screenAttachment 等
   assert.deepEqual(new Set(Object.keys(api)), new Set(names));
 });
 

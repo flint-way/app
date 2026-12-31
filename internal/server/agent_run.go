@@ -165,6 +165,7 @@ func (s *Server) runAgent(ctx context.Context, input string, run func() (string,
 	}
 	s.drainPendingPromptLocked()
 	s.drainPendingModelLocked()
+	s.drainPendingAppActionLocked()
 	s.refreshContextTokensLocked()
 	s.afterChatExtract(&agent2.RunRequest{Input: input})
 	return out, err
@@ -193,6 +194,7 @@ func (s *Server) withAgentRunMu(fn func() error) error {
 	err := fn()
 	s.drainPendingPromptLocked()
 	s.drainPendingModelLocked()
+	s.drainPendingAppActionLocked()
 	s.refreshContextTokensLocked()
 	return err
 }

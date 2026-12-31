@@ -108,9 +108,12 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
             : `single:${id}`;
         updateTurn(turnId, (t) => {
           const groups = t.toolGroups.map((g) => ({ ...g, calls: [...g.calls] }));
-          let grp = filePath
-            ? groups.find((g) => g.key === groupKey)
-            : groups.find((g) => g.calls.some((c) => c.id === id));
+          // 先按 call id 找已有组：generate_image 的 file_path 只在
+          // done 事件才有（生成后才知道路径），若按 filePath 找组会
+          // 与 start 时建的组错开、重复出一个工具组。
+          let grp =
+            groups.find((g) => g.calls.some((c) => c.id === id)) ||
+            (filePath ? groups.find((g) => g.key === groupKey) : undefined);
           if (!grp) {
             grp = {
               key: groupKey,
@@ -122,6 +125,7 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
             };
             groups.push(grp);
           } else {
+            if (filePath) grp.filePath = filePath;
             if (startLine !== null) grp.startLine = startLine;
             if (endLine !== null) grp.endLine = endLine;
           }

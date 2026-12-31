@@ -133,12 +133,93 @@ export function formatToolIntent(name: string, rawArgs: string): ToolIntent {
         summary: '创建或更新个人待办与提醒',
         target: strVal(args, 'title', 'id', 'action') || undefined,
       };
+    case 'app_control':
+      return {
+        verb: '操作项目/对话',
+        summary: '新建/切换项目或对话',
+        target: strVal(args, 'name', 'title', 'action') || undefined,
+      };
+    case 'web_fetch':
+      return {
+        verb: '抓取网页',
+        summary: '抓取网页并提取正文',
+        target: truncateMiddle(strVal(args, 'url'), 72) || undefined,
+      };
+    case 'weather':
+      return {
+        verb: '查天气',
+        summary: '查询天气与预报',
+        target: strVal(args, 'location') || undefined,
+      };
+    case 'search':
+      return {
+        verb: '联网搜索',
+        summary: '搜索资讯与资料',
+        target: truncateMiddle(strVal(args, 'query'), 72) || undefined,
+      };
+    case 'generate_image':
+      return {
+        verb: '生成图片',
+        summary: '调用图片模型生成图片',
+        target: truncateMiddle(strVal(args, 'prompt'), 60) || undefined,
+      };
+    case 'clipboard': {
+      const action = strVal(args, 'action');
+      const map: Record<string, { verb: string; summary: string }> = {
+        read: { verb: '读取剪贴板', summary: '读取当前系统剪贴板内容' },
+        write: { verb: '写入剪贴板', summary: '把文本复制到系统剪贴板' },
+        read_image: { verb: '读取剪贴板图片', summary: '读取剪贴板里的图片' },
+        write_image: { verb: '写入剪贴板图片', summary: '把图片写入剪贴板' },
+      };
+      const hit = map[action] || { verb: '剪贴板', summary: '操作剪贴板' };
+      return {
+        verb: hit.verb,
+        summary: hit.summary,
+        target:
+          action === 'write'
+            ? truncateMiddle(strVal(args, 'text'), 60) || undefined
+            : strVal(args, 'input_path', 'output_path') || undefined,
+      };
+    }
+    case 'open_target':
+      return {
+        verb: '打开文件/链接',
+        summary: '用系统默认应用打开文件、目录或链接',
+        target: truncateMiddle(strVal(args, 'target'), 72) || undefined,
+      };
+    case 'pc_file_batch': {
+      const phaseMap: Record<string, string> = {
+        preview: '预览批量整理清单',
+        apply: '执行批量整理',
+        undo: '撤回批量整理',
+      };
+      const phase = strVal(args, 'phase');
+      return {
+        verb: '批量整理文件',
+        summary: phaseMap[phase] || '批量重命名/归类/去重文件',
+        target: strVal(args, 'dir', 'op_id') || undefined,
+      };
+    }
+    case 'notify':
+      return {
+        verb: '发送通知',
+        summary: '发送系统通知并记入铃铛',
+        target: truncateMiddle(strVal(args, 'title'), 60) || undefined,
+      };
     case 'manage_personal_memory':
       return {
         verb: '个人记忆',
         summary: '更新本地长期个人记忆',
         target: truncateMiddle(strVal(args, 'content', 'id', 'action'), 60) || undefined,
       };
+    case 'pc_file_convert': {
+      const fmt = strVal(args, 'format');
+      return {
+        verb: '文件转换',
+        summary: fmt ? `本地转换为 ${fmt.toUpperCase()}` : '本地转换文件格式',
+        target: strVal(args, 'input_path', 'path') || undefined,
+      };
+    }
     case 'search_clipboard_history':
       return {
         verb: '检索剪贴板',

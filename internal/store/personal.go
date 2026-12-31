@@ -60,8 +60,11 @@ type PersonalTodo struct {
 	Tags       []string `json:"tags,omitempty"`
 	Recurrence string   `json:"recurrence,omitempty"` // Cron 表达式（如 "0 9 * * *"）
 	CronJobID  string   `json:"cron_job_id,omitempty"`
-	CreatedAt  string   `json:"created_at"`
-	UpdatedAt  string   `json:"updated_at"`
+	// RemindedAt 最近一次已投递到点提醒的生效提醒时间（规范化
+	// "2006-01-02 15:04"），提醒引擎跨重启去重用；snooze 时清空。
+	RemindedAt string `json:"reminded_at,omitempty"`
+	CreatedAt  string `json:"created_at"`
+	UpdatedAt  string `json:"updated_at"`
 }
 
 // PersonalSchemaVersionV1 是 JSON -> SQLite 个人数据迁移的版本号。
@@ -138,6 +141,7 @@ var personalSchemaStmts = []string{
 		tags_json   TEXT NOT NULL DEFAULT 'null',
 		recurrence  TEXT NOT NULL DEFAULT '',
 		cron_job_id TEXT NOT NULL DEFAULT '',
+		reminded_at TEXT NOT NULL DEFAULT '',
 		created_at  TEXT NOT NULL DEFAULT '',
 		updated_at  TEXT NOT NULL DEFAULT '',
 		sort_order  INTEGER NOT NULL DEFAULT 0
@@ -251,10 +255,10 @@ func (a *AssistantDB) MigratePersonalLegacy(profile *PersonalProfile, memories [
 		}
 		if _, err := tx.Exec(
 			`INSERT OR IGNORE INTO personal_todos
-			 (id, title, notes, due_at, remind_at, priority, status, tags_json, recurrence, cron_job_id, created_at, updated_at, sort_order)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			 (id, title, notes, due_at, remind_at, priority, status, tags_json, recurrence, cron_job_id, reminded_at, created_at, updated_at, sort_order)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			t.ID, t.Title, t.Notes, t.DueAt, t.RemindAt, t.Priority, t.Status,
-			marshalTags(t.Tags), t.Recurrence, t.CronJobID, t.CreatedAt, t.UpdatedAt, todoBase+int64(i),
+			marshalTags(t.Tags), t.Recurrence, t.CronJobID, t.RemindedAt, t.CreatedAt, t.UpdatedAt, todoBase+int64(i),
 		); err != nil {
 			return fmt.Errorf("migrate personal todo %s: %w", t.ID, err)
 		}
@@ -318,7 +322,7 @@ func (a *AssistantDB) LoadPersonal() (*PersonalProfile, []PersonalMemory, []Pers
 
 	todos := []PersonalTodo{}
 	trows, err := db.Query(
-		`SELECT id, title, notes, due_at, remind_at, priority, status, tags_json, recurrence, cron_job_id, created_at, updated_at
+		`SELECT id, title, notes, due_at, remind_at, priority, status, tags_json, recurrence, cron_job_id, reminded_at, created_at, updated_at
 		 FROM personal_todos ORDER BY sort_order ASC, rowid ASC`,
 	)
 	if err != nil {
@@ -328,7 +332,7 @@ func (a *AssistantDB) LoadPersonal() (*PersonalProfile, []PersonalMemory, []Pers
 	for trows.Next() {
 		var t PersonalTodo
 		var tagsJSON string
-		if err := trows.Scan(&t.ID, &t.Title, &t.Notes, &t.DueAt, &t.RemindAt, &t.Priority, &t.Status, &tagsJSON, &t.Recurrence, &t.CronJobID, &t.CreatedAt, &t.UpdatedAt); err != nil {
+		if err := trows.Scan(&t.ID, &t.Title, &t.Notes, &t.DueAt, &t.RemindAt, &t.Priority, &t.Status, &tagsJSON, &t.Recurrence, &t.CronJobID, &t.RemindedAt, &t.CreatedAt, &t.UpdatedAt); err != nil {
 			return nil, nil, nil, err
 		}
 		t.Tags = unmarshalTags(tagsJSON)
@@ -425,8 +429,8 @@ func (a *AssistantDB) UpsertPersonalTodo(t PersonalTodo) error {
 	defer a.mu.Unlock()
 	_, err = db.Exec(
 		`INSERT INTO personal_todos
-		 (id, title, notes, due_at, remind_at, priority, status, tags_json, recurrence, cron_job_id, created_at, updated_at, sort_order)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+		 (id, title, notes, due_at, remind_at, priority, status, tags_json, recurrence, cron_job_id, reminded_at, created_at, updated_at, sort_order)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
 		         (SELECT COALESCE(MIN(sort_order), 0) - 1 FROM personal_todos))
 		 ON CONFLICT(id) DO UPDATE SET
 		   title = excluded.title,
@@ -438,10 +442,11 @@ func (a *AssistantDB) UpsertPersonalTodo(t PersonalTodo) error {
 		   tags_json = excluded.tags_json,
 		   recurrence = excluded.recurrence,
 		   cron_job_id = excluded.cron_job_id,
+		   reminded_at = excluded.reminded_at,
 		   created_at = excluded.created_at,
 		   updated_at = excluded.updated_at`,
 		t.ID, t.Title, t.Notes, t.DueAt, t.RemindAt, t.Priority, t.Status,
-		marshalTags(t.Tags), t.Recurrence, t.CronJobID, t.CreatedAt, t.UpdatedAt,
+		marshalTags(t.Tags), t.Recurrence, t.CronJobID, t.RemindedAt, t.CreatedAt, t.UpdatedAt,
 	)
 	return err
 }

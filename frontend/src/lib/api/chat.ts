@@ -47,6 +47,9 @@ export const chatApi = {
   startChatStream: (message: string, attachments: Attachment[]) =>
     wailsStartChatStream(message, attachments),
   stopChatStream: () => wailsStopChatStream(),
+  // pc_screen_inspect 截屏结果一键入对话附件（后端只认临时目录截屏文件）
+  screenAttachment: (path: string) =>
+    request<{ ok: boolean; attachment: Attachment }>('POST', '/api/screen/attachment', { path }),
   uploadFiles: async (files: File[]): Promise<{ files: Attachment[] }> => {
     const payload = await Promise.all(
       files.map(async (f) => ({

@@ -15,6 +15,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -705,6 +706,8 @@ func (s *Server) syncTodoScheduleLocked(todo *PersonalTodo) {
 		Schedule: strings.TrimSpace(todo.Recurrence),
 		Prompt:   "请用简短友好的语气提醒用户处理待办事项：「" + todo.Title + "」。" + todo.Notes,
 		Enabled:  true,
+		// runner 据此直投提醒文案（不依赖模型配置），见 handlers_schedules。
+		Metadata: map[string]string{"kind": "todo_reminder", "todo_id": todo.ID},
 	}
 	if err := s.sched.Add(spec); err == nil {
 		todo.CronJobID = jobID
@@ -757,11 +760,34 @@ func (svc *personalService) persistTodoLocked(repo store.PersonalRepository, nex
 	return next, nil
 }
 
+// validateTodoInputs 校验并规范化待办的时间/周期/优先级输入：
+// due_at 支持相对说法（30分钟后/明天下午3点）统一存规范化时间，
+// 解析不了/已过去/周期表达式非法一律人话报错，绝不静默存一个
+// 永远不响的提醒。返回规范化后的 dueAt。
+func validateTodoInputs(dueAt, priority, recurrence string, now time.Time) (string, error) {
+	switch priority {
+	case "", "low", "normal", "high":
+	default:
+		return "", fmt.Errorf("%w：优先级只能是 low/normal/high（收到 %q）", ErrInvalidReminderInput, priority)
+	}
+	if strings.TrimSpace(recurrence) != "" {
+		if _, err := scheduler.ParseSchedule(strings.TrimSpace(recurrence)); err != nil {
+			return "", fmt.Errorf("%w：周期表达式不合法（收到 %q），用 5 段 Cron 如 '0 9 * * *' 表示每天 9 点", ErrInvalidReminderInput, recurrence)
+		}
+	}
+	return normalizeReminderInput(dueAt, now)
+}
+
 func (svc *personalService) createTodo(title, notes, dueAt, priority, recurrence string, tags []string) (PersonalTodo, error) {
 	s := svc.srv
 	if priority == "" {
 		priority = "normal"
 	}
+	normalizedDue, err := validateTodoInputs(dueAt, priority, recurrence, s.reminderClock())
+	if err != nil {
+		return PersonalTodo{}, err
+	}
+	dueAt = normalizedDue
 	now := time.Now().Format("2006-01-02 15:04")
 	s.personalMu.Lock()
 	defer s.personalMu.Unlock()
@@ -806,7 +832,21 @@ func (svc *personalService) updateTodo(id string, patch PersonalTodo) (PersonalT
 			next.Title = strings.TrimSpace(patch.Title)
 		}
 		next.Notes = patch.Notes
-		next.DueAt = patch.DueAt
+		// due_at/recurrence 只在改动时重新校验：编辑一条已逾期的
+		// 待办（改标题等）不应被「时间已过去」挡住。
+		if patch.DueAt != old.DueAt || patch.Recurrence != old.Recurrence {
+			normalizedDue, err := validateTodoInputs(patch.DueAt, patch.Priority, patch.Recurrence, s.reminderClock())
+			if err != nil {
+				return PersonalTodo{}, err
+			}
+			next.DueAt = normalizedDue
+			if patch.DueAt != old.DueAt {
+				next.RemindedAt = "" // 换了时间，重新按新时间提醒
+				next.RemindAt = ""
+			}
+		} else {
+			next.DueAt = patch.DueAt
+		}
 		if patch.Priority != "" {
 			next.Priority = patch.Priority
 		}
@@ -908,4 +948,35 @@ func (s *Server) personalPromptLocked() string {
 		prompt += "\n\n【当前项目专属指令】\n" + s.activeProjectInstructions
 	}
 	return prompt
+}
+
+// snoozeTodo 稍后提醒：把生效提醒时间推到 now+dur（写 remind_at
+// 一次性覆盖 due_at/周期，投完由提醒引擎清掉），清空已投标记。
+// 已完成的待办不能 snooze（先恢复为待办）。dur 上限 30 天。
+func (svc *personalService) snoozeTodo(id string, dur time.Duration) (PersonalTodo, error) {
+	if dur <= 0 || dur > 30*24*time.Hour {
+		return PersonalTodo{}, fmt.Errorf("%w：稍后提醒时长应在 1 分钟到 30 天之间", ErrInvalidReminderInput)
+	}
+	s := svc.srv
+	s.personalMu.Lock()
+	defer s.personalMu.Unlock()
+	repo, err := s.repoForSaveLocked()
+	if err != nil {
+		return PersonalTodo{}, err
+	}
+	for i := range s.todos {
+		if s.todos[i].ID != id {
+			continue
+		}
+		old := s.todos[i]
+		if old.Status == "done" {
+			return PersonalTodo{}, fmt.Errorf("%w：已完成的待办不能稍后提醒，先恢复为待办", ErrInvalidReminderInput)
+		}
+		next := old
+		next.RemindAt = formatReminderTime(s.reminderClock().Add(dur))
+		next.RemindedAt = ""
+		next.UpdatedAt = time.Now().Format("2006-01-02 15:04")
+		return svc.persistTodoLocked(repo, next, &old)
+	}
+	return PersonalTodo{}, ErrPersonalNotFound
 }

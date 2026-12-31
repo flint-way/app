@@ -509,6 +509,13 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   const previewFile = useCallback(
     async (relPath: string, opts?: { startLine?: number | null; endLine?: number | null }) => {
       try {
+        // 图片走图片预览通道（data_url），不按文本读（会乱码/超限）。
+        if (/\.(png|jpe?g|webp|gif|bmp)$/i.test(relPath)) {
+          const img = await api.readFSImage(relPath);
+          setPreview({ kind: 'image', path: img.path || relPath, content: img.data_url });
+          openWorkbenchTab('preview');
+          return;
+        }
         const data = await api.readFSFile(relPath);
         setPreview({
           kind: 'file',
@@ -908,15 +915,23 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
   // 跨窗口状态同步：其它窗口新建/删除/切换会话、切换模型（含排队
   // 模型生效）后广播，本窗口刷新列表/模型显示。会话只刷新列表不
   // 抢当前视图；本窗口当前对话被其它窗口删除时才跟随后端当前。
+  // 例外：agent 经 app_control 新建/切换对话时带 follow=true，
+  // 本窗口跟随切到新对话（用户刚在对话里让它这么做）。
+  // projects:update：agent 新建/切换项目后刷新左栏项目列表。
   useEffect(() => {
-    const offSessions = onWailsEvent<{ current?: string }>('sessions:update', (payload) => {
+    const offSessions = onWailsEvent<{ current?: string; follow?: boolean }>('sessions:update', (payload) => {
       void (async () => {
         try {
           const data = await api.listSessions();
           const list = data.sessions || [];
           setSessions(list);
           const localCurrent = currentSessionIdRef.current;
-          if (localCurrent && !list.some((s) => s.id === localCurrent)) {
+          const followTarget = payload.follow ? payload.current || data.current : '';
+          if (followTarget && followTarget !== localCurrent && list.some((s) => s.id === followTarget)) {
+            setCurrentSessionId(followTarget);
+            await chatBridgeRef.current?.loadMessages(followTarget);
+            void loadProjects();
+          } else if (localCurrent && !list.some((s) => s.id === localCurrent)) {
             const next = payload.current || data.current || list[0]?.id || '';
             if (next && next !== localCurrent) {
               toast.info('当前对话已在另一个窗口删除，已为你切换');
@@ -929,14 +944,19 @@ export function WorkbenchProvider({ children }: { children: React.ReactNode }) {
         }
       })();
     });
+    const offProjects = onWailsEvent('projects:update', () => {
+      void loadProjects();
+      void loadSessions();
+    });
     const offModels = onWailsEvent('models:update', () => {
       void loadModels();
     });
     return () => {
       offSessions();
+      offProjects();
       offModels();
     };
-  }, [loadModels]);
+  }, [loadModels, loadProjects, loadSessions]);
 
   const currentSessionTitle = useMemo(() => {
     const found = sessions.find((s) => s.id === currentSessionId);

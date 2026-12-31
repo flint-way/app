@@ -8,6 +8,7 @@ import type {
   PersonalMemory,
   PersonalProfile,
   PersonalTodo,
+  CalendarEvent,
 } from '../types';
 
 export const personalApi = {
@@ -34,6 +35,22 @@ export const personalApi = {
     request<{ ok: boolean; todo: PersonalTodo }>('POST', `/api/personal/todos/${encodeURIComponent(id)}/toggle`),
   deletePersonalTodo: (id: string) =>
     request<{ ok: boolean; id: string }>('DELETE', `/api/personal/todos/${encodeURIComponent(id)}`),
+  snoozePersonalTodo: (id: string, minutes = 30) =>
+    request<{ ok: boolean; todo: PersonalTodo }>(
+      'POST',
+      `/api/personal/todos/${encodeURIComponent(id)}/snooze`,
+      { minutes },
+    ),
+  listCalendarEvents: (from?: string, to?: string) => {
+    const q = new URLSearchParams();
+    if (from) q.set('from', from);
+    if (to) q.set('to', to);
+    const qs = q.toString();
+    return request<{ events: CalendarEvent[]; from: string; to: string }>(
+      'GET',
+      '/api/calendar/events' + (qs ? `?${qs}` : ''),
+    );
+  },
   getPersonalBriefing: () => request<PersonalBriefing>('GET', '/api/personal/briefing'),
   // Proactive Butler, Morning Briefing & Memory Candidates
   getProactiveBriefing: () => request<MorningBriefingData>('GET', '/api/proactive/briefing'),

@@ -19,6 +19,15 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { PaneLoadError } from '@/components/workbench/PaneLoadError';
 
+// 邮件/浏览器没有原生工具，统一走 MCP 预设；这里把启用路径写在卡片上，
+// 用户不用猜、助理也不会误报「做不了」。
+const PRESET_SETUP_HINTS: Record<string, string> = {
+  browser:
+    '浏览器走 MCP 预设（Playwright）：点「安装并启动」即可，需本机有 Node.js（npx），首次启动会下载；运行后回对话让助理打开网页。',
+  'mail-calendar':
+    '邮件走 MCP 预设（IMAP/SMTP）：点「配置并安装」填邮箱授权码（不是登录密码），需本机有 uvx；运行后回对话让助理查邮件。',
+};
+
 const PRESET_ICONS: Record<string, React.ReactNode> = {
   globe: <Globe className="h-4 w-4" />,
   compass: <Compass className="h-4 w-4" />,
@@ -34,6 +43,8 @@ export function ExtensionsPane() {
   const [servers, setServers] = useState<MCPServerStatus[]>([]);
   const [tools, setTools] = useState<ExtensionToolItem[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [envFormId, setEnvFormId] = useState<string | null>(null);
+  const [envValues, setEnvValues] = useState<Record<string, string>>({});
   const [loadError, setLoadError] = useState<unknown>(null);
 
   const [showCustom, setShowCustom] = useState(false);
@@ -68,10 +79,11 @@ export function ExtensionsPane() {
     });
   }, [loadAll]);
 
-  const handleInstallPreset = async (p: MCPPresetSpec) => {
+  const handleInstallPreset = async (p: MCPPresetSpec, env?: Record<string, string>) => {
     setBusyId(p.id);
     try {
-      const res = await api.installMCPPreset(p.id);
+      const res = await api.installMCPPreset(p.id, env);
+      if (res.ok) setEnvFormId(null);
       if (res.ok) {
         toast.success(`已安装并启动 ${p.name}（挂载 ${res.server?.tools_count || 0} 个工具）`);
       } else {
@@ -212,11 +224,18 @@ export function ExtensionsPane() {
         <div className="space-y-1.5">
           {presets.map((p) => {
             const busy = busyId === p.id || (p.server_id && busyId === p.server_id);
+            const setupHint = PRESET_SETUP_HINTS[p.id];
+            const runtimeMissing =
+              runtimes &&
+              ((p.command === 'npx' && !runtimes.npx.available) ||
+                (p.command === 'uvx' && !runtimes.uvx.available));
+            const needsEnvForm = p.id === 'mail-calendar' && !p.running;
             return (
               <div
                 key={p.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5"
+                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5"
               >
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-start gap-2">
                   <div className="mt-0.5 shrink-0 text-[var(--text-secondary)]">
                     {PRESET_ICONS[p.icon] || <Globe className="h-4 w-4" />}
@@ -235,6 +254,12 @@ export function ExtensionsPane() {
                     variant="ghost"
                     size="sm"
                     onClick={() => {
+                      if (!p.running) {
+                        toast.warning(
+                          `「${p.name}」还没启用：先点右侧${needsEnvForm ? '「配置并安装」填好授权码' : '「安装并启动」'}，运行后再回对话试用`
+                        );
+                        return;
+                      }
                       insertIntoComposer(p.guide);
                       setActiveView('chat');
                     }}
@@ -260,6 +285,14 @@ export function ExtensionsPane() {
                         <Play className="h-3 w-3 mr-1" /> 启动
                       </Button>
                     )
+                  ) : needsEnvForm ? (
+                    <Button
+                      size="sm"
+                      disabled={Boolean(busy)}
+                      onClick={() => setEnvFormId(envFormId === p.id ? null : p.id)}
+                    >
+                      配置并安装
+                    </Button>
                   ) : (
                     <Button
                       size="sm"
@@ -270,6 +303,61 @@ export function ExtensionsPane() {
                     </Button>
                   )}
                 </div>
+              </div>
+              {setupHint && !p.running && (
+                <div className="mt-1.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {setupHint}
+                  {runtimeMissing && (
+                    <span className="text-[var(--warning)]">
+                      {' '}
+                      当前未检测到 {p.command}，请先安装{p.command === 'npx' ? ' Node.js' : ' uv（提供 uvx）'}再启用。
+                    </span>
+                  )}
+                </div>
+              )}
+              {needsEnvForm && envFormId === p.id && (
+                <div className="mt-2 space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+                  {(p.env_keys || []).map((k) => (
+                    <label key={k} className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                      <span className="w-24 shrink-0 font-mono">{k}</span>
+                      <Input
+                        type={k.includes('PASS') ? 'password' : 'text'}
+                        value={envValues[k] || ''}
+                        onChange={(e) => setEnvValues((prev) => ({ ...prev, [k]: e.target.value }))}
+                        placeholder={
+                          k === 'IMAP_HOST'
+                            ? '如 imap.qq.com / imap.gmail.com / imap.163.com'
+                            : k === 'IMAP_USER'
+                              ? '邮箱地址'
+                              : '邮箱授权码（不是登录密码）'
+                        }
+                        className="h-7 flex-1 text-xs"
+                      />
+                    </label>
+                  ))}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--text-muted)]">
+                      授权码在邮箱设置→POP3/IMAP 里生成；凭据加密落盘，不回显。
+                    </span>
+                    <Button
+                      size="sm"
+                      disabled={Boolean(busy)}
+                      onClick={() => {
+                        const env = Object.fromEntries(
+                          (p.env_keys || []).map((k) => [k, (envValues[k] || '').trim()])
+                        );
+                        if (Object.values(env).some((v) => !v)) {
+                          toast.warning('请填完 IMAP_HOST / IMAP_USER / IMAP_PASS 再安装');
+                          return;
+                        }
+                        void handleInstallPreset(p, env);
+                      }}
+                    >
+                      保存并启动
+                    </Button>
+                  </div>
+                </div>
+              )}
               </div>
             );
           })}

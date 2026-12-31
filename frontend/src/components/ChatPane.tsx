@@ -4,6 +4,7 @@ import {
   ArrowDown,
   Atom,
   BookOpen,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -22,7 +23,9 @@ import {
   Search,
   ShieldCheck,
   ShieldAlert,
+  Square,
   User,
+  Volume2,
   Wifi,
   XCircle,
 } from 'lucide-react';
@@ -39,10 +42,15 @@ import {
   ApprovalRecordCard,
 } from '@/components/ApprovalCards';
 import { InterviewCard } from '@/components/InterviewCard';
+import { GeneratedImagePreview } from '@/components/GeneratedImagePreview';
 import { DotNav } from '@/components/DotNav';
 import type { DotQuestion } from '@/components/DotNav';
 import { FlintLogo } from '@/components/FlintLogo';
 import { cn, fmtStepDur, formatMaybeJSON, humanizeSessionTitle, summarizeOutput, toolMeta } from '@/lib/utils';
+import { api } from '@/lib/api';
+import { parseScreenAttachment } from '@/lib/screenAttachment';
+import { speakText, stopSpeaking } from '@/lib/voice';
+import { apiErrorText } from '@/lib/apiError';
 import type { AssistantTurnData, DryRunNoticeData, ToolGroup, UserMessageData } from '@/lib/types';
 
 const QUICK_PROMPTS = [
@@ -89,8 +97,43 @@ function fmtZhElapsed(ms: number): string {
 }
 
 function ToolGroupRow({ group }: { group: ToolGroup }) {
-  const { previewFile } = useFlintway();
+  const { previewFile, setAttachments, insertIntoComposer, attachments } = useFlintway();
   const [expanded, setExpanded] = useState(false);
+  const [askingScreen, setAskingScreen] = useState(false);
+
+  // pc_screen_inspect 截屏结果一键入对话附件（截屏直接问）：
+  // 取最近一次带 attachment 的截屏结果，点按钮把图片加进输入区附件
+  // 并预填提问，用户确认后发送走既有多模态路径。
+  const screenRef =
+    group.name === 'pc_screen_inspect'
+      ? [...group.calls].reverse().map((c) => parseScreenAttachment(c.detail)).find(Boolean) || null
+      : null;
+  const handleScreenAsk = async () => {
+    if (!screenRef || askingScreen) return;
+    if (attachments.length >= 8) {
+      toast.warning('附件已满（最多 8 个），先删掉一个再加截屏');
+      return;
+    }
+    setAskingScreen(true);
+    try {
+      const res = await api.screenAttachment(screenRef.path);
+      if (!res.ok || !res.attachment?.url) {
+        toast.error('截屏入附件失败，请重新截屏后再试');
+        return;
+      }
+      setAttachments((prev) =>
+        prev.some((a) => a.url === res.attachment.url)
+          ? prev
+          : [...prev, { ...res.attachment, type: 'image' }].slice(0, 8)
+      );
+      insertIntoComposer('看看这张截屏，帮我分析当前画面：');
+      toast.success('截屏已加入对话附件，确认后发送即可');
+    } catch (e) {
+      toast.error('截屏入附件失败：' + (e as Error).message);
+    } finally {
+      setAskingScreen(false);
+    }
+  };
 
   const calls = group.calls;
   let phase: 'start' | 'confirm' | 'error' | 'denied' | 'done' = 'done';
@@ -169,6 +212,33 @@ function ToolGroupRow({ group }: { group: ToolGroup }) {
           )}
         </div>
       </button>
+
+      {screenRef && phase === 'done' && (
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1.5">
+          <span className="min-w-0 truncate text-[11px] text-[var(--text-muted)]">
+            已截屏 {screenRef.name}，可把图片加入对话让视觉模型看
+          </span>
+          <button
+            type="button"
+            disabled={askingScreen}
+            onClick={() => void handleScreenAsk()}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:text-[var(--accent)] disabled:opacity-50 cursor-pointer"
+          >
+            {askingScreen ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Camera className="h-3 w-3" />
+            )}
+            截屏直接问
+          </button>
+        </div>
+      )}
+
+      {group.name === 'generate_image' && group.filePath && phase === 'done' && (
+        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5">
+          <GeneratedImagePreview path={group.filePath} variant="thumb" />
+        </div>
+      )}
 
       {expanded && (
         <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 space-y-2 text-[11px]">
@@ -646,6 +716,21 @@ function ChatErrorCard({ data }: { data: AssistantTurnData }) {
 function AssistantBubble({ data }: { data: AssistantTurnData }) {
   const { sendMessage, busy } = useFlintway();
   const [copied, setCopied] = useState(false);
+  const [speakState, setSpeakState] = useState<'idle' | 'loading' | 'playing'>('idle');
+
+  const handleSpeak = () => {
+    if (speakState !== 'idle') {
+      stopSpeaking();
+      setSpeakState('idle');
+      return;
+    }
+    void speakText(data.content || '', (state) =>
+      setSpeakState(state === 'done' ? 'idle' : state)
+    ).catch((e) => {
+      setSpeakState('idle');
+      toast.error(apiErrorText(e));
+    });
+  };
   const hasProcess = Boolean(data.reasoning?.trim() || data.toolGroups.length > 0 || data.retries.length > 0);
 
   const handleCopy = () => {
@@ -683,7 +768,7 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
 
         {/* Actions */}
         {data.status !== 'streaming' && (
-          <div className="flex items-center gap-1.5 pt-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+          <div className={cn('flex items-center gap-1.5 pt-0.5 transition-opacity group-hover:opacity-100', speakState !== 'idle' ? 'opacity-100' : 'opacity-0')}>
             {data.content && (
               <button
                 type="button"
@@ -692,6 +777,27 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
               >
                 {copied ? <Check className="h-3 w-3 text-[var(--success)]" /> : <Copy className="h-3 w-3" />}
                 <span>复制</span>
+              </button>
+            )}
+            {data.content && (
+              <button
+                type="button"
+                onClick={handleSpeak}
+                title={
+                  speakState === 'idle'
+                    ? '朗读这条回复（走当前供应商语音合成）'
+                    : '停止朗读'
+                }
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {speakState === 'loading' ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : speakState === 'playing' ? (
+                  <Square className="h-3 w-3 fill-current" />
+                ) : (
+                  <Volume2 className="h-3 w-3" />
+                )}
+                <span>{speakState === 'idle' ? '朗读' : '停止'}</span>
               </button>
             )}
             {data.promptForRetry && !busy && data.status !== 'error' && !isBlankTurn(data) && (

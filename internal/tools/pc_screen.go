@@ -7,10 +7,32 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/flint-way/core/tool"
 )
+
+// ScreenCapturePath 生成截屏文件路径（临时目录 flintway-screen-*.png，
+// 带毫秒防同秒覆盖）。前端「截屏直接问」与 server 附件端点靠这个
+// 命名约定识别可入对话的截屏文件。
+func ScreenCapturePath() string {
+	return filepath.Join(os.TempDir(),
+		fmt.Sprintf("flintway-screen-%s.png", time.Now().Format("20060102-150405.000")))
+}
+
+// psQuote 把路径转成 PowerShell 单引号字面量（内部单引号双写转义）。
+func psQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// screenAttachmentJSON 截屏结果里附带的附件描述：前端工具结果卡据此
+// 渲染「截屏直接问」按钮，一键把图片加入对话附件。
+func screenAttachmentJSON(path string) string {
+	return fmt.Sprintf(
+		`attachment = @{ path = %s; name = %s; mime = 'image/png'; type = 'image' }`,
+		psQuote(path), psQuote(filepath.Base(path)))
+}
 
 // PCScreenInspectTool 查看当前前台活动窗口信息或截取主屏幕保存为图片。
 type PCScreenInspectTool struct{}
@@ -26,8 +48,10 @@ func (t *PCScreenInspectTool) Metadata() tool.ToolMetadata {
 
 func (t *PCScreenInspectTool) Definition() tool.ToolDefinition {
 	return tool.ToolDefinition{
-		Name:        "pc_screen_inspect",
-		Description: "查看当前电脑前台窗口标题/进程、读取前台窗口 UIA 控件树，或截取主屏幕画面（含上下文）。",
+		Name: "pc_screen_inspect",
+		Description: "查看当前电脑前台窗口标题/进程、读取前台窗口 UIA 控件树，或截取主屏幕画面（含上下文）。" +
+			"截屏结果带 attachment 字段，用户可在工具结果卡点「截屏直接问」一键把截屏加入对话附件再提问；" +
+			"你自己看不到图片内容时不要编造画面，提示用户点该按钮或用视觉模型。",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -85,7 +109,7 @@ $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 		return runPS(ctx, ps)
 
 	case "capture":
-		outPath := filepath.Join(os.TempDir(), fmt.Sprintf("flintway-screen-%d.png", time.Now().Unix()))
+		outPath := ScreenCapturePath()
 		ps := fmt.Sprintf(`
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -93,19 +117,22 @@ $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-$bmp.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png)
+$bmp.Save(%s, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose()
 $bmp.Dispose()
 [PSCustomObject]@{
-  path = '%s'
+  path = %s
+  mime = 'image/png'
   width = $bounds.Width
   height = $bounds.Height
-} | ConvertTo-Json -Compress
-`, outPath, outPath)
+  %s
+  ask_hint = '点工具结果卡上的「截屏直接问」，可把这张截屏一键加入对话附件'
+} | ConvertTo-Json -Depth 3 -Compress
+`, psQuote(outPath), psQuote(outPath), screenAttachmentJSON(outPath))
 		return runPS(ctx, ps)
 
 	case "capture_context":
-		outPath := filepath.Join(os.TempDir(), fmt.Sprintf("flintway-screen-%d.png", time.Now().Unix()))
+		outPath := ScreenCapturePath()
 		ps := fmt.Sprintf(`
 Add-Type @"
 using System;
@@ -129,19 +156,21 @@ $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-$bmp.Save('%s', [System.Drawing.Imaging.ImageFormat]::Png)
+$bmp.Save(%s, [System.Drawing.Imaging.ImageFormat]::Png)
 $g.Dispose()
 $bmp.Dispose()
 [PSCustomObject]@{
-  path = '%s'
+  path = %s
   mime = 'image/png'
   width = $bounds.Width
   height = $bounds.Height
   title = $sb.ToString()
   process = if ($proc) { $proc.Name } else { "" }
   pid = $pid
-} | ConvertTo-Json -Compress
-`, outPath, outPath)
+  %s
+  ask_hint = '点工具结果卡上的「截屏直接问」，可把这张截屏一键加入对话附件'
+} | ConvertTo-Json -Depth 3 -Compress
+`, psQuote(outPath), psQuote(outPath), screenAttachmentJSON(outPath))
 		return runPS(ctx, ps)
 
 	case "ui_tree":

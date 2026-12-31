@@ -101,12 +101,28 @@ func ToolMeta(name string) (label, category string) {
 		return "全盘找文件", "pc"
 	case "pc_read_document":
 		return "读取文档", "pc"
+	case "pc_file_convert":
+		return "文件转换", "pc"
+	case "clipboard":
+		return "剪贴板", "pc"
 	case "pc_scene_macro":
 		return "场景模式", "pc"
 	case "manage_personal_memory":
 		return "个人记忆", "personal"
 	case "manage_todo":
 		return "待办提醒", "personal"
+	case "manage_calendar":
+		return "本地日历", "personal"
+	case "app_control":
+		return "操作项目/对话", "personal"
+	case "generate_image":
+		return "生成图片", "personal"
+	case "open_target":
+		return "打开文件/链接", "pc"
+	case "pc_file_batch":
+		return "批量整理文件", "pc"
+	case "notify":
+		return "发送通知", "personal"
 	default:
 		return name, "tool"
 	}
@@ -245,6 +261,28 @@ func BuildChatEntries(msgs []agent2.Message) []ChatEntryVM {
 
 	for i, m := range msgs {
 		switch m.Role {
+		case "tool":
+			// 工具结果回填：generate_image 的结果带生成图相对路径，
+			// 写回对应工具组 FilePath，历史会话重开也能内嵌预览图
+			// （与流式 tool 事件 file_path 同口径）。其余工具结果
+			// 不进视图模型（保持原行为）。
+			if pending == nil || m.ToolCallID == "" {
+				continue
+			}
+			for gi := range pending.ToolGroups {
+				grp := &pending.ToolGroups[gi]
+				if grp.Name != "generate_image" {
+					continue
+				}
+				for ci := range grp.Calls {
+					if grp.Calls[ci].ID == m.ToolCallID {
+						if rel := generatedImageRelPath(m.Message); rel != "" {
+							grp.FilePath = rel
+						}
+						grp.Calls[ci].Detail = m.Message
+					}
+				}
+			}
 		case "user":
 			flush()
 			userTurnCount++

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"mime"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/flint-way/app/internal/server"
+	"github.com/flint-way/app/internal/tools"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 )
@@ -478,6 +481,37 @@ func (h *desktopHost) Call(action string, args map[string]any) (map[string]any, 
 		}
 		app.Clipboard.SetText(argString(args, "text"))
 		return map[string]any{"ok": true}, nil
+	case "clipboard.read_image":
+		// 剪贴板图片 → 对话附件形状（data URL）。无图片/平台不支持
+		// 时返回人话错误，前端据此回退到文本读取，不静默。
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		data, err := tools.ReadClipboardImagePNG(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"ok":   true,
+			"url":  "data:image/png;base64," + base64.StdEncoding.EncodeToString(data),
+			"name": fmt.Sprintf("clipboard-%s.png", time.Now().Format("20060102-150405")),
+			"mime": "image/png",
+			"type": "image",
+		}, nil
+	case "clipboard.write_image":
+		// 本地图片文件 → 剪贴板（path 参数；data URL 超桥接体积上限不走这里）。
+		path := strings.TrimSpace(argString(args, "path"))
+		if path == "" {
+			return nil, fmt.Errorf("缺少 path 参数（本地图片文件路径）")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		argJSON, _ := json.Marshal(map[string]string{
+			"action": "write_image", "input_path": path,
+		})
+		if _, err := (&tools.ClipboardTool{}).Execute(ctx, string(argJSON)); err != nil {
+			return nil, err
+		}
+		return map[string]any{"ok": true, "path": path}, nil
 	case "editor.open":
 		path := strings.TrimSpace(argString(args, "path"))
 		if path == "" {

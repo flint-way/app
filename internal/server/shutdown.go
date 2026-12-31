@@ -102,6 +102,7 @@ func (s *Server) Shutdown(timeout time.Duration) {
 		s.stopAutomation()
 		s.stopPerception()
 		s.stopProactiveCore()
+		s.stopReminderEngine()
 		if s.bellStop != nil {
 			s.bellStop()
 			s.bellStop = nil

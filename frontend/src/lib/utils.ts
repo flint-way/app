@@ -78,6 +78,17 @@ export function toolMeta(name: string): { label: string; category: string } {
     search_knowledge: { label: '检索知识库', category: 'rag' },
     update_steps: { label: '更新任务进度', category: 'plan' },
     ask_user: { label: '向用户提问', category: 'hitl' },
+    generate_image: { label: '生成图片', category: 'personal' },
+    web_fetch: { label: '抓取网页', category: 'search' },
+    weather: { label: '查天气', category: 'search' },
+    search: { label: '联网搜索', category: 'search' },
+    http_get: { label: '获取网页', category: 'search' },
+    clipboard: { label: '剪贴板', category: 'pc' },
+    open_target: { label: '打开文件/链接', category: 'pc' },
+    pc_file_batch: { label: '批量整理文件', category: 'pc' },
+    notify: { label: '发送通知', category: 'personal' },
+    manage_todo: { label: '待办提醒', category: 'personal' },
+    app_control: { label: '操作项目/对话', category: 'personal' },
   };
   return map[name] || { label: name, category: 'tool' };
 }

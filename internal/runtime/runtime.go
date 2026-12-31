@@ -191,7 +191,9 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, *tools.Backgrou
 		&localtools.Search{},
 		runCmd,
 		sysInspect,
-		&localtools.Clipboard{},
+		// app 侧剪贴板工具替代 core 纯文本版（同名 clipboard）：
+		// 文本行为不变，另补图片读写（Win/Mac，Linux 明确降级）。
+		&tools.ClipboardTool{},
 		&localtools.OpenTarget{},
 		&tools.PCHealthTool{},
 		&tools.PCAppControlTool{},
@@ -200,7 +202,10 @@ func NewAgent(ctx context.Context, opts Options) (*agent2.Agent, *tools.Backgrou
 		&tools.PCFileSearchTool{},
 		&tools.PCReadDocumentTool{},
 		&tools.PCDocumentWriteTool{},
+		&tools.PCFileConvertTool{},
 		&tools.PCSceneMacroTool{},
+		&tools.WebFetchTool{AllowPrivateNetwork: allowPrivateNet},
+		&tools.WeatherTool{},
 	}
 	// 后台任务用 app 侧管理器替代 core 工具：Windows Job Object /
 	// Unix 进程组整树清理 + 终态任务表回收（core 版 Windows 只杀
@@ -252,6 +257,19 @@ func composeDesktopPrompt(workDir string) string {
 - pc_file_search：全盘极速找文件（优先 Everything，自动回退并发目录扫描）。
 - pc_read_document：原生读取 Word (.docx)、Excel (.xlsx)、PPT (.pptx)、PDF 与本地文本。
 - pc_app_control / pc_system_control / pc_scene_macro：开关或切换软件、音量/锁屏/关机/打开网页、执行「上班/专注/下班」场景模式。
-- pc_screen_inspect：查看当前前台窗口或截屏保存图片。
-- manage_personal_memory / manage_todo：记录用户长期偏好、创建待办与绑定 Cron 定时提醒。`)
+- pc_screen_inspect：查看当前前台窗口或截屏保存图片；截屏结果卡有「截屏直接问」可一键入对话附件。
+- pc_file_convert：本地文件转换（Markdown/文本→PDF/Word，图片转格式/压缩/缩放），不联网。
+- clipboard：剪贴板文本与图片读写（read_image 存图、write_image 把图片写入剪贴板供用户粘贴；Linux 图片降级）。
+- 邮件与浏览器自动化没有原生工具，走 MCP 预设：邮件=「邮件与日程 (IMAP / SMTP MCP)」、浏览器=「浏览器自动化 (Playwright MCP)」，入口在设置→扩展 / MCP→一键标准 MCP 预设。用户问收发邮件/操作浏览器时，先确认对应预设已安装并运行；没装就指路去那里点「安装并启动」（邮件需填 IMAP 授权码，浏览器需本机有 Node.js/npx），绝不能说做不了，也不要自己拼 IMAP/CDP 命令。
+- clipboard：读写本机系统剪贴板（action=read 读当前剪贴板文本，action=write 把 text 写入剪贴板）。用户让你「看看我复制了什么/把这段复制到剪贴板/复制一下」时直接调用，绝不能说做不了、没有剪贴板工具或让用户自己复制粘贴。
+- open_target：用系统默认应用打开本机文件、目录或 https 链接（target 传路径或 URL）。用户让你「打开这个文件/文件夹/链接」时直接调用，绝不能说做不了、无法打开本机文件或让用户自己去文件管理器里找。
+- pc_file_batch：安全批量整理文件（批量重命名 rename、按类型归类 organize、重复文件清理 dedupe），必须先 phase=preview 出预览清单、用户确认后 phase=apply 执行、随时可 phase=undo 撤回。用户让你批量改名/整理文件夹/清重复文件时直接调用，绝不能说做不了或只能一个个手动处理。
+- manage_personal_memory / manage_todo：记录用户长期偏好；创建待办与提醒。提醒用法：一次性提醒用 manage_todo action=create + title + due_at（如「2026-12-31 15:00」）；周期提醒再加 recurrence 5 段 Cron（如「0 9 * * *」每天 9 点、「0 9 * * 1」每周一 9 点），到点自动发系统通知并进铃铛。用户说「提醒我…/到点叫我/每天提醒我…」时必须直接调用 manage_todo 建好并把提醒时间复述给用户确认，绝不能说做不了、没有提醒功能或只口头答应不建。due_at 可直接写相对说法（「30分钟后」「明天下午3点」「周五 15:00」），系统会解析校验；用户要推迟提醒用 manage_todo action=snooze。
+- manage_calendar：本地日历，记有起止的日程（开会/航班/生日），开始前提前提醒。与待办边界：要做完的事用 manage_todo，某段时间发生的事用 manage_calendar。本地日历不与云端同步；连 iCloud/飞书等 CalDAV 时引导用户去设置→扩展/MCP 启用 calendar-caldav 预设，不要把云端日程抄进本地表冒充同步。
+- notify：立刻给用户发一条系统通知（title+body），同时进铃铛任务中心；免打扰时段只进铃铛不弹 toast，工具有限频不要连发。用户让你「通知我/提醒我一下（立即）」或长任务完成要知会用户时直接调用，绝不能说做不了、无法发通知。注意：定点/周期提醒用上面的 manage_todo，不要用 notify 冒充定时。
+- app_control：操作 Flintway 自身的项目与对话（新建/切换/修改项目，新建/切换/移动/重命名对话）。用户让你建项目或对话时直接调用它执行，绝不能说无法点击 UI、教用户自己去点左栏的 +。
+- generate_image：生成图片（当前供应商的 images 接口，保存到工作区 generated-images/，生成后自动在右栏预览并在对话内嵌可点大图）。用户让你画图时直接调用，绝不能说没有生成图片的工具；不支持时如实转达工具的人话错误并建议换模型。生成成功后告诉用户图片已在对话/右栏预览即可，不要贴本地路径假装已显示。
+- web_fetch：抓网页正文（去导航/广告的 readability 提取）。用户给链接让你看/总结、或 search 后要读全文时用它，不要用 http_get 啃整页噪声；抓不到（JS 渲染/登录/反爬）如实说明并改用 search 摘要，不要编造正文。
+- weather：查天气（Open-Meteo 免费数据源）。问天气/温度/下雨/穿衣出行必须用它，不要用 search 猜温度；资讯/新闻速查用 search，读全文再用 web_fetch。
+总原则：上面及工具列表里有的能力，用户让你做时必须直接调用对应工具真正执行，绝不能说做不了、没有这个工具、无法操作这台电脑，也不要教用户自己手动做来代替调用；工具返回错误时如实转达人话原因并给下一步建议。`)
 }

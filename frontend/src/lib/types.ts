@@ -620,8 +620,9 @@ export interface ApprovalRecord {
 }
 
 export interface PreviewState {
-  kind: 'empty' | 'file' | 'diff';
+  kind: 'empty' | 'file' | 'diff' | 'image';
   path: string;
+  /** file/diff 为文本内容；image 为 data_url。 */
   content: string;
   startLine?: number | null;
   endLine?: number | null;
@@ -1117,6 +1118,21 @@ export interface PersonalTodo {
   tags?: string[];
   recurrence?: string;
   cron_job_id?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 本地日历事件（/api/calendar/events；与待办边界：发生的事 vs 要做完的事）。 */
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  notes?: string;
+  location?: string;
+  start_at: string;
+  end_at: string;
+  all_day?: boolean;
+  remind_before_minutes: number;
+  recurrence?: string;
   created_at: string;
   updated_at: string;
 }

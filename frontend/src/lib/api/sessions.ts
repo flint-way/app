@@ -39,6 +39,12 @@ export const sessionsApi = {
   getFSFiles: () => request<{ files: string[] }>('GET', '/api/fs/files'),
   readFSFile: (path: string) =>
     request<{ path: string; content: string }>('GET', `/api/fs/read?path=${encodeURIComponent(path)}`),
+  // 图片内嵌预览通道：后端过 path_guard 后回 data_url（见 image_preview.go）。
+  readFSImage: (path: string) =>
+    request<{ path: string; mime: string; size: number; data_url: string }>(
+      'GET',
+      `/api/fs/image?path=${encodeURIComponent(path)}`
+    ),
   getFSDiff: () => request<{ files: DiffFile[]; diff?: string }>('GET', '/api/fs/diff'),
   listProjects: () =>
     request<{ projects: ProjectItem[]; active_project_id: string; workdir: string }>('GET', '/api/projects'),

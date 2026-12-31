@@ -400,74 +400,21 @@ func (s *Server) handleProjectImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// path 可选：不给就是建一个不绑文件夹的项目（只收拢对话与说明）。
-	abs := ""
-	if strings.TrimSpace(req.Path) != "" {
-		resolved, err := resolveUserPath(req.Path)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+	// 核心逻辑与 app_control 工具共用 createProject。
+	spec, err := s.createProject(req.Name, req.Path, req.Icon, req.Instructions)
+	if err != nil {
+		if spec.ID != "" {
+			// 同一文件夹重复绑项目：冲突并指出已有项目。
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "project": spec})
 			return
 		}
-		info, err := os.Stat(resolved)
-		if err != nil || !info.IsDir() {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "文件夹不存在或不可访问"})
+		if strings.HasPrefix(err.Error(), "保存项目失败") {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
-		abs = resolved
-	}
-
-	now := time.Now().Unix()
-	s.projMu.Lock()
-	s.loadProjectsLocked()
-	if abs != "" {
-		// 同一文件夹只能绑一个项目：重复建直接冲突报错并指出已有项目，
-		// 不静默改名/覆盖已有项目（前端也会提前提示）。
-		if existing := s.findProjectByPathLocked(abs); existing != nil {
-			spec := *existing
-			s.projMu.Unlock()
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":   "这个文件夹已经是项目「" + spec.Name + "」了，不能重复建项目",
-				"project": spec,
-			})
-			return
-		}
-	}
-
-	name := strings.TrimSpace(req.Name)
-	if name == "" && abs != "" {
-		name = filepath.Base(abs)
-		if name == "." || name == string(filepath.Separator) || name == "" {
-			name = abs
-		}
-	}
-	if name == "" {
-		name = "新项目"
-	}
-	spec := ProjectSpec{
-		ID:             newPersonalID("proj"),
-		Name:           name,
-		Path:           abs,
-		Icon:           strings.TrimSpace(req.Icon),
-		Instructions:   req.Instructions,
-		CreatedAt:      now,
-		UpdatedAt:      now,
-		PathAuthorized: abs != "",
-		Source:         "manual",
-	}
-	s.projects = append([]ProjectSpec{spec}, s.projects...)
-	saveErr := s.saveProjectsLocked()
-	s.projMu.Unlock()
-	if saveErr != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存项目失败：" + saveErr.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-
-	if abs != "" {
-		s.wsMu.Lock()
-		s.wsLoaded = true
-		s.wsProjects = append([]string{abs}, s.wsProjects...)
-		s.wsMu.Unlock()
-	}
-
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "project": spec})
 }
 

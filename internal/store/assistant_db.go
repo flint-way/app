@@ -213,12 +213,13 @@ func initAssistantSchema(db *sql.DB) error {
 	}
 	// 个人画像/记忆/待办表 + schema_version（见 personal.go）。
 	stmts = append(stmts, personalSchemaStmts...)
+	// 本地日历表 + 存量 personal_todos 补 reminded_at 列（见 calendar.go）。
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
 			return err
 		}
 	}
-	return nil
+	return ensureCalendarSchema(db)
 }
 
 // ExpandCJKForFTS preprocesses text for FTS5(unicode61): ASCII/alphanumeric words

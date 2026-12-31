@@ -95,6 +95,10 @@ func (s *Server) handlePersonalTodosCreate(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	todo, err := s.personal().createTodo(req.Title, req.Notes, req.DueAt, req.Priority, req.Recurrence, req.Tags)
+	if errors.Is(err, ErrInvalidReminderInput) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存待办失败: " + err.Error()})
 		return
@@ -112,6 +116,10 @@ func (s *Server) handlePersonalTodosUpdate(w http.ResponseWriter, r *http.Reques
 	todo, err := s.personal().updateTodo(id, req)
 	if errors.Is(err, ErrPersonalNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "待办不存在"})
+		return
+	}
+	if errors.Is(err, ErrInvalidReminderInput) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	if err != nil {
@@ -273,15 +281,16 @@ func (t *personalTodoTool) Metadata() tool.ToolMetadata {
 
 func (t *personalTodoTool) Definition() tool.ToolDefinition {
 	return tool.ToolDefinition{
-		Name:        "manage_todo",
-		Description: "创建、查看或完成用户的个人待办与定时提醒（支持绑定 Cron 周期表达式自动触发系统通知）。",
+		Name: "manage_todo",
+		Description: "创建、查看、完成或稍后提醒（snooze）用户的个人待办与定时提醒：到点自动投递系统通知+铃铛+桌宠气泡，支持一次性时间与 Cron 周期。" +
+			"与 manage_calendar 的边界：要做完的事（可勾完成）用待办；某段时间发生的日程（开会/航班）用日历。",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"action": map[string]any{
 					"type":        "string",
-					"enum":        []string{"create", "list", "toggle"},
-					"description": "操作类型：create 新建待办，list 列出待办，toggle 切换完成状态",
+					"enum":        []string{"create", "list", "toggle", "snooze", "delete"},
+					"description": "操作类型：create 新建，list 列出，toggle 切换完成，snooze 稍后提醒，delete 删除",
 				},
 				"title": map[string]any{
 					"type":        "string",
@@ -293,7 +302,7 @@ func (t *personalTodoTool) Definition() tool.ToolDefinition {
 				},
 				"due_at": map[string]any{
 					"type":        "string",
-					"description": "截止时间描述（如 2026-12-26 15:00）",
+					"description": "提醒/截止时间，可写相对或口语说法：30分钟后、明天下午3点、周五 15:00、2026-12-26 15:00；到点自动提醒",
 				},
 				"priority": map[string]any{
 					"type":        "string",
@@ -306,7 +315,11 @@ func (t *personalTodoTool) Definition() tool.ToolDefinition {
 				},
 				"id": map[string]any{
 					"type":        "string",
-					"description": "待办 ID（toggle 时必填）",
+					"description": "待办 ID（toggle/snooze/delete 时必填）",
+				},
+				"snooze_minutes": map[string]any{
+					"type":        "integer",
+					"description": "snooze 时推迟多少分钟（默认 30）",
 				},
 			},
 			"required": []string{"action"},
@@ -316,14 +329,15 @@ func (t *personalTodoTool) Definition() tool.ToolDefinition {
 
 func (t *personalTodoTool) Execute(ctx context.Context, argument string) (string, error) {
 	var args struct {
-		Action     string   `json:"action"`
-		Title      string   `json:"title"`
-		Notes      string   `json:"notes"`
-		DueAt      string   `json:"due_at"`
-		Priority   string   `json:"priority"`
-		Recurrence string   `json:"recurrence"`
-		ID         string   `json:"id"`
-		Tags       []string `json:"tags"`
+		Action        string   `json:"action"`
+		Title         string   `json:"title"`
+		Notes         string   `json:"notes"`
+		DueAt         string   `json:"due_at"`
+		Priority      string   `json:"priority"`
+		Recurrence    string   `json:"recurrence"`
+		ID            string   `json:"id"`
+		SnoozeMinutes int      `json:"snooze_minutes"`
+		Tags          []string `json:"tags"`
 	}
 	if err := json.Unmarshal([]byte(argument), &args); err != nil {
 		return "", err
@@ -353,7 +367,56 @@ func (t *personalTodoTool) Execute(ctx context.Context, argument string) (string
 		}
 		b, _ := json.Marshal(todo)
 		return "已更新待办：" + string(b), nil
+	case "snooze":
+		minutes := args.SnoozeMinutes
+		if minutes == 0 {
+			minutes = 30
+		}
+		todo, err := t.srv.personal().snoozeTodo(args.ID, time.Duration(minutes)*time.Minute)
+		if errors.Is(err, ErrPersonalNotFound) {
+			return "", fmt.Errorf("未找到待办: %s", args.ID)
+		}
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(todo)
+		return "已稍后提醒：" + string(b), nil
+	case "delete":
+		found, err := t.srv.personal().deleteTodo(args.ID)
+		if err != nil {
+			return "", fmt.Errorf("删除待办失败: %w", err)
+		}
+		if !found {
+			return "", fmt.Errorf("未找到待办: %s", args.ID)
+		}
+		return "已删除待办 " + args.ID, nil
 	default:
 		return "", fmt.Errorf("未知 action: %s", args.Action)
 	}
+}
+
+// handlePersonalTodosSnooze 稍后提醒：{minutes} 推迟分钟数（默认 30）。
+func (s *Server) handlePersonalTodosSnooze(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	var req struct {
+		Minutes int `json:"minutes"`
+	}
+	_ = readJSONBody(r, &req)
+	if req.Minutes == 0 {
+		req.Minutes = 30
+	}
+	todo, err := s.personal().snoozeTodo(id, time.Duration(req.Minutes)*time.Minute)
+	if errors.Is(err, ErrPersonalNotFound) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "待办不存在"})
+		return
+	}
+	if errors.Is(err, ErrInvalidReminderInput) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存待办失败: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "todo": todo})
 }

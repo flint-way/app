@@ -91,6 +91,7 @@ type Server struct {
 	automationService
 	mcpService
 	proactiveService
+	reminderService
 	perceptionService
 	confirmMu     sync.Mutex
 	confirms      map[string]confirmEntry
@@ -205,6 +206,10 @@ type Server struct {
 	interruptFn    func(reason string) bool // 仅测试注入：替代 agent.Interrupt 观测调用
 	pendingModelMu sync.Mutex
 	pendingModel   string // run 进行中排队的切模型，run 结束后应用
+	// app_control 工具在 run 内排队的新建/切换对话，run 结束后应用
+	// （core NewSession/SwitchSession 取 core runMu，run 内直调自死锁）。
+	pendingAppMu     sync.Mutex
+	pendingAppAction *pendingAppAction
 
 	// 个人画像、长期记忆与待办中枢。持久化在 SQLite personal_* 表
 	// （store.PersonalRepository），profile/memories/todos 是其内存
@@ -335,6 +340,10 @@ func New(ag *agent2.Agent, mode string) *Server {
 		}
 		_ = ag.Register(&personalMemoryTool{srv: s})
 		_ = ag.Register(&personalTodoTool{srv: s})
+		_ = ag.Register(&calendarTool{srv: s})
+		_ = ag.Register(&appControlTool{srv: s})
+		_ = ag.Register(&imageGenTool{srv: s})
+		_ = ag.Register(&notifyTool{srv: s})
 	}
 	// 构造期实例化各域 service 的指针状态，消除首用懒创建：
 	// bell store、interview service、automation store、MCP 生态层
@@ -354,6 +363,7 @@ func New(ag *agent2.Agent, mode string) *Server {
 	s.bellCtx, s.bellStop = context.WithCancel(context.Background())
 	s.startBellWatcher(s.bellCtx)
 	s.startProactiveCore()
+	s.startReminderEngine()
 	s.startAutomation()
 	s.startPerception()
 	return s
@@ -654,6 +664,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerSchedulesRoutes(mux)
 	s.registerWorkbenchRoutes(mux)
 	s.registerPerceptionRoutes(mux)
+	s.registerVoiceRoutes(mux)
 	return mux
 }
 

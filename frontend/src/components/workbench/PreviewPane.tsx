@@ -5,6 +5,7 @@ import { useUIStore, useWorkbenchStore } from '@/store/useFlintwayStore';
 import { Button } from '@/components/ui/button';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import { SandboxedPreviewFrame, previewKindForLang } from '@/components/PreviewCard';
+import { GeneratedImagePreview } from '@/components/GeneratedImagePreview';
 import { cn, guessLangFromPath } from '@/lib/utils';
 
 export function PreviewPane() {
@@ -21,7 +22,8 @@ export function PreviewPane() {
   const showRendered = Boolean(filePreviewKind) && renderMode === 'preview' && !preview.startLine;
 
   const lines = useMemo(() => {
-    if (preview.kind === 'empty') return [];
+    // image 的 content 是 data_url，不能按文本切行/高亮。
+    if (preview.kind === 'empty' || preview.kind === 'image') return [];
     return (preview.content || '').split('\n');
   }, [preview]);
 
@@ -124,7 +126,14 @@ export function PreviewPane() {
         </div>
       </div>
 
-      {showRendered && filePreviewKind ? (
+      {preview.kind === 'image' ? (
+        <div className="flex-1 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3">
+          <GeneratedImagePreview path={preview.path} presetDataUrl={preview.content} variant="pane" />
+          <div className="mt-2 text-center text-[11px] text-[var(--text-muted)]">
+            点击图片查看大图
+          </div>
+        </div>
+      ) : showRendered && filePreviewKind ? (
         filePreviewKind === 'markdown' ? (
           <div className="flex-1 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
             <MarkdownRenderer content={preview.content} disablePreviewCards />

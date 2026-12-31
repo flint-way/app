@@ -332,8 +332,17 @@ func (s *Server) runChatStream(
 			toolName := td.Call.Function.Name
 			toolArgs := td.Call.Function.Arguments
 			targetPath, startLine, endLine := ExtractToolFileTarget(toolName, toolArgs)
+			// generate_image 完成时从工具结果提取生成图的工作区相对
+			// 路径作 file_path：前端据此内嵌缩略图、回合结束自动开
+			// 右栏图片预览。groupKey 保持 single:<id> 不变（start 时
+			// 还没有路径，换 key 会让前端建成第二个重复工具组）。
+			if toolName == "generate_image" && td.Phase == "done" {
+				if rel := generatedImageRelPath(td.Detail); rel != "" {
+					targetPath = rel
+				}
+			}
 			groupKey := "single:" + td.Call.ID
-			if targetPath != "" {
+			if targetPath != "" && toolName != "generate_image" {
 				groupKey = toolName + ":" + targetPath
 			}
 			label, category := ToolMeta(toolName)
@@ -362,7 +371,7 @@ func (s *Server) runChatStream(
 			})
 			if td.Phase == "done" {
 				switch td.Call.Function.Name {
-				case "write_file", "edit_file", "delete_file", "mkdir":
+				case "write_file", "edit_file", "delete_file", "mkdir", "generate_image":
 					sendEvent("fs_changed", map[string]string{"tool": td.Call.Function.Name})
 				}
 			}

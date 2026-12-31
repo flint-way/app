@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlarmClock,
   BellRing,
+  CalendarDays,
   Check,
   ChevronRight,
   Clock,
@@ -15,7 +17,7 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { useFlintway } from '@/store/useFlintwayStore';
 import { cn } from '@/lib/utils';
-import type { BellResponse, PersonalTodo } from '@/lib/types';
+import type { BellResponse, CalendarEvent, PersonalTodo } from '@/lib/types';
 
 /**
  * 今日主页：打开默认进这里——待办、提醒、主动消息、运行中任务一屏。
@@ -60,14 +62,20 @@ export function TodayHome() {
   const { setActiveView, sendMessage, busy, liveSteps, openSettings, openWorkbenchTab, createSession } =
     useFlintway();
   const [todos, setTodos] = useState<PersonalTodo[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [bell, setBell] = useState<BellResponse | null>(null);
   const [newTodo, setNewTodo] = useState('');
   const [ask, setAsk] = useState('');
 
   const load = useCallback(async () => {
-    const [td, bl] = await Promise.allSettled([api.listPersonalTodos(), api.getBell()]);
+    const [td, bl, ev] = await Promise.allSettled([
+      api.listPersonalTodos(),
+      api.getBell(),
+      api.listCalendarEvents(),
+    ]);
     if (td.status === 'fulfilled') setTodos(td.value.todos || []);
     if (bl.status === 'fulfilled') setBell(bl.value);
+    if (ev.status === 'fulfilled') setEvents(ev.value.events || []);
   }, []);
 
   useEffect(() => {
@@ -92,6 +100,21 @@ export function TodayHome() {
       await load();
     } catch (e) {
       toast.error('更新待办失败：' + (e as Error).message);
+    }
+  };
+
+  const snoozeTodo = async (t: PersonalTodo) => {
+    try {
+      const r = await api.snoozePersonalTodo(t.id, 30);
+      toast.success(
+        `已推迟 30 分钟，${new Date(r.todo.remind_at || '').toLocaleTimeString('zh-CN', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })} 再提醒`,
+      );
+      await load();
+    } catch (e) {
+      toast.error('稍后提醒失败：' + (e as Error).message);
     }
   };
 
@@ -246,7 +269,7 @@ export function TodayHome() {
                     {(t.due_at || t.remind_at) && (
                       <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--text-muted)]">
                         <Clock className="h-3 w-3" />
-                        {new Date(t.due_at || t.remind_at || '').toLocaleString('zh-CN', {
+                        {new Date(t.remind_at || t.due_at || '').toLocaleString('zh-CN', {
                           month: 'numeric',
                           day: 'numeric',
                           hour: '2-digit',
@@ -254,6 +277,15 @@ export function TodayHome() {
                         })}
                       </span>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => void snoozeTodo(t)}
+                      aria-label={`稍后提醒「${t.title}」`}
+                      title="稍后提醒（推迟 30 分钟）"
+                      className="shrink-0 cursor-pointer rounded-md p-1 text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+                    >
+                      <AlarmClock className="h-3.5 w-3.5" />
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -325,6 +357,48 @@ export function TodayHome() {
             </button>
           </Section>
         </div>
+
+        <Section title="今日日程" icon={<CalendarDays className="h-4 w-4" />}>
+          {events.length === 0 ? (
+            <p className="py-2 text-xs leading-relaxed text-[var(--text-muted)]">
+              未来 7 天没有日程。直接跟助理说「明天下午3点开会，提前15分钟提醒我」就能记上；
+              要做完的事记待办，发生的事记日历。
+            </p>
+          ) : (
+            <ul className="space-y-1">
+              {events.slice(0, 8).map((ev) => (
+                <li
+                  key={ev.id + ev.start_at}
+                  className="flex items-center gap-2 rounded-lg px-1.5 py-1.5 text-[13px] hover:bg-[var(--bg-hover)]"
+                >
+                  <span className="shrink-0 text-[11px] text-[var(--text-muted)]">
+                    {ev.all_day
+                      ? new Date(ev.start_at).toLocaleDateString('zh-CN', {
+                          month: 'numeric',
+                          day: 'numeric',
+                        }) + ' 全天'
+                      : new Date(ev.start_at).toLocaleString('zh-CN', {
+                          month: 'numeric',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">{ev.title}</span>
+                  {ev.location && (
+                    <span className="shrink-0 text-[11px] text-[var(--text-muted)]">{ev.location}</span>
+                  )}
+                  {ev.remind_before_minutes >= 0 && (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--text-muted)]">
+                      <AlarmClock className="h-3 w-3" />
+                      提前{ev.remind_before_minutes}分
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
       </div>
     </main>
   );

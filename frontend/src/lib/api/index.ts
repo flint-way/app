@@ -12,6 +12,7 @@ import { modelsApi } from './models';
 import { sessionsApi } from './sessions';
 import { chatApi } from './chat';
 import { opsApi } from './ops';
+import { voiceApi } from './voice';
 
 export const api = {
   ...systemApi,
@@ -23,6 +24,7 @@ export const api = {
   ...sessionsApi,
   ...chatApi,
   ...opsApi,
+  ...voiceApi,
 };
 
 export {
@@ -35,6 +37,7 @@ export {
   sessionsApi,
   chatApi,
   opsApi,
+  voiceApi,
 };
 export { request, apiJSON } from './request';
 export type { ApiError } from './request';
