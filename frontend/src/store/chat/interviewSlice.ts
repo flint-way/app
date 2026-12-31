@@ -44,6 +44,9 @@ export interface InterviewSliceDeps {
   dispatchSend: StreamSliceInternal['dispatchSend'];
   seedPlanSteps: StreamSliceInternal['seedPlanSteps'];
   currentSessionIdRef: MutableRefObject<string>;
+  addOptimisticUser: StreamSliceInternal['addOptimisticUser'];
+  confirmOptimisticUser: StreamSliceInternal['confirmOptimisticUser'];
+  removeOptimisticUser: StreamSliceInternal['removeOptimisticUser'];
 }
 
 /**
@@ -51,7 +54,14 @@ export interface InterviewSliceDeps {
  * sendMessage 的「是否先评估」判定在 Provider 组装（需读 stream 状态）。
  */
 export function useInterviewSlice(deps: InterviewSliceDeps) {
-  const { dispatchSend, seedPlanSteps, currentSessionIdRef } = deps;
+  const {
+    dispatchSend,
+    seedPlanSteps,
+    currentSessionIdRef,
+    addOptimisticUser,
+    confirmOptimisticUser,
+    removeOptimisticUser,
+  } = deps;
 
   const [interview, setInterview] = useState<InterviewState | null>(null);
   const interviewRef = useRef<InterviewState | null>(null);
@@ -66,17 +76,22 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
 
   /** 把后端访谈响应落到卡片状态；已就绪且带执行指令时直接发出执行。 */
   const applyInterviewResponse = useCallback(
-    (goal: string, res: InterviewResponse) => {
+    (goal: string, res: InterviewResponse, optimisticId?: string) => {
+      const bubbleId = optimisticId || interviewRef.current?.optimisticId;
       if (res.stage === 'aborted') {
         interviewGuardRef.current.end();
         setInterview(null);
+        // 访谈放弃：目标从未真正发送，撤回乐观气泡不留假消息。
+        if (bubbleId) removeOptimisticUser(bubbleId);
         toast.info('访谈已结束');
         return;
       }
       if (res.stage === 'ready' && res.execution_prompt) {
         interviewGuardRef.current.end();
         setInterview(null);
-        void dispatchSend(res.execution_prompt);
+        if (bubbleId) confirmOptimisticUser(bubbleId);
+        // 执行指令不建气泡：目标气泡已在流里，避免双气泡。
+        void dispatchSend(res.execution_prompt, { hideUserEntry: true });
         return;
       }
       if (res.interview_id) interviewGuardRef.current.begin(res.interview_id);
@@ -89,9 +104,10 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
         plan: res.plan || null,
         reason: res.reason || interviewRef.current?.reason,
         busy: false,
+        optimisticId: bubbleId,
       });
     },
-    [dispatchSend]
+    [confirmOptimisticUser, dispatchSend, removeOptimisticUser]
   );
 
   /**
@@ -106,20 +122,25 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
       const text = goal.trim();
       if (!text) return Promise.resolve();
       const sessionId = currentSessionIdRef.current || undefined;
+      // 乐观气泡同步上屏：评估再慢也不等，确认后对账不重复。
+      const optimisticId = addOptimisticUser(text);
       return assessQueueRef.current.enqueue(async () => {
         if (interviewRef.current) {
-          await dispatchSend(text);
+          await dispatchSend(text, { optimisticId });
           return;
         }
         const outcome = await runAssess(() => api.interviewAssess(text, sessionId));
         if (outcome.kind === 'interview') {
-          applyInterviewResponse(text, outcome.response);
+          // 出卡先转正显示，但不对账：放弃访谈直接执行时若走排队，
+          // injected 事件仍要能匹配这条气泡去重。
+          confirmOptimisticUser(optimisticId, { reconciled: false });
+          applyInterviewResponse(text, outcome.response, optimisticId);
           return;
         }
-        await dispatchSend(text);
+        await dispatchSend(text, { optimisticId });
       });
     },
-    [applyInterviewResponse, currentSessionIdRef, dispatchSend]
+    [addOptimisticUser, applyInterviewResponse, confirmOptimisticUser, currentSessionIdRef, dispatchSend]
   );
 
   const runInterviewStep = useCallback(
@@ -199,7 +220,7 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
           setInterview(null);
           seedPlanSteps(res.plan || cur.plan);
           toast.success('计划已确认，开始执行');
-          await dispatchSend(prompt);
+          await dispatchSend(prompt, { hideUserEntry: true });
           return;
         }
         // 提修改意见：后端应返回修订后的计划（stage 仍为 confirming）
@@ -214,7 +235,7 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
           setInterview(null);
           seedPlanSteps(cur.plan);
           toast.warning(`确认接口暂不可用（${(e as Error).message}），已按当前计划直接执行`);
-          await dispatchSend(prompt);
+          await dispatchSend(prompt, { hideUserEntry: true });
           return;
         }
         setInterview({ ...cur, busy: false, error: `提交修改意见失败：${(e as Error).message}` });
@@ -224,15 +245,22 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
   );
 
   const dismissInterview = useCallback(() => {
+    const cur = interviewRef.current;
     interviewGuardRef.current.end();
     setInterview(null);
-  }, []);
+    // 放弃访谈且不执行：目标未发送，撤回乐观气泡。
+    if (cur?.optimisticId) removeOptimisticUser(cur.optimisticId);
+  }, [removeOptimisticUser]);
 
   const abandonInterviewAndSend = useCallback(async () => {
     const cur = interviewRef.current;
     interviewGuardRef.current.end();
     setInterview(null);
-    if (cur?.goal) await dispatchSend(cur.goal);
+    if (cur?.goal) {
+      // 复用目标气泡直接执行，不再建第二条；转正由 dispatchSend
+      // 或排队事件对账完成（提前转正会让排队事件重复建条）。
+      await dispatchSend(cur.goal, { optimisticId: cur.optimisticId });
+    }
   }, [dispatchSend]);
 
   const hasActiveInterview = useCallback(() => Boolean(interviewRef.current), []);

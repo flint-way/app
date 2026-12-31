@@ -83,6 +83,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     dispatchSend: stream.dispatchSend,
     seedPlanSteps: stream.seedPlanSteps,
     currentSessionIdRef,
+    addOptimisticUser: stream.addOptimisticUser,
+    confirmOptimisticUser: stream.confirmOptimisticUser,
+    removeOptimisticUser: stream.removeOptimisticUser,
   });
   const notice = useNoticeSlice({
     dispatchSend: stream.dispatchSend,
@@ -152,6 +155,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       uploadFiles: stream.uploadFiles,
       pickAttachments: stream.pickAttachments,
       sendMessage,
+      retryMessage: stream.retryMessage,
       stopStreaming: stream.stopStreaming,
       clearQueue: stream.clearQueue,
       rollbackToTurn: stream.rollbackToTurn,
@@ -169,6 +173,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
       stream.pickAttachments,
       stream.queuedCount,
       stream.queuedDeferred,
+      stream.retryMessage,
       stream.rollbackToTurn,
       stream.setAttachments,
       stream.steered,

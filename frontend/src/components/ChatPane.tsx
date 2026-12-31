@@ -298,7 +298,8 @@ function UserBubble({ data }: { data: UserMessageData }) {
           <span className="inline-flex items-center gap-1">
             <User className="h-3 w-3" /> 你
           </span>
-          {!busy && (
+          {data.pending && <span className="animate-pulse">发送中…</span>}
+          {!busy && !data.pending && (
             <button
               type="button"
               onClick={() => void rollbackToTurn(data.turnIndex)}
@@ -635,7 +636,7 @@ function isBlankTurn(data: AssistantTurnData): boolean {
 }
 
 function ChatErrorCard({ data }: { data: AssistantTurnData }) {
-  const { sendMessage, busy } = useFlintway();
+  const { retryMessage, busy } = useFlintway();
   const [showDetail, setShowDetail] = useState(false);
   const structured = (data as AssistantTurnData & { errorDetail?: ChatErrorDetail }).errorDetail;
   const blank = isBlankTurn(data);
@@ -700,7 +701,7 @@ function ChatErrorCard({ data }: { data: AssistantTurnData }) {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void sendMessage(data.promptForRetry)}
+              onClick={() => void retryMessage(data.id, data.promptForRetry || '')}
               className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <RotateCcw className="h-3.5 w-3.5" />
@@ -714,7 +715,7 @@ function ChatErrorCard({ data }: { data: AssistantTurnData }) {
 }
 
 function AssistantBubble({ data }: { data: AssistantTurnData }) {
-  const { sendMessage, busy } = useFlintway();
+  const { retryMessage, busy } = useFlintway();
   const [copied, setCopied] = useState(false);
   const [speakState, setSpeakState] = useState<'idle' | 'loading' | 'playing'>('idle');
 
@@ -803,7 +804,7 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
             {data.promptForRetry && !busy && data.status !== 'error' && !isBlankTurn(data) && (
               <button
                 type="button"
-                onClick={() => void sendMessage(data.promptForRetry)}
+                onClick={() => void retryMessage(data.id, data.promptForRetry || '')}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />

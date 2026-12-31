@@ -39,6 +39,8 @@ export interface StreamSlice {
   uploadFiles: (files: File[]) => Promise<void>;
   pickAttachments: () => Promise<void>;
   sendMessage: (overrideText?: string) => Promise<void>;
+  /** 原地重试：复用失败条目同一会话重跑，不新建对话/用户气泡。 */
+  retryMessage: (entryId: string, prompt: string) => Promise<void>;
   stopStreaming: () => void;
   clearQueue: () => Promise<void>;
   rollbackToTurn: (turnIndex: number) => Promise<void>;

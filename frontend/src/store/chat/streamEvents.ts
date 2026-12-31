@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { onWailsEvent } from '@/lib/wails';
 import { acceptOnce, shouldHandleInjected } from '../injectDedup';
+import { reconcilePendingByContent } from '@/lib/optimistic';
 import type { WorkbenchContextValue } from '../workbenchStore';
 import {
   activeError,
@@ -45,6 +46,7 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
     presenter,
   } = deps;
   const {
+    entriesRef,
     setEntries,
     setQueuedCount,
     setQueuedDeferred,
@@ -193,14 +195,20 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
           seenQueueIdsRef.current.add(payload.id);
         }
         const msg = typeof payload.message === 'string' ? payload.message : '';
-        if (msg && !acceptOnce(injectSeenRef.current, msg, Date.now())) return;
+        // 乐观气泡已上屏：事件只对账转正，不重复建条（同内容
+        // 连发两条也逐条匹配，不被内容去重误杀）。
+        const reconciled = msg
+          ? reconcilePendingByContent(entriesRef.current, msg).matched
+          : false;
+        if (!reconciled && msg && !acceptOnce(injectSeenRef.current, msg, Date.now())) return;
         const injAtts = payload.attachments || [];
         const finishedId = activeTurnIdRef.current;
         const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         activeTurnIdRef.current = nextTurnId;
-        turnIdxRef.current += 1;
+        if (!reconciled) turnIdxRef.current += 1;
+        const injTurnIndex = turnIdxRef.current;
         setEntries((prev) => [
-          ...prev.map((item) =>
+          ...reconcilePendingByContent(prev, msg).entries.map((item) =>
             item.kind === 'assistant' && item.data.id === finishedId
               ? {
                   kind: 'assistant' as const,
@@ -208,15 +216,19 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
                 }
               : item
           ),
-          {
-            kind: 'user',
-            data: {
-              id: `u_inj_${Date.now()}`,
-              content: msg,
-              attachments: injAtts,
-              turnIndex: turnIdxRef.current,
-            },
-          },
+          ...(reconciled
+            ? []
+            : [
+                {
+                  kind: 'user' as const,
+                  data: {
+                    id: `u_inj_${Date.now()}`,
+                    content: msg,
+                    attachments: injAtts,
+                    turnIndex: injTurnIndex,
+                  },
+                },
+              ]),
           {
             kind: 'assistant',
             data: {
@@ -253,6 +265,8 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
             seenQueueIdsRef.current.add(it.id);
             return true;
           }
+          // 有乐观气泡待对账时不走内容去重（同内容连发不误杀）。
+          if (reconcilePendingByContent(entriesRef.current, it.message).matched) return true;
           return acceptOnce(injectSeenRef.current, it.message, Date.now());
         });
         if (fresh.length === 0) return;
@@ -274,6 +288,12 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
               : item
           );
           fresh.forEach((it) => {
+            // 乐观气泡已上屏的只对账转正，不重复建条。
+            const rec = reconcilePendingByContent(next, it.message as string);
+            if (rec.matched) {
+              next.splice(0, next.length, ...rec.entries);
+              return;
+            }
             turnIdxRef.current += 1;
             next.push({
               kind: 'user',

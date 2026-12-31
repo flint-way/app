@@ -129,6 +129,12 @@ export interface UserMessageData {
   content: string;
   attachments: Attachment[];
   turnIndex: number;
+  /** 乐观气泡：已上屏、评估/后端尚未确认；确认后转正不重复建条。 */
+  pending?: boolean;
+  /** 本地乐观建条标记（历史条目无此标记），供事件对账去重。 */
+  optimistic?: boolean;
+  /** 已与后端事件/发送对账，injected/preempt 不再匹配它。 */
+  reconciled?: boolean;
 }
 
 /** 预演事务事件（来自 /api/native/events 的 `dryrun` SSE），与聊天轮次无关、独立成条。 */
@@ -333,6 +339,8 @@ export interface InterviewState {
   reason?: string;
   busy: boolean;
   error?: string;
+  /** 目标消息的乐观气泡 id：确认执行/放弃时对账，不双气泡。 */
+  optimisticId?: string;
 }
 
 /* ---------- 主动唤醒（proactive） ---------- */

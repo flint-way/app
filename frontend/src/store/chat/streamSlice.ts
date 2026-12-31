@@ -4,6 +4,13 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { onWailsEvent } from '@/lib/wails';
 import { decideBusySync, hasBackendChatRun } from '../busySync';
+import {
+  confirmOptimistic,
+  makeOptimisticEntry,
+  mergePendingIntoHistory,
+  removeOptimistic,
+  resetAssistantForRetry,
+} from '@/lib/optimistic';
 import type { StepMeta } from '@/lib/taskSteps';
 import type { UIContextValue } from '../uiStore';
 import type { WorkbenchContextValue } from '../workbenchStore';
@@ -125,7 +132,14 @@ export function useStreamSlice(deps: StreamSliceDeps) {
       const fresh = buffered.filter(
         (m) => !history.some((e) => e.kind === 'proactive' && e.data.id === m.id)
       );
-      setEntries([...history, ...fresh.map((m) => ({ kind: 'proactive' as const, data: m }))]);
+      turnIdxRef.current = history.filter((e) => e.kind === 'user').length;
+      // 历史刷新不冲掉尚未确认的乐观气泡（评估/排队中）。
+      setEntries((prev) =>
+        mergePendingIntoHistory(
+          [...history, ...fresh.map((m) => ({ kind: 'proactive' as const, data: m }))],
+          prev
+        )
+      );
     } catch {
       setEntries([]);
     }
@@ -342,15 +356,52 @@ export function useStreamSlice(deps: StreamSliceDeps) {
     };
   }, [clearStreamState, loadSessions]);
 
+  /** 乐观气泡：点击发送立即上屏，评估/后端确认后对账转正。 */
+  const addOptimisticUser = useCallback((text: string, atts: Attachment[] = []) => {
+    const id = `u_opt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const count = entriesRef.current.filter((e) => e.kind === 'user').length;
+    turnIdxRef.current = Math.max(turnIdxRef.current, count) + 1;
+    const turnIndex = turnIdxRef.current;
+    setEntries((prev) => [...prev, makeOptimisticEntry(id, text, atts, turnIndex)]);
+    return id;
+  }, []);
+  const confirmOptimisticUser = useCallback(
+    (id: string, opts?: { reconciled?: boolean }) => {
+      setEntries((prev) => confirmOptimistic(prev, id, opts));
+    },
+    []
+  );
+  const removeOptimisticUser = useCallback((id: string) => {
+    setEntries((prev) => removeOptimistic(prev, id));
+  }, []);
+
   const dispatchSend = useCallback(
-    async (overrideText?: string) => {
+    async (
+      overrideText?: string,
+      opts?: { optimisticId?: string; hideUserEntry?: boolean; retryEntryId?: string }
+    ) => {
       const text = (overrideText ?? '').trim();
       if (!text) return;
 
       const atts = [...attachments];
       setAttachments([]);
+      // 乐观气泡先上屏（评估路径已提前建好则复用）；执行指令
+      // （反问确认）hideUserEntry 不建气泡，目标气泡已在流里。
+      // 原地重试：复用失败的 assistant 条目，不建用户气泡/新一轮；
+      // 生成中直接提示，绝不排队成一条新消息。
+      if (opts?.retryEntryId && busyRef.current) {
+        toast.info('已有对话正在生成中，等它完成或先停止后再重试');
+        return;
+      }
+      const optimisticId =
+        opts?.optimisticId ||
+        (opts?.hideUserEntry || opts?.retryEntryId
+          ? undefined
+          : addOptimisticUser(text, atts));
 
-      if (busy) {
+      // 用 busyRef 而非渲染期 busy：评估队列里前一条刚启动生成时，
+      // 后一条必须走排队/打断，不能误判空闲再开一轮。
+      if (busyRef.current) {
         try {
           if (masterMode) {
             await api.preemptChat(text, atts);
@@ -359,35 +410,49 @@ export function useStreamSlice(deps: StreamSliceDeps) {
             // 排队计数由 presenter Patch 同步，不用响应值本地猜测。
             await api.queueFollowUp(text, atts);
           }
+          // 气泡保持 pending，injected/preempt 事件到达时对账转正；
+          // 若事件先到已转正，这里无副作用。
         } catch (e) {
+          if (optimisticId) removeOptimisticUser(optimisticId);
           toast.error((masterMode ? '打断失败: ' : '排队失败: ') + (e as Error).message);
         }
         return;
       }
 
-      const turnIdx = entriesRef.current.filter((e) => e.kind === 'user').length + 1;
-      const userId = `u_${Date.now()}`;
-      const activeTurnId = `a_${Date.now()}`;
-      turnIdxRef.current = turnIdx;
+      if (optimisticId) confirmOptimisticUser(optimisticId);
+      const activeTurnId = opts?.retryEntryId || `a_${Date.now()}`;
       activeTurnIdRef.current = activeTurnId;
 
-      setEntries((prev) => [
-        ...prev,
-        { kind: 'user', data: { id: userId, content: text, attachments: atts, turnIndex: turnIdx } },
-        {
-          kind: 'assistant',
-          data: {
-            id: activeTurnId,
-            promptForRetry: text,
-            reasoning: '',
-            content: '',
-            toolGroups: [],
-            retries: [],
-            status: 'streaming',
-            startedAt: Date.now(),
+      if (opts?.retryEntryId) {
+        let found = false;
+        setEntries((prev) => {
+          const r = resetAssistantForRetry(prev, activeTurnId, text, Date.now());
+          found = r.found;
+          return r.entries;
+        });
+        if (!found) {
+          activeTurnIdRef.current = null;
+          toast.error('找不到要重试的回复，已取消（不会新建对话）');
+          return;
+        }
+      } else {
+        setEntries((prev) => [
+          ...prev,
+          {
+            kind: 'assistant',
+            data: {
+              id: activeTurnId,
+              promptForRetry: text,
+              reasoning: '',
+              content: '',
+              toolGroups: [],
+              retries: [],
+              status: 'streaming',
+              startedAt: Date.now(),
+            },
           },
-        },
-      ]);
+        ]);
+      }
 
       // 不自动唤起右栏：步骤进度看对话内时间线/铃铛任务中心；
       // 仅有文件产出时才自动打开预览（见 artifact effect）。
@@ -425,7 +490,16 @@ export function useStreamSlice(deps: StreamSliceDeps) {
         // 同 clearStreamState：审批/排队态由 presenter 投影驱动，不本地清零。
       }
     },
-    [attachments, busy, masterMode, resetSteps]
+    [addOptimisticUser, attachments, confirmOptimisticUser, masterMode, removeOptimisticUser, resetSteps]
+  );
+
+  /** 原地重试失败回合：同一会话、同一条目，不走反问评估、不新建对话。 */
+  const retryMessage = useCallback(
+    async (entryId: string, prompt: string) => {
+      if (!prompt.trim()) return;
+      await dispatchSend(prompt, { retryEntryId: entryId });
+    },
+    [dispatchSend]
   );
 
   // 有文件产出才唤起右栏预览：回合刚完成且工具产出了文件时自动打开，
@@ -469,6 +543,7 @@ export function useStreamSlice(deps: StreamSliceDeps) {
     stopStreaming,
     clearQueue,
     rollbackToTurn,
+    retryMessage,
     // 内部：供其它 slice / 事件订阅使用，不进 Context
     setEntries,
     setBusy,
@@ -479,8 +554,12 @@ export function useStreamSlice(deps: StreamSliceDeps) {
     applyLiveSteps,
     seedPlanSteps,
     dispatchSend,
+    addOptimisticUser,
+    confirmOptimisticUser,
+    removeOptimisticUser,
     clearStreamState,
     loadSessionMessages,
+    entriesRef,
     activeTurnIdRef,
     injectSeenRef,
     seenQueueIdsRef,
