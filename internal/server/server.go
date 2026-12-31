@@ -964,7 +964,7 @@ func chatErrorSuggestion(category string) string {
 	case "server":
 		return "上游服务暂时不可用，稍后重试；持续失败可切换备用模型。"
 	case "bad_request":
-		return "调整输入或附件格式后重试，或换一个支持该输入的模型。"
+		return "展开原始错误看具体原因：上下文过长可新建对话，图片不被支持可移除图片或换多模态模型，工具格式不兼容可换支持工具调用的模型。"
 	case "empty_response":
 		return "模型这次没有产出任何内容，直接重试原任务即可；反复出现可切换模型。"
 	case "truncated":
