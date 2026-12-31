@@ -233,6 +233,7 @@ type Server struct {
 	// 且解析通过（或备份也被用户删除=明确放弃）才允许定版迁移。
 	personalCorruptFiles      map[string]bool
 	baseSystemPrompt          string
+	defaultBaseSystemPrompt   string
 	activeProjectInstructions string
 	profile                   PersonalProfile
 	memories                  []PersonalMemory
@@ -338,7 +339,12 @@ func New(ag *agent2.Agent, mode string) *Server {
 		// 能力清单兜底注入：无论 agent 从哪条路径构造（env 覆盖/测试/
 		// 其它宿主），系统提示稳定前缀里都必须有清单，agent 才不会
 		// 对自家功能说「不知道/没有」。已注入时 Ensure 幂等无操作。
-		s.baseSystemPrompt = capability.Ensure(ag.SystemPrompt)
+		s.defaultBaseSystemPrompt = capability.Ensure(ag.SystemPrompt)
+		if custom := s.snapshotSettings().Agent.SystemPrompt; custom != "" {
+			s.baseSystemPrompt = capability.Ensure(custom)
+		} else {
+			s.baseSystemPrompt = capability.Ensure(ag.SystemPrompt)
+		}
 		if s.baseSystemPrompt != ag.SystemPrompt {
 			_ = ag.SetSystemPrompt(s.baseSystemPrompt)
 		}

@@ -110,6 +110,9 @@ type AgentSettings struct {
 	// personalPromptLocked），agent 经 manage_settings 工具修改
 	// （L1 审批），也可手改 settings.json。空=默认人设。
 	Persona string `json:"persona,omitempty"`
+	// SystemPrompt 用户/agent 自定义基础系统提示（整体替换默认桌面
+	// 提示，能力清单仍强制注入）。空=默认。manage_settings 审批后写入。
+	SystemPrompt string `json:"system_prompt,omitempty"`
 }
 
 // UnmarshalJSON 兼容旧键 approval_modal / interview_default：新键缺席

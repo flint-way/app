@@ -56,3 +56,23 @@ func TestManageSettingsPersonaRoundTrip(t *testing.T) {
 		t.Fatal("auto_interview not turned off")
 	}
 }
+
+func TestManageSettingsSelfModify(t *testing.T) {
+	srv := &Server{settingsPath: filepath.Join(t.TempDir(), "settings.json"), defaultBaseSystemPrompt: "DEFAULT_BASE"}
+	tool := &manageSettingsTool{srv: srv}
+	ctx := context.Background()
+	tool.Execute(ctx, `{"action":"set_persona","persona":"规则一"}`)
+	if _, err := tool.Execute(ctx, `{"action":"append_persona","persona":"规则二"}`); err != nil { t.Fatal(err) }
+	if got := srv.snapshotSettings().Agent.Persona; got != "规则一\n规则二" { t.Fatalf("append: %q", got) }
+	if _, err := tool.Execute(ctx, `{"action":"set_system_prompt","system_prompt":"CUSTOM_BASE"}`); err != nil { t.Fatal(err) }
+	srv2 := &Server{settingsPath: srv.settingsPath}
+	if got := srv2.snapshotSettings().Agent.SystemPrompt; got != "CUSTOM_BASE" { t.Fatalf("persist: %q", got) }
+	if !strings.Contains(srv.baseSystemPrompt, "CUSTOM_BASE") { t.Fatalf("base not applied: %q", srv.baseSystemPrompt) }
+	if _, err := tool.Execute(ctx, `{"action":"clear_system_prompt"}`); err != nil { t.Fatal(err) }
+	if srv.baseSystemPrompt != "DEFAULT_BASE" || srv.snapshotSettings().Agent.SystemPrompt != "" { t.Fatal("clear not restored") }
+	if _, err := tool.Execute(ctx, `{"action":"set_setting","key":"appearance.theme","value":"light"}`); err != nil { t.Fatal(err) }
+	if srv.snapshotSettings().Appearance.Theme != "light" { t.Fatal("theme not set") }
+	if _, err := tool.Execute(ctx, `{"action":"set_setting","key":"model.api_key","value":"x"}`); err == nil { t.Fatal("secret key must reject") }
+	if !strings.Contains(tool.Definition().Description, "请求权限") { t.Fatal("description must say request permission") }
+	if tool.Metadata().DefaultTier != "L1_ELEVATED" { t.Fatal("must be approval tier") }
+}
