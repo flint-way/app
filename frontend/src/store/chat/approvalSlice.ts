@@ -1,55 +1,58 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { formatToolIntent } from '@/lib/toolIntent';
 import {
-  enqueueApproval,
-  isValidAskPayload,
-  isValidConfirmPayload,
-  removeApproval,
-  restoreApprovalFront,
-  shouldRestoreApproval,
-} from '../approvalQueue';
+  optimisticApprovalPatch,
+  optimisticAskPatch,
+  pendingApprovals,
+  pendingAsks,
+  toAskPayload,
+  toConfirmPayload,
+  toPlanPayload,
+  type PendingApproval,
+} from '@/lib/presenter';
+import { shouldRestoreApproval } from '../approvalQueue';
 import type { WorkbenchContextValue } from '../workbenchStore';
+import type { PresenterSliceInternal } from './presenterSlice';
 import type { StreamSliceInternal } from './streamSlice';
-import type {
-  ApprovalExpiredPayload,
-  ApprovalRecord,
-  AskUserPayload,
-  ConfirmPayload,
-  PlanApprovalPayload,
-} from '@/lib/types';
+import type { ApprovalRecord } from '@/lib/types';
 
 export interface ApprovalSliceDeps
   extends Pick<WorkbenchContextValue, 'setSessionAllowed' | 'setFastL1Granted' | 'setPermissionModeState'> {
   setEntries: StreamSliceInternal['setEntries'];
+  presenter: PresenterSliceInternal;
 }
 
 /**
- * 审批域 slice：confirm/ask/plan 三队列（队首即 pending*）、
- * 提交失败恢复、过期摘卡、审批历史。事件入口 onConfirm/onAsk/
- * onPlan/onExpired 由 streamEvents 订阅 chat:* 后转发。
+ * 审批域 slice：confirm/ask/plan 三队列全部从 presenter 投影
+ * 派生（队首即 pending*，双视图合并按产生顺序），不再自维护
+ * 队列状态机。提交时乐观本地收口（同一归约函数），后端真
+ * Patch 到达整项覆盖；提交失败恢复 pending 可重试。超时/取消
+ * 结局由投影跃迁检测并提示已按拒绝，不留僵尸卡。
  */
 export function useApprovalSlice(deps: ApprovalSliceDeps) {
-  const { setEntries, setSessionAllowed, setFastL1Granted, setPermissionModeState } = deps;
+  const { setEntries, setSessionAllowed, setFastL1Granted, setPermissionModeState, presenter } = deps;
+  const { state } = presenter;
 
-  // 审批排队：并行工具调用/后台运行可能同时来多个确认，逐个处理不丢单。
-  // pendingConfirm/pendingPlan/pendingAsk 永远是队首，停靠卡/内嵌卡/右栏
-  // 读同一份状态。ask 旧实现是单槽，后来的提问直接覆盖先前的（先前
-  // 运行白等超时），现与 confirm/plan 一样排队。
-  const [confirmQueue, setConfirmQueue] = useState<ConfirmPayload[]>([]);
-  const [askQueue, setAskQueue] = useState<AskUserPayload[]>([]);
-  const [planQueue, setPlanQueue] = useState<PlanApprovalPayload[]>([]);
-  const pendingConfirm = confirmQueue[0] ?? null;
-  const pendingAsk = askQueue[0] ?? null;
-  const pendingPlan = planQueue[0] ?? null;
-  // 队列镜像 ref：过期广播/提交失败恢复时同步判断卡是否还在队列。
-  const confirmQueueRef = useRef<ConfirmPayload[]>([]);
-  confirmQueueRef.current = confirmQueue;
-  const askQueueRef = useRef<AskUserPayload[]>([]);
-  askQueueRef.current = askQueue;
-  const planQueueRef = useRef<PlanApprovalPayload[]>([]);
-  planQueueRef.current = planQueue;
+  const approvals = useMemo(() => pendingApprovals(state), [state]);
+  const confirms = useMemo(() => approvals.filter((a) => a.kind === 'tool'), [approvals]);
+  const plans = useMemo(() => approvals.filter((a) => a.kind === 'plan'), [approvals]);
+  const asks = useMemo(() => pendingAsks(state), [state]);
+
+  const pendingConfirm = useMemo(
+    () => (confirms[0] ? toConfirmPayload(confirms[0], state.contents[confirms[0].id]) : null),
+    [confirms, state.contents]
+  );
+  const pendingPlan = useMemo(
+    () => (plans[0] ? toPlanPayload(plans[0], state.contents[plans[0].id]) : null),
+    [plans, state.contents]
+  );
+  const pendingAsk = useMemo(
+    () => (asks[0] ? toAskPayload(asks[0], state.contents[asks[0].id]) : null),
+    [asks, state.contents]
+  );
+
   /** 已提交的审批 id，防停靠卡/内嵌卡/右栏三处重复处理同一个 */
   const submittedApprovalIdsRef = useRef<Set<string>>(new Set());
   const [approvalHistory, setApprovalHistory] = useState<ApprovalRecord[]>([]);
@@ -61,65 +64,51 @@ export function useApprovalSlice(deps: ApprovalSliceDeps) {
       .catch(() => {});
   }, []);
 
-  const onConfirm = useCallback(
-    (cp: ConfirmPayload) => {
-        if (!isValidConfirmPayload(cp)) return;
-        if (cp.permission_mode) setPermissionModeState(cp.permission_mode);
-        if (typeof cp.fast_l1_granted === 'boolean') setFastL1Granted(cp.fast_l1_granted);
-        setConfirmQueue((prev) => enqueueApproval(prev, cp, (x) => x.confirm_id));
-    },
-    [setFastL1Granted, setPermissionModeState]
-  );
-  const onAsk = useCallback((payload: AskUserPayload) => {
-        // 过滤无 ask_id 的中间态通知事件（core EventBus 也广播一条），
-        // 否则会覆盖/吞掉带 ask_id 的真提问。
-        if (!isValidAskPayload(payload)) return;
-        setAskQueue((prev) => enqueueApproval(prev, payload, (x) => x.ask_id));
-  }, []);
-  const onPlan = useCallback((payload: PlanApprovalPayload) => {
-        if (payload.phase === 'approval_required' && payload.plan_id) {
-          setPlanQueue((prev) => enqueueApproval(prev, payload, (x) => x.plan_id));
-        }
-  }, []);
-  const onExpired = useCallback((payload: ApprovalExpiredPayload) => {
-        // 后端超时/运行中断广播：摘卡 + 提示已按拒绝，不留僵尸卡。
-        const id = payload.id || payload.confirm_id || payload.plan_id || payload.ask_id || '';
-        if (!id) return;
-        submittedApprovalIdsRef.current.delete(id);
-        let removed = false;
-        if (payload.kind === 'confirm' || payload.confirm_id) {
-          removed = confirmQueueRef.current.some((x) => x.confirm_id === id);
-          setConfirmQueue((prev) => removeApproval(prev, id, (x) => x.confirm_id));
-        } else if (payload.kind === 'plan' || payload.plan_id) {
-          removed = planQueueRef.current.some((x) => x.plan_id === id);
-          setPlanQueue((prev) => removeApproval(prev, id, (x) => x.plan_id));
-        } else if (payload.kind === 'ask_user' || payload.ask_id) {
-          removed = askQueueRef.current.some((x) => x.ask_id === id);
-          setAskQueue((prev) => removeApproval(prev, id, (x) => x.ask_id));
-        }
-        if (removed) {
-          toast.warning(
-            payload.reason === 'interrupted'
-              ? '运行已中断，待确认项已取消（按拒绝处理）'
-              : '审批已超时，已按拒绝处理' + (payload.title ? `（${payload.title}）` : '')
-          );
-        }
-  }, []);
+  // 队首 confirm 的权限模式/fast 放行态同步到 workbench（旧
+  // chat:confirm 事件的副作用，现从投影 contents 读）。
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    if (pendingConfirm.permission_mode) setPermissionModeState(pendingConfirm.permission_mode);
+    if (typeof pendingConfirm.fast_l1_granted === 'boolean') {
+      setFastL1Granted(pendingConfirm.fast_l1_granted);
+    }
+  }, [pendingConfirm, setFastL1Granted, setPermissionModeState]);
 
-  // 提交失败恢复：乐观摘卡后 API 失败（非 404、未过期）把卡恢复到
-  // 队首可重试，并解除已提交标记；404 = 后端已无此审批（已过期），
-  // 不恢复，提示已按拒绝。旧实现失败只 toast，卡没了、运行却还
-  // 在等（或已超时被拒），用户无从重试。
+  // 超时/取消结局提示：pending -> timed_out/cancelled 跃迁时
+  // 摘卡已由投影完成，这里只负责出声（已按拒绝/跳过处理）。
+  const prevPendingRef = useRef<Map<string, PendingApproval>>(new Map());
+  useEffect(() => {
+    const prev = prevPendingRef.current;
+    const next = new Map(approvals.map((a) => [a.id, a]));
+    for (const [id, before] of prev) {
+      if (next.has(id)) continue;
+      // 在投影里查结局；查不到（视图重置）不猜测提示。
+      let status: string | undefined;
+      for (const v of Object.values(state.views)) {
+        status = (v.approvals || []).find((a) => a.id === id)?.status ?? status;
+      }
+      if (status === 'timed_out') {
+        toast.warning('审批已超时，已按拒绝处理' + (before.title ? `（${before.title}）` : ''));
+      } else if (status === 'cancelled' && !submittedApprovalIdsRef.current.has(id)) {
+        toast.warning('运行已中断，待确认项已取消（按拒绝处理）');
+      }
+      submittedApprovalIdsRef.current.delete(id);
+    }
+    prevPendingRef.current = next;
+  }, [approvals, state.views]);
+
   const submitConfirm = useCallback(
     async (approved: boolean, alwaysAllow = false, fastAllow = false, reason = ''): Promise<boolean> => {
-      if (!pendingConfirm) return false;
+      const head = confirms[0];
+      if (!head || !pendingConfirm) return false;
       const payload = pendingConfirm;
-      const toolName = payload.name;
-      const confirmId = payload.confirm_id;
+      const confirmId = head.id;
       if (submittedApprovalIdsRef.current.has(confirmId)) return false;
       submittedApprovalIdsRef.current.add(confirmId);
-      const intentSummary = formatToolIntent(toolName, payload.arguments || '{}').summary;
-      setConfirmQueue((prev) => removeApproval(prev, confirmId, (x) => x.confirm_id));
+      const intentSummary = formatToolIntent(payload.name, payload.arguments || '{}').summary;
+      presenter.onEnvelope(
+        optimisticApprovalPatch(presenter.stateRef.current, head, approved ? 'approved' : 'rejected')
+      );
       try {
         const res = await api.submitConfirm({
           confirm_id: confirmId,
@@ -138,7 +127,7 @@ export function useApprovalSlice(deps: ApprovalSliceDeps) {
         } else {
           setApprovalHistory((prev) => [
             {
-              tool: toolName || '未命名工具',
+              tool: payload.name || '未命名工具',
               approved,
               always: alwaysAllow || fastAllow,
               reason,
@@ -147,7 +136,6 @@ export function useApprovalSlice(deps: ApprovalSliceDeps) {
             ...prev,
           ].slice(0, 20));
         }
-        // 对话流里留一条审批记录卡（无论从停靠卡/内嵌卡/右栏哪处处理的）
         setEntries((prev) => [
           ...prev,
           {
@@ -167,7 +155,7 @@ export function useApprovalSlice(deps: ApprovalSliceDeps) {
       } catch (e) {
         submittedApprovalIdsRef.current.delete(confirmId);
         if (shouldRestoreApproval(e, payload.expires_at, Date.now())) {
-          setConfirmQueue((prev) => restoreApprovalFront(prev, payload, (x) => x.confirm_id));
+          presenter.onEnvelope(optimisticApprovalPatch(presenter.stateRef.current, head, 'pending'));
           toast.error('审批提交失败，卡片已恢复，可重试: ' + (e as Error).message);
         } else {
           toast.warning('审批已过期，已按拒绝处理');
@@ -175,24 +163,25 @@ export function useApprovalSlice(deps: ApprovalSliceDeps) {
         return false;
       }
     },
-    [pendingConfirm, setFastL1Granted, setSessionAllowed]
+    [confirms, pendingConfirm, presenter, setEntries, setFastL1Granted, setSessionAllowed]
   );
 
   const submitAsk = useCallback(
     async (answers: Record<string, string>): Promise<boolean> => {
-      if (!pendingAsk) return false;
+      const head = asks[0];
+      if (!head || !pendingAsk) return false;
       const payload = pendingAsk;
-      const askId = payload.ask_id;
+      const askId = head.id;
       if (submittedApprovalIdsRef.current.has(askId)) return false;
       submittedApprovalIdsRef.current.add(askId);
-      setAskQueue((prev) => removeApproval(prev, askId, (x) => x.ask_id));
+      presenter.onEnvelope(optimisticAskPatch(presenter.stateRef.current, head, 'answered'));
       try {
         await api.submitAskUser(askId, answers);
         return true;
       } catch (e) {
         submittedApprovalIdsRef.current.delete(askId);
         if (shouldRestoreApproval(e, payload.expires_at, Date.now())) {
-          setAskQueue((prev) => restoreApprovalFront(prev, payload, (x) => x.ask_id));
+          presenter.onEnvelope(optimisticAskPatch(presenter.stateRef.current, head, 'pending'));
           toast.error('提交回答失败，卡片已恢复，可重试: ' + (e as Error).message);
         } else {
           toast.warning('提问已过期，已按跳过处理');
@@ -200,17 +189,20 @@ export function useApprovalSlice(deps: ApprovalSliceDeps) {
         return false;
       }
     },
-    [pendingAsk]
+    [asks, pendingAsk, presenter]
   );
 
   const submitPlan = useCallback(
     async (approved: boolean, feedback: string): Promise<boolean> => {
-      if (!pendingPlan) return false;
+      const head = plans[0];
+      if (!head || !pendingPlan) return false;
       const payload = pendingPlan;
-      const planId = payload.plan_id;
+      const planId = head.id;
       if (submittedApprovalIdsRef.current.has(planId)) return false;
       submittedApprovalIdsRef.current.add(planId);
-      setPlanQueue((prev) => removeApproval(prev, planId, (x) => x.plan_id));
+      presenter.onEnvelope(
+        optimisticApprovalPatch(presenter.stateRef.current, head, approved ? 'approved' : 'rejected')
+      );
       try {
         await api.submitPlanApproval(planId, approved, feedback);
         setEntries((prev) => [
@@ -231,7 +223,7 @@ export function useApprovalSlice(deps: ApprovalSliceDeps) {
       } catch (e) {
         submittedApprovalIdsRef.current.delete(planId);
         if (shouldRestoreApproval(e, payload.expires_at, Date.now())) {
-          setPlanQueue((prev) => restoreApprovalFront(prev, payload, (x) => x.plan_id));
+          presenter.onEnvelope(optimisticApprovalPatch(presenter.stateRef.current, head, 'pending'));
           toast.error('提交规划审批失败，卡片已恢复，可重试: ' + (e as Error).message);
         } else {
           toast.warning('规划审批已过期，已按打回处理');
@@ -239,25 +231,20 @@ export function useApprovalSlice(deps: ApprovalSliceDeps) {
         return false;
       }
     },
-    [pendingPlan]
+    [plans, pendingPlan, presenter, setEntries]
   );
 
   return {
     pendingConfirm,
-    confirmQueueCount: confirmQueue.length,
+    confirmQueueCount: confirms.length,
     submitConfirm,
     pendingAsk,
-    askQueueCount: askQueue.length,
+    askQueueCount: asks.length,
     submitAsk,
     pendingPlan,
-    planQueueCount: planQueue.length,
+    planQueueCount: plans.length,
     submitPlan,
     approvalHistory,
-    // 内部事件入口
-    onConfirm,
-    onAsk,
-    onPlan,
-    onExpired,
   };
 }
 

@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"github.com/flint-way/core/localtools"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,7 +40,7 @@ func IsDefaultWorkspaceDir(p string) bool {
 	if strings.TrimSpace(p) == "" {
 		return false
 	}
-	return pathMatchesPrefix(filepath.Clean(p), defaultWorkspacePath())
+	return localtools.PathMatchesPrefix(filepath.Clean(p), defaultWorkspacePath())
 }
 
 // IsHomeDir 判断 p 是否恰好是用户主目录本身（不含子目录）。

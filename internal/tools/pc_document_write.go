@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/flint-way/core/localtools"
 	"github.com/flint-way/core/tool"
 )
 
@@ -79,7 +80,7 @@ func (t *PCDocumentWriteTool) Execute(ctx context.Context, argument string) (str
 	if err := json.Unmarshal([]byte(argument), &args); err != nil {
 		return "", err
 	}
-	outPath, err := ValidateSafeWritePath(args.Path)
+	outPath, err := localtools.ValidateSafeWritePath(args.Path)
 	if err != nil {
 		return "", err
 	}

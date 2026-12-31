@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"github.com/flint-way/core/localtools"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,16 +28,16 @@ func TestDefaultWorkspaceDir_NarrowAndGuardExemption(t *testing.T) {
 		t.Fatalf("IsDefaultWorkspaceDir should match dir and children: %s", dir)
 	}
 	// 默认工作区内可读可写（path_guard 对配置目录的拦截只豁免 workspace 子树）
-	if _, err := ValidateSafeReadPath(filepath.Join(dir, "note.md")); err != nil {
+	if _, err := localtools.ValidateSafeReadPath(filepath.Join(dir, "note.md")); err != nil {
 		t.Fatalf("default workspace file should be readable: %v", err)
 	}
-	if _, err := ValidateSafeWritePath(filepath.Join(dir, "note.md")); err != nil {
+	if _, err := localtools.ValidateSafeWritePath(filepath.Join(dir, "note.md")); err != nil {
 		t.Fatalf("default workspace file should be writable: %v", err)
 	}
 	// 同级配置/凭据仍被拦
 	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
 		secret := filepath.Join(cfgDir, "flintway", "settings.json")
-		if _, err := ValidateSafeReadPath(secret); err == nil {
+		if _, err := localtools.ValidateSafeReadPath(secret); err == nil {
 			t.Fatalf("flintway config outside workspace must stay blocked: %s", secret)
 		}
 	}

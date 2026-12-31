@@ -24,7 +24,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/flint-way/app/internal/tools"
+	"github.com/flint-way/core/localtools"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -420,7 +420,7 @@ func probeStdioFailure(ctx context.Context, cmd stdioCommand, env []string) (std
 	c.Stderr = stderr
 	c.Stdout = stdout
 	// 探针超时整树强杀，防 npx/uvx 孙进程孤儿。
-	tree := tools.PrepareProcessTree(c)
+	tree := localtools.PrepareProcessTree(c)
 	c.WaitDelay = 2 * time.Second
 	err := c.Start()
 	if err == nil {

@@ -84,4 +84,7 @@ export const chatApi = {
     request<{ ok: boolean; master_mode: boolean }>('POST', '/api/master', { enabled }),
   preemptChat: (message: string, attachments?: Attachment[]) =>
     request<{ ok: boolean; preempted: boolean; id: string; mode: string; queued: number }>('POST', '/api/chat/preempt', { message, attachments }),
+  // presenter 投影全量对账（启动/ Patch 跳号时；重启恢复结局从这里读）
+  getPresenterView: () =>
+    request<import('../presenter').PresenterViewsPayload>('GET', '/api/presenter/view'),
 };

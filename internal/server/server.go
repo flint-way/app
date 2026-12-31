@@ -10,6 +10,7 @@ import (
 	"github.com/flint-way/app/internal/tools"
 	"github.com/flint-way/app/internal/ui"
 	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/localtools"
 	"github.com/flint-way/core/presenter"
 	"github.com/flint-way/core/scheduler"
 	"io"
@@ -78,7 +79,7 @@ type Server struct {
 	agent   *agent2.Agent
 	mode    string
 	workDir string
-	sandbox *tools.FileSandbox
+	sandbox *localtools.FileSandbox
 
 	// 功能域 service（阶段 2 拆分）：各域状态与锁归自己的结构体，
 	// 定义在各域文件（bell.go/automation_tasks.go/handlers_mcp.go/
@@ -289,7 +290,7 @@ func New(ag *agent2.Agent, mode string) *Server {
 		agent:         ag,
 		mode:          mode,
 		workDir:       wd,
-		sandbox:       tools.NewFileSandbox(wd),
+		sandbox:       localtools.NewFileSandbox(wd),
 		confirms:      make(map[string]confirmEntry),
 		planApprovals: make(map[string]chan planDecision),
 		askUsers:      make(map[string]chan agent2.AskUserResponse),
@@ -393,7 +394,7 @@ func (s *Server) emitWailsEvent(name string, data any) {
 	}
 }
 
-func (s *Server) currentSandbox() *tools.FileSandbox {
+func (s *Server) currentSandbox() *localtools.FileSandbox {
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
 	return s.sandbox
@@ -402,7 +403,7 @@ func (s *Server) currentSandbox() *tools.FileSandbox {
 func (s *Server) setWorkDir(abs string) {
 	s.wsMu.Lock()
 	s.workDir = abs
-	s.sandbox = tools.NewFileSandbox(abs)
+	s.sandbox = localtools.NewFileSandbox(abs)
 	s.wsMu.Unlock()
 }
 

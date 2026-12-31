@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/flint-way/core/localtools"
 	"github.com/flint-way/core/tool"
 )
 
@@ -257,7 +258,7 @@ func (t *PCSceneMacroTool) RunScene(ctx context.Context, id string) (string, []s
 				logs = append(logs, msg)
 			}
 		case "open_path":
-			targetPath, err := ValidateSafeOpenPath(st.Target)
+			targetPath, err := localtools.ValidateSafeOpenPath(st.Target)
 			if err != nil {
 				logs = append(logs, fmt.Sprintf("打开路径 %s 被拦截: %v", st.Target, err))
 				continue
@@ -274,7 +275,7 @@ func (t *PCSceneMacroTool) RunScene(ctx context.Context, id string) (string, []s
 				logs = append(logs, "已打开路径: "+targetPath)
 			}
 		case "send_hotkey":
-			if err := ValidateSafeHotkey(st.Target); err != nil {
+			if err := localtools.ValidateSafeHotkey(st.Target); err != nil {
 				logs = append(logs, fmt.Sprintf("发送快捷键被拦截: %v", err))
 				continue
 			}

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/flint-way/core/localtools"
 	"github.com/flint-way/core/tool"
 )
 
@@ -277,7 +278,7 @@ func closeApp(ctx context.Context, name string, pid int) (string, error) {
 	if len([]rune(trimmed)) < 2 {
 		return "", fmt.Errorf("进程名至少需要 2 个字符，禁止模糊误杀")
 	}
-	if IsProtectedProcessName(trimmed) {
+	if localtools.IsProtectedProcessName(trimmed) {
 		return "", fmt.Errorf("安全拦截：禁止终止受保护的系统或自身进程 (%s)", trimmed)
 	}
 	if runtime.GOOS != "windows" {

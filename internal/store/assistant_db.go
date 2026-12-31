@@ -95,6 +95,12 @@ type BatchOpRecord struct {
 }
 
 // AssistantDB wraps the unified pure-Go SQLite FTS5 store (assistant.db).
+//
+// 存储归属（P3）：本库只放 app 业务表（剪贴板/文档索引/
+// 个人画像/记忆/待办，清单见 core store.AppBusinessTables）；
+// 会话/Run/presenter 快照等运行态归 core，经 store.Bundle
+// 窄接口访问，不在此建表、不直连 core 表。新业务功能进
+// 本库，新运行态功能走 Bundle，存量不迁移。
 type AssistantDB struct {
 	db *sql.DB
 	mu sync.Mutex

@@ -110,8 +110,6 @@ export function useStreamSlice(deps: StreamSliceDeps) {
   const injectSeenRef = useRef<Map<string, number>>(new Map());
   /** 已建条目的排队项 id（injected/preempt 按 id 对账，混排不丢不重）。 */
   const seenQueueIdsRef = useRef<Set<string>>(new Set());
-  /** queue_deferred 保留数镜像：流结束清理时据此保留排队提示不清零。 */
-  const queuedDeferredRef = useRef(0);
   const turnIdxRef = useRef(0);
   const busyRef = useRef(false);
   busyRef.current = busy;
@@ -238,12 +236,10 @@ export function useStreamSlice(deps: StreamSliceDeps) {
   }, [caps.nativeFiles, callNative, uploadFiles]);
 
   const clearQueue = useCallback(async () => {
+    // 排队态以 presenter 投影为准：后端 cleared Patch 到达后
+    // streamEvents 同步清零，这里不本地猜测。
     try {
       await api.clearQueue();
-      queuedDeferredRef.current = 0;
-      setQueuedDeferred(0);
-      setQueuedCount(0);
-      setSteered(false);
     } catch {
       // ignore
     }
@@ -256,13 +252,8 @@ export function useStreamSlice(deps: StreamSliceDeps) {
     busySinceRef.current = 0;
     busyRef.current = false;
     setBusy(false);
-    // 不清审批队列：后台运行（自动化/定时）的审批与本轮聊天无关，
-    // 聊天结束误清会让后台卡消失、运行白等超时。审批卡生命周期由
-    // 提交摘卡 + 后端 approval_expired 广播管理。
-    // 保留 queue_deferred 的排队数：本轮结束未消费的排队消息还在
-    // core 队列里等续跑，提示清零会让它看起来像已消失。
-    setQueuedCount(queuedDeferredRef.current);
-    setSteered(false);
+    // 不清审批/排队态：两者都由 presenter 投影驱动（后台审批与
+    // 本轮聊天无关，deferred 排队项保留等续跑），流结束不本地清零。
   }, []);
 
   const stopStreaming = useCallback(() => {
@@ -365,9 +356,8 @@ export function useStreamSlice(deps: StreamSliceDeps) {
             await api.preemptChat(text, atts);
             toast.success('已打断当前回复，重新生成中');
           } else {
-            const res = await api.queueFollowUp(text, atts);
-            setQueuedCount(res.queued || 1);
-            setSteered(Boolean(res.steered));
+            // 排队计数由 presenter Patch 同步，不用响应值本地猜测。
+            await api.queueFollowUp(text, atts);
           }
         } catch (e) {
           toast.error((masterMode ? '打断失败: ' : '排队失败: ') + (e as Error).message);
@@ -402,10 +392,8 @@ export function useStreamSlice(deps: StreamSliceDeps) {
       // 不自动唤起右栏：步骤进度看对话内时间线/铃铛任务中心；
       // 仅有文件产出时才自动打开预览（见 artifact effect）。
       if (liveStepsRef.current.length === 0) resetSteps();
-      // 新一轮会消费此前 queue_deferred 保留的排队项（injected 逐条
-      // 扣减计数）；先清 deferred 标记，本轮再 deferred 会重新置位。
-      queuedDeferredRef.current = 0;
-      setQueuedDeferred(0);
+      // deferred 排队项由新一轮 presenter 视图接管为等待态，
+      // 计数随 Patch 同步，这里不清零。
       busyRemoteRef.current = false;
       busySinceRef.current = Date.now();
       busyRef.current = true;
@@ -434,10 +422,7 @@ export function useStreamSlice(deps: StreamSliceDeps) {
         busySinceRef.current = 0;
         busyRef.current = false;
         setBusy(false);
-        // 同 clearStreamState：不清审批队列，后台审批卡不受聊天失败影响；
-        // 排队提示保留 deferred 数，不把保留消息显示成已消失。
-        setQueuedCount(queuedDeferredRef.current);
-        setSteered(false);
+        // 同 clearStreamState：审批/排队态由 presenter 投影驱动，不本地清零。
       }
     },
     [attachments, busy, masterMode, resetSteps]
@@ -499,7 +484,6 @@ export function useStreamSlice(deps: StreamSliceDeps) {
     activeTurnIdRef,
     injectSeenRef,
     seenQueueIdsRef,
-    queuedDeferredRef,
     turnIdxRef,
     busyRef,
     busySinceRef,

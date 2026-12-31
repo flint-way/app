@@ -18,119 +18,19 @@ import type {
  * presenter 本体只带引用与预览。
  */
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'timed_out' | 'cancelled';
-export type QueuedStatus = 'queued' | 'consumed' | 'deferred' | 'cleared';
-export type StepStatus = 'pending' | 'in_progress' | 'done' | 'failed' | 'skipped';
-
-export interface PresenterRef {
-  kind: string;
-  id: string;
-  preview?: string;
-  size_bytes?: number;
-  missing?: boolean;
-}
-
-export interface PendingApproval {
-  id: string;
-  kind: 'tool' | 'plan';
-  tool_name?: string;
-  title: string;
-  summary?: string;
-  args_ref?: PresenterRef;
-  risk_tier?: string;
-  rememberable?: boolean;
-  status: ApprovalStatus;
-  reason?: string;
-  remembered?: boolean;
-  requested_at?: string;
-  expires_at?: string;
-  resolved_at?: string;
-}
-
-export interface QueuedItem {
-  id: string;
-  mode: 'steer' | 'inject' | 'followup' | 'preempt';
-  ref?: PresenterRef;
-  status: QueuedStatus;
-  consumed_how?: string;
-  queued_at?: string;
-  resolved_at?: string;
-}
-
-export interface StepNode {
-  id: string;
-  parent_id?: string;
-  parent_missing?: boolean;
-  title: string;
-  status: StepStatus;
-  updated_at?: string;
-}
-
-export interface ErrorCard {
-  id: string;
-  category: string;
-  title: string;
-  suggestion?: string;
-  detail_ref?: PresenterRef;
-  status_code?: number;
-  retryable?: boolean;
-  status: 'active' | 'retried' | 'dismissed';
-  raised_at?: string;
-  resolved_at?: string;
-}
-
-export interface AskCard {
-  id: string;
-  questions: Array<{ id: string; question: string; options?: string[]; multi_select?: boolean }>;
-  status: 'pending' | 'answered' | 'cancelled';
-  answers?: Record<string, string>;
-  asked_at?: string;
-  answered_at?: string;
-}
-
-export interface PreemptState {
-  at?: string;
-  step?: number;
-  consumed_ids?: string[];
-  discarded_partial?: boolean;
-  cleared_queue_count?: number;
-}
-
-export interface TurnView {
-  session_id?: string;
-  turn_id?: string;
-  run_id?: string;
-  revision: number;
-  phase: string;
-  outcome: string;
-  step?: number;
-  max_step?: number;
-  reasoning: { present?: boolean; folded: boolean };
-  approvals?: PendingApproval[];
-  queue?: QueuedItem[];
-  steps?: StepNode[];
-  errors?: ErrorCard[];
-  asks?: AskCard[];
-  preempt?: PreemptState;
-  interrupted?: boolean;
-  interrupt_reason?: string;
-  deferred_reason?: string;
-  started_at?: string;
-  finished_at?: string;
-}
-
-export interface PresenterPatch {
-  revision: number;
-  op: 'upsert' | 'remove' | 'meta';
-  entity: 'turn' | 'approval' | 'queued' | 'step' | 'error' | 'ask';
-  id?: string;
-  meta?: Partial<TurnView>;
-  approval?: PendingApproval;
-  queued?: QueuedItem;
-  step?: StepNode;
-  error?: ErrorCard;
-  ask?: AskCard;
-}
+// P4：presenter 契约类型由 core Go 类型生成（presenter.gen.ts，
+// 与 core/web 字节一致），本文件只保留 app 专属信封/侧车与逻辑。
+import type {
+  ApprovalStatus, AskCard, ErrorCard, PendingApproval, PresenterPatch,
+  QueuedItem, StepNode, TurnView,
+} from './presenter.gen';
+export type {
+  ApprovalKind, ApprovalStatus, AskCard, AskQuestion, AskStatus, ConsumedHow,
+  ErrorCard, ErrorCategory, ErrorStatus, InputMode, PatchEntity, PatchOp,
+  PendingApproval, PreemptState, PresenterPatch, PresenterRef, PresenterUpdate,
+  QueuedItem, QueuedStatus, ReasoningFold, RefKind, RiskTier, StepNode,
+  StepStatus, TurnMeta, TurnOutcome, TurnPhase, TurnView, TurnViewSnapshot,
+} from './presenter.gen';
 
 /** contents 侧车单项：字段随 ref 类别而定（参数/计划/消息/错误详情）。 */
 export interface PresenterContent {

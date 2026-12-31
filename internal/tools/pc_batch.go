@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/flint-way/app/internal/store"
+	"github.com/flint-way/core/localtools"
 	"github.com/flint-way/core/tool"
 )
 
@@ -101,7 +102,7 @@ func (t *PCFileBatchTool) Execute(ctx context.Context, argument string) (string,
 
 	switch strings.ToLower(strings.TrimSpace(args.Phase)) {
 	case "preview":
-		dir, err := ValidateSafeDirectoryOp(args.Dir)
+		dir, err := localtools.ValidateSafeDirectoryOp(args.Dir)
 		if err != nil {
 			return "", err
 		}

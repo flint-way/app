@@ -15,6 +15,7 @@ import (
 
 	"github.com/flint-way/app/internal/store"
 	"github.com/flint-way/app/internal/tools"
+	"github.com/flint-way/core/localtools"
 	"github.com/flint-way/core/tool"
 )
 
@@ -128,7 +129,7 @@ func (s *Server) handleKnowledgeSourceUpsert(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	root, err := tools.ValidateSafeDirectoryOp(req.RootPath)
+	root, err := localtools.ValidateSafeDirectoryOp(req.RootPath)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

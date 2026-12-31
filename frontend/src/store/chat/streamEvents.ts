@@ -3,19 +3,15 @@ import { toast } from 'sonner';
 import { onWailsEvent } from '@/lib/wails';
 import { acceptOnce, shouldHandleInjected } from '../injectDedup';
 import type { WorkbenchContextValue } from '../workbenchStore';
-import type { ApprovalSliceInternal } from './approvalSlice';
+import {
+  activeError,
+  liveSteps as presenterLiveSteps,
+  queueState,
+  type PresenterEnvelope,
+} from '@/lib/presenter';
+import type { PresenterSliceInternal } from './presenterSlice';
 import type { StreamSliceInternal } from './streamSlice';
-import type {
-  ApprovalExpiredPayload,
-  AskUserPayload,
-  AssistantTurnData,
-  Attachment,
-  ConfirmPayload,
-  LiveStep,
-  MetricsData,
-  PlanApprovalPayload,
-  ToolCallItem,
-} from '@/lib/types';
+import type { AssistantTurnData, Attachment, MetricsData, ToolCallItem } from '@/lib/types';
 
 export interface ChatStreamEventsDeps
   extends Pick<
@@ -29,7 +25,7 @@ export interface ChatStreamEventsDeps
     | 'setMaxContextTokens'
   > {
   stream: StreamSliceInternal;
-  approval: ApprovalSliceInternal;
+  presenter: PresenterSliceInternal;
 }
 
 /**
@@ -46,7 +42,7 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
     setMetrics,
     setContextTokens,
     setMaxContextTokens,
-    approval,
+    presenter,
   } = deps;
   const {
     setEntries,
@@ -58,7 +54,6 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
     activeTurnIdRef,
     injectSeenRef,
     seenQueueIdsRef,
-    queuedDeferredRef,
     turnIdxRef,
     reasoningLenRef,
   } = deps.stream;
@@ -180,11 +175,6 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
           retries: [...t.retries, { id: `r_${Date.now()}_${Math.random()}`, message: msg }],
         }));
       }),
-      onWailsEvent<{ steps?: LiveStep[] }>('chat:steps', (payload) => {
-        if (Array.isArray(payload.steps)) {
-          applyLiveSteps(payload.steps);
-        }
-      }),
       onWailsEvent('chat:fs_changed', () => {
         void loadChanges();
         void loadFileTree();
@@ -205,7 +195,6 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
         const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         activeTurnIdRef.current = nextTurnId;
         turnIdxRef.current += 1;
-        setQueuedCount((c) => Math.max(0, c - 1));
         setEntries((prev) => [
           ...prev.map((item) =>
             item.kind === 'assistant' && item.data.id === finishedId
@@ -266,7 +255,6 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
         const finishedId = activeTurnIdRef.current;
         const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         activeTurnIdRef.current = nextTurnId;
-        setQueuedCount((c) => Math.max(0, c - fresh.length));
         setEntries((prev) => {
           const next = prev.map((item) =>
             item.kind === 'assistant' && item.data.id === finishedId
@@ -309,34 +297,54 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
           return next;
         });
       }),
-      onWailsEvent<{
-        reason?: string;
-        queued?: number;
-        items?: Array<{ id?: string; mode?: string; message?: string }>;
-      }>('chat:queue_deferred', (payload) => {
-        // 本轮结束但排队消息未消费（模型错误/中断/预算）：core 已
-        // 保留在队列里，保留提示计数等下一轮续跑，绝不静默消失。
-        const n =
-          typeof payload.queued === 'number'
-            ? payload.queued
-            : Array.isArray(payload.items)
-              ? payload.items.length
-              : 0;
-        if (n <= 0) return;
-        queuedDeferredRef.current = n;
-        setQueuedDeferred(n);
-        setQueuedCount(n);
-        setSteered(false);
-        toast.warning(
-          payload.reason === 'interrupted'
-            ? `已停止生成，${n} 条排队消息已保留：发送任意消息将一并处理，或点清空放弃`
-            : `本轮已结束，${n} 条排队消息已保留（未丢失）：发送任意消息将一并处理，或点清空放弃`
-        );
+      onWailsEvent<PresenterEnvelope>('chat:presenter', (payload) => {
+        // presenter 投影薄渲染：审批 dock 由 approval slice 从投影
+        // 派生；这里同步排队/打断态、步骤树与错误卡到 stream 域。
+        const prev = presenter.onEnvelope(payload);
+        const next = presenter.stateRef.current;
+        const q = queueState(next);
+        const prevQ = queueState(prev);
+        setQueuedCount(q.queuedCount);
+        setQueuedDeferred(q.queuedDeferred);
+        setSteered(q.steered);
+        if (q.queuedDeferred > prevQ.queuedDeferred && q.queuedDeferred > 0) {
+          const reason = next.views['chat']?.deferred_reason;
+          toast.warning(
+            reason === 'interrupted'
+              ? `已停止生成，${q.queuedDeferred} 条排队消息已保留：发送任意消息将一并处理，或点清空放弃`
+              : `本轮已结束，${q.queuedDeferred} 条排队消息已保留（未丢失）：发送任意消息将一并处理，或点清空放弃`
+          );
+        }
+        const steps = presenterLiveSteps(next);
+        const prevSteps = presenterLiveSteps(prev);
+        // 空步骤不覆盖：反问计划种子步骤先摆右栏，新轮视图到达
+        // 时 core 步骤尚未产生，覆盖会让种子闪没（旧行为同此）。
+        if (steps.length > 0 && JSON.stringify(steps) !== JSON.stringify(prevSteps)) {
+          applyLiveSteps(steps);
+        }
+        const err = activeError(next);
+        const prevErr = activeError(prev);
+        if (err && err.id !== prevErr?.id) {
+          const turnId = activeTurnIdRef.current;
+          if (turnId) {
+            updateTurn(turnId, (t) => ({
+              ...t,
+              status: err.category === 'canceled' ? 'aborted' : 'error',
+              error: err.title,
+              errorDetail: {
+                category: err.category,
+                title: err.title,
+                suggestion: err.suggestion,
+                detail: next.contents[err.id]?.detail ?? err.detail_ref?.preview,
+                status_code: err.status_code,
+              },
+              finishedAt: Date.now(),
+            }));
+          }
+          // 错误卡是终态：立即清 busy，不能只等 chat:done。
+          finishStream();
+        }
       }),
-      onWailsEvent<ConfirmPayload>('chat:confirm', approval.onConfirm),
-      onWailsEvent<AskUserPayload>('chat:ask_user', approval.onAsk),
-      onWailsEvent<PlanApprovalPayload>('chat:plan', approval.onPlan),
-      onWailsEvent<ApprovalExpiredPayload>('chat:approval_expired', approval.onExpired),
       onWailsEvent<MetricsData>('chat:metrics', (payload) => {
         setMetrics(payload);
       }),
@@ -344,41 +352,10 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
         setContextTokens(Number(payload.tokens || 0));
         setMaxContextTokens(Number(payload.max_tokens || 24000));
       }),
-      onWailsEvent<{
-        error?: string;
-        category?: string;
-        title?: string;
-        suggestion?: string;
-        detail?: string;
-        status_code?: number;
-      }>('chat:error', (payload) => {
-        const turnId = activeTurnIdRef.current;
-        if (turnId) {
-          updateTurn(turnId, (t) => ({
-            ...t,
-            status: payload.category === 'canceled' ? 'aborted' : 'error',
-            error: String(payload.error || payload.title || '执行出错'),
-            errorDetail: {
-              category: payload.category,
-              title: payload.title,
-              suggestion: payload.suggestion,
-              detail: payload.detail,
-              status_code: payload.status_code,
-            },
-            finishedAt: Date.now(),
-          }));
-        }
-        // error 是终态：立即清 busy 等状态，不能只等 chat:done
-        //（done 丢失时 busy 卡死会让左侧/铃铛点击全灭）。随后若
-        // done 到达，turnId 已清、finishStream 幂等，无副作用。
-        finishStream();
-      }),
-      onWailsEvent<{ queued?: number }>('chat:done', (payload) => {
-        // done 带权威剩余排队数：queue_deferred 万一丢失也据此对账。
-        if (typeof payload?.queued === 'number') {
-          queuedDeferredRef.current = payload.queued;
-          setQueuedDeferred(payload.queued);
-        }
+      onWailsEvent('chat:done', () => {
+        // 终局对账：presenter Patch 万一丢失，done 时全量拉回
+        // （排队 deferred/审批结局以投影为准，不靠 done 载荷猜）。
+        void presenter.reconcile();
         const turnId = activeTurnIdRef.current;
         if (turnId) {
           updateTurn(turnId, (t) => ({
@@ -394,10 +371,7 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
       unsubs.forEach((off) => off());
     };
   }, [
-    approval.onAsk,
-    approval.onConfirm,
-    approval.onExpired,
-    approval.onPlan,
+    presenter,
     clearStreamState,
     loadChanges,
     loadFileTree,

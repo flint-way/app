@@ -20,15 +20,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/flint-way/app/internal/tools"
 	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/localtools"
 )
 
 func TestServerRoutesAndStaticAssets(t *testing.T) {
 	ag := agent2.NewAgent()
 	ag.Model = "test-model"
 	_ = ag.EnableMemorySupport(t.TempDir())
-	_ = ag.Register(&tools.Time{})
+	_ = ag.Register(&localtools.Time{})
 
 	srv := New(ag, "web")
 	h := srv.Handler()
@@ -852,8 +852,8 @@ func TestServerDryRunCommitReturnsOutcomeWithVerify(t *testing.T) {
 	_ = ag.EnableMemorySupport(t.TempDir())
 	_ = ag.SetPermissionMode(agent2.PermissionAuto)
 
-	sb := tools.NewFileSandbox(dir)
-	_ = ag.Register(&tools.WriteFile{FileSandbox: sb})
+	sb := localtools.NewFileSandbox(dir)
+	_ = ag.Register(&localtools.WriteFile{FileSandbox: sb})
 	ag.FileHistoryMark = sb.History.Mark
 	ag.FileHistoryUndoTo = sb.History.UndoTo
 
@@ -909,8 +909,8 @@ func TestServerDryRunEventsReachNativeSSE(t *testing.T) {
 	_ = ag.EnableMemorySupport(t.TempDir())
 	_ = ag.SetPermissionMode(agent2.PermissionAuto)
 
-	sb := tools.NewFileSandbox(dir)
-	_ = ag.Register(&tools.WriteFile{FileSandbox: sb})
+	sb := localtools.NewFileSandbox(dir)
+	_ = ag.Register(&localtools.WriteFile{FileSandbox: sb})
 	ag.FileHistoryMark = sb.History.Mark
 	ag.FileHistoryUndoTo = sb.History.UndoTo
 	ag.Verifier = agent2.NewStaticVerifier(false, "fake verify failed")
@@ -1096,7 +1096,7 @@ func TestReplayRoutesEndToEnd(t *testing.T) {
 	ag.WorkDir = t.TempDir()
 	ag.TraceDir = t.TempDir()
 	_ = ag.EnableMemorySupport(t.TempDir())
-	_ = ag.Register(&tools.Time{})
+	_ = ag.Register(&localtools.Time{})
 
 	// 产生一条真实轨迹（run-1），带 user_prompt 事件
 	if _, err := ag.Run(context.Background(), "做个回放测试"); err != nil {

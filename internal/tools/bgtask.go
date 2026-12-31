@@ -25,6 +25,7 @@ import (
 	"time"
 
 	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/localtools"
 	"github.com/flint-way/core/tool"
 )
 
@@ -40,7 +41,7 @@ type bgTask struct {
 	mu     sync.Mutex
 	info   agent2.TaskInfo
 	cmd    *exec.Cmd
-	tree   *ProcessTree
+	tree   *localtools.ProcessTree
 	stdin  io.WriteCloser
 	logBuf []byte
 	doneCh chan struct{}
@@ -163,7 +164,7 @@ func (m *BackgroundTasks) Start(ctx context.Context, spec agent2.TaskSpec) (agen
 	if strings.TrimSpace(spec.WorkDir) != "" {
 		cmd.Dir = spec.WorkDir
 	}
-	tree := PrepareProcessTree(cmd)
+	tree := localtools.PrepareProcessTree(cmd)
 	// 孙进程握着 stdout/stderr 管道时，根退出后 Wait 不无限等复制。
 	cmd.WaitDelay = bgTaskWaitDelay
 

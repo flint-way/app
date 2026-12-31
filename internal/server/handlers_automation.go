@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/flint-way/app/internal/store"
-	"github.com/flint-way/app/internal/tools"
+	"github.com/flint-way/core/localtools"
 )
 
 // SuggestAction 描述剪贴板智能建议的一键动作。
@@ -397,7 +397,7 @@ func (s *Server) runArchiveRuleInternal(id string, dryRun bool, minAge time.Dura
 	if rule == nil {
 		return ArchiveOperation{}, fmt.Errorf("未找到归档规则: %s", id)
 	}
-	safeDir, err := tools.ValidateSafeDirectoryOp(rule.SourceDir)
+	safeDir, err := localtools.ValidateSafeDirectoryOp(rule.SourceDir)
 	if err != nil {
 		return ArchiveOperation{}, err
 	}
@@ -577,7 +577,7 @@ func (s *Server) handleArchiveRuleUpsert(w http.ResponseWriter, r *http.Request)
 			rule.SourceDir = filepath.Join(home, strings.TrimPrefix(rule.SourceDir, "~"))
 		}
 	}
-	safeDir, err := tools.ValidateSafeDirectoryOp(rule.SourceDir)
+	safeDir, err := localtools.ValidateSafeDirectoryOp(rule.SourceDir)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

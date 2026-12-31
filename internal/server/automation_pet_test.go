@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/flint-way/app/internal/tools"
 	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/localtools"
 )
 
 func newAutomationPetTestServer(t *testing.T) *Server {
@@ -20,7 +20,7 @@ func newAutomationPetTestServer(t *testing.T) *Server {
 	ag := agent2.NewAgent()
 	ag.Model = "test-model"
 	_ = ag.EnableMemorySupport(t.TempDir())
-	_ = ag.Register(&tools.Time{})
+	_ = ag.Register(&localtools.Time{})
 	srv := New(ag, "desktop")
 	tmp := t.TempDir()
 	srv.appStatePath = filepath.Join(tmp, "app_state.json")

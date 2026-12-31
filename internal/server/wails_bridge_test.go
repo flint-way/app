@@ -14,8 +14,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/flint-way/app/internal/tools"
 	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/localtools"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -23,7 +23,7 @@ func TestWailsBridgeBindingsAndCalls(t *testing.T) {
 	ag := agent2.NewAgent()
 	ag.Model = "test-model"
 	_ = ag.EnableMemorySupport(t.TempDir())
-	_ = ag.Register(&tools.Time{})
+	_ = ag.Register(&localtools.Time{})
 
 	srv := New(ag, "desktop")
 	srv.appStatePath = filepath.Join(t.TempDir(), "app_state.json")
