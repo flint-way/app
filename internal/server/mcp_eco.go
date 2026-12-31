@@ -660,7 +660,7 @@ func (s *Server) mcpHealthViews() []mcpHealthView {
 func (s *Server) handleMCPHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"servers":       s.mcpHealthViews(),
-		"storage_note":  mcpTokenStorageNote,
+		"storage_note":  s.mcpStorageNote(),
 		"max_reconnect": len(mcpReconnectBackoff),
 	})
 }

@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/charmbracelet/log v1.0.0
-	github.com/flint-way/core v0.0.0-20261231003603-ed1df3a5ec3b
+	github.com/flint-way/core v0.0.0-20261231005254-4ee14457c1c8
 	github.com/joho/godotenv v1.5.1
 	github.com/wailsapp/wails/v3 v3.0.0
 	golang.org/x/sys v0.49.0
@@ -73,4 +73,3 @@ require (
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
 )
-

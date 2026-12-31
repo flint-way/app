@@ -30,4 +30,11 @@ func (s *Server) registerMCPRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/mcp/servers/{id}/oauth/complete", s.handleMCPOAuthComplete)
 	mux.HandleFunc("PUT /api/mcp/servers/{id}/oauth/config", s.handleMCPOAuthConfig)
 	mux.HandleFunc("DELETE /api/mcp/servers/{id}/oauth", s.handleMCPOAuthDisconnect)
+	// E2 安全：开发者模式四防线 + 写 scope 二次授权（mcp_security.go）
+	mux.HandleFunc("GET /api/mcp/security", s.handleMCPSecurity)
+	mux.HandleFunc("POST /api/mcp/security/developer-mode", s.handleMCPDeveloperMode)
+	mux.HandleFunc("POST /api/mcp/servers/{id}/security/authorize", s.handleMCPConnectorAuthorize)
+	mux.HandleFunc("POST /api/mcp/servers/{id}/security/confirm-first-launch", s.handleMCPConnectorConfirmFirstLaunch)
+	mux.HandleFunc("POST /api/mcp/servers/{id}/security/write-scope", s.handleMCPConnectorWriteScope)
+	mux.HandleFunc("POST /api/mcp/servers/{id}/security/revoke", s.handleMCPConnectorRevoke)
 }

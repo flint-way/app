@@ -18,6 +18,7 @@ import (
 	"time"
 
 	coremcp "github.com/flint-way/core/mcp"
+	"github.com/flint-way/core/mcpsecure"
 )
 
 // mcpService 是 MCP 域的状态与锁（嵌入 Server）：服务规格、运行中
@@ -40,6 +41,9 @@ type mcpService struct {
 	mcpConnectFn func(ctx context.Context, sp MCPServerSpec) (coremcp.Client, error)
 	mcpEco       *mcpEcoState // MCP 生态层（市场/OAuth/工具权限/健康，见 mcp_eco.go）
 	mcpEcoOnce   sync.Once
+	// E2 安全状态（开发者模式四防线/钥匙串，见 mcp_security.go）。
+	mcpSecuritySt   *mcpSecurityState
+	mcpSecurityOnce sync.Once
 }
 
 // MCPServerSpec 描述一个标准 MCP 服务配置（stdio 子进程或 Streamable HTTP）。
@@ -319,6 +323,12 @@ func (s *Server) loadMCPLocked() {
 				sp.Transport = "stdio"
 			}
 			sp.Token = unprotectSecret(sp.Token)
+			if sp.Token == "" {
+				// 静态 token 已迁钥匙串（见 saveMCPLocked），文件里只剩空值。
+				if tok, ok := s.loadMCPSecret("static:" + sp.ID); ok {
+					sp.Token = tok
+				}
+			}
 			if len(sp.Env) > 0 {
 				envCopy := make(map[string]string, len(sp.Env))
 				for k, v := range sp.Env {
@@ -339,7 +349,16 @@ func (s *Server) saveMCPLocked() error {
 	list := make([]MCPServerSpec, 0, len(s.mcpSpecs))
 	for _, sp := range s.mcpSpecs {
 		cp := sp
-		cp.Token = protectSecret(sp.Token)
+		// 静态 token 进钥匙串（Win DPAPI/mac Keychain/Linux 显式降级），
+		// 配置文件不再落 token；钥匙串不可用才回退旧 protectSecret 落盘。
+		if sp.Token != "" && s.storeMCPSecret("static:"+sp.ID, sp.Token) {
+			cp.Token = ""
+		} else {
+			if sp.Token == "" {
+				s.deleteMCPSecret("static:" + sp.ID)
+			}
+			cp.Token = protectSecret(sp.Token)
+		}
 		if len(sp.Env) > 0 {
 			envCopy := make(map[string]string, len(sp.Env))
 			for k, v := range sp.Env {
@@ -679,6 +698,18 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 		s.mcpMu.Unlock()
 		return MCPServerStatus{}, fmt.Errorf("应用正在退出，不再启动 MCP 服务")
 	}
+	// E2 安全门禁：第三方 stdio 四防线 / 远程 https+scope。
+	// 锁序 mcpMu -> 安全状态锁（叶子锁），与 markMCPLaunched 一致。
+	if decision := s.checkMCPStartSecurity(sp); !decision.Allowed {
+		se := &mcpStartError{Code: decision.Code, Message: decision.Message, Hint: decision.Hint}
+		s.mcpClients[id] = &mcpRuntimeEntry{
+			status: "error", errMsg: se.Error(), errCode: se.Code, errHint: se.Hint,
+		}
+		st := s.mcpStatusSnapshotLocked(id, sp)
+		s.mcpMu.Unlock()
+		s.emitMCPStartError(sp.ID, sp.Name, se)
+		return st, se
+	}
 	// 新代际取代在途启动（取消其 ctx）；旧 client 摘下锁外关闭，
 	// 不在 mcpMu 内等子进程退出。
 	gen := s.bumpMCPGenLocked(id)
@@ -718,11 +749,16 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 	if err != nil {
 		se := asMCPStartError(err)
 		if strings.EqualFold(sp.Transport, "http") && se.Code == "start_failed" {
-			se = &mcpStartError{
-				Code:    "http_failed",
-				Message: "远程 MCP 连接失败：" + err.Error(),
-				Hint:    "请检查服务 URL 与网络；若需要 OAuth 授权，请先在健康面板点「连接授权」再重连",
-				cause:   err,
+			// token 失效类先翻译成人话（过期/撤销/权限不足），不甩原始报错。
+			if te := mcpsecure.ClassifyTokenError(0, err, sp.Name); te != nil {
+				se = &mcpStartError{Code: te.Code, Message: te.Message, Hint: te.Hint, cause: err}
+			} else {
+				se = &mcpStartError{
+					Code:    "http_failed",
+					Message: "远程 MCP 连接失败：" + err.Error(),
+					Hint:    "请检查服务 URL 与网络；若需要 OAuth 授权，请先在健康面板点「连接授权」再重连",
+					cause:   err,
+				}
 			}
 		}
 		s.mcpMu.Lock()
@@ -779,6 +815,7 @@ func (s *Server) startMCPServer(ctx context.Context, id string) (MCPServerStatus
 	// mcpMu -> eco.mu）：stop/delete 无法插入校验与注册之间。
 	s.registerMCPTools(cur, specs)
 	s.eco().onStartSuccess(id)
+	s.markMCPLaunched(cur)
 	s.mcpMu.Unlock()
 
 	s.emitMCPStatus(sp.ID, sp.Name, "running", "", len(toolNames))
@@ -996,6 +1033,8 @@ func (s *Server) handleMCPServerDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.eco().onDelete(id) // 清权限记录与 OAuth token
+	s.deleteMCPSecret("static:" + id)
+	s.mcpSecurityActionRevoke(id) // 清安全授权，防同 id 重建继承旧授权
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 

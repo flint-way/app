@@ -960,6 +960,45 @@ export interface MCPServersResponse {
   presets: MCPPresetSpec[];
 }
 
+// --- E2 MCP 安全四防线（GET /api/mcp/security） ---
+
+export interface MCPSecurityDecision {
+  allowed: boolean;
+  code?: string;
+  message?: string;
+  hint?: string;
+  requires?: string; // enable_developer_mode|authorize_connector|confirm_first_launch|authorize_write_scope|fix_url
+  warnings?: string[];
+}
+
+export interface MCPSecurityGrant {
+  connector_id: string;
+  authorized: boolean;
+  first_launch_confirmed: boolean;
+  launched_once: boolean;
+  write_scope_authorized: boolean;
+}
+
+export interface MCPSecurityConnector {
+  id: string;
+  name: string;
+  transport: string; // http | stdio
+  origin: string; // builtin_preset | market | custom | remote_vendor
+  decision: MCPSecurityDecision;
+  grant?: MCPSecurityGrant;
+  pending_write_scopes?: string[];
+}
+
+export interface MCPSecurityResponse {
+  developer_mode: boolean;
+  developer_mode_warning: string;
+  banner: { visible: boolean; level?: string; text?: string; stdio_connectors?: string[] };
+  secret_backend: string;
+  secret_degraded: boolean;
+  storage_note: string;
+  connectors: MCPSecurityConnector[];
+}
+
 // --- MCP 生态：市场 / OAuth / 工具权限 / 健康（feat/mcp-ecosystem） ---
 
 export type MCPToolPerm = 'enabled' | 'approval' | 'disabled';

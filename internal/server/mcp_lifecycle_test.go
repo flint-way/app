@@ -52,6 +52,8 @@ func newLifecycleTestServer(t *testing.T) *Server {
 		ID: "svc", Name: "Svc", Transport: "stdio", Command: "fake",
 	}
 	srv.mcpMu.Unlock()
+	// 第三方 stdio 四防线：测试连接器先走完授权+首次确认。
+	authorizeStdioForTest(t, srv, srv.mcpSpecs["svc"])
 	return srv
 }
 

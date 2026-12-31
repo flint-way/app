@@ -3,6 +3,8 @@ import { request } from './request';
 import type {
   MCPHealthResponse,
   MCPMarketResponse,
+  MCPSecurityDecision,
+  MCPSecurityResponse,
   MCPSelfCheck,
   MCPServerStatus,
   MCPServersResponse,
@@ -56,4 +58,33 @@ export const mcpApi = {
     request<{ ok: boolean }>('PUT', `/api/mcp/servers/${encodeURIComponent(id)}/oauth/config`, cfg),
   disconnectMCPOAuth: (id: string) =>
     request<{ ok: boolean; note?: string }>('DELETE', `/api/mcp/servers/${encodeURIComponent(id)}/oauth`),
+  // E2 安全四防线：开发者模式 / 逐连接器授权 / 首次确认 / 写 scope / 撤销
+  getMCPSecurity: () => request<MCPSecurityResponse>('GET', '/api/mcp/security'),
+  setMCPDeveloperMode: (enabled: boolean, acknowledgeRisk = false) =>
+    request<{ ok: boolean; developer_mode: boolean; error?: string; warning?: string }>(
+      'POST',
+      '/api/mcp/security/developer-mode',
+      { enabled, acknowledge_risk: acknowledgeRisk }
+    ),
+  authorizeMCPConnector: (id: string) =>
+    request<{ ok: boolean; decision: MCPSecurityDecision; error?: string }>(
+      'POST',
+      `/api/mcp/servers/${encodeURIComponent(id)}/security/authorize`
+    ),
+  confirmMCPFirstLaunch: (id: string) =>
+    request<{ ok: boolean; decision: MCPSecurityDecision; error?: string }>(
+      'POST',
+      `/api/mcp/servers/${encodeURIComponent(id)}/security/confirm-first-launch`
+    ),
+  setMCPWriteScope: (id: string, authorized: boolean) =>
+    request<{ ok: boolean; decision: MCPSecurityDecision; error?: string }>(
+      'POST',
+      `/api/mcp/servers/${encodeURIComponent(id)}/security/write-scope`,
+      { authorized }
+    ),
+  revokeMCPConnector: (id: string) =>
+    request<{ ok: boolean; decision: MCPSecurityDecision; error?: string }>(
+      'POST',
+      `/api/mcp/servers/${encodeURIComponent(id)}/security/revoke`
+    ),
 };

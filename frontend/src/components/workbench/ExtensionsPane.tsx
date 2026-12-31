@@ -11,6 +11,7 @@ import type {
 } from '@/lib/types';
 import { useUIStore } from '@/store/useFlintwayStore';
 import { McpEcoSection } from '@/components/workbench/McpEcoSection';
+import { McpSecuritySection } from '@/components/workbench/McpSecuritySection';
 import { McpErrorDetail } from '@/components/workbench/McpErrorDetail';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -203,6 +204,9 @@ export function ExtensionsPane() {
         )}
       </div>
 
+      {/* E2 四防线：常驻红字 + 开发者模式 + 逐连接器授权/首次确认 */}
+      <McpSecuritySection onChanged={() => void loadAll()} />
+
       <div className="space-y-2">
         <div className="text-xs font-semibold text-[var(--text-primary)]">一键标准 MCP 预设</div>
         <div className="space-y-1.5">
@@ -340,6 +344,11 @@ export function ExtensionsPane() {
                 rows={2}
                 className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 font-mono text-xs text-[var(--text-primary)]"
               />
+            )}
+            {customTransport === 'stdio' && (
+              <div className="text-[11px] text-[var(--warning)]">
+                本地 stdio 连接器等同在本机运行外部程序：保存后需在上方「本地连接器安全」开启开发者模式并逐个授权、首次启动再确认，才能运行。
+              </div>
             )}
             <div className="flex justify-end gap-1.5">
               <Button variant="ghost" size="sm" onClick={() => setShowCustom(false)}>取消</Button>

@@ -55,7 +55,7 @@ await check('api 方法集完整且域对象无重叠', () => {
   ];
   const names = domains.flatMap((d) => Object.keys(d));
   assert.equal(names.length, new Set(names).size, '域之间不应有重名方法');
-  assert.equal(Object.keys(api).length, 175); // 含 getPresenterView（presenter 对账）
+  assert.equal(Object.keys(api).length, 181); // 含 getPresenterView + E2 四防线 6 方法
   assert.deepEqual(new Set(Object.keys(api)), new Set(names));
 });
 

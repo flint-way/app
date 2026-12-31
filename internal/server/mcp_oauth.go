@@ -8,10 +8,10 @@ package server
 // 监听 /callback，系统浏览器打开授权页；回调自动换 token。浏览器不在
 // 本机/回调被拦时，可把回调 URL 或 code 粘贴到 POST /oauth/complete 兜底。
 //
-// Token 存储：mcp_oauth_tokens.json，文件权限 0600；Windows 上经 DPAPI
-// 加密（protectSecret），macOS/Linux 为明文+0600 的降级——未接系统钥匙串，
-// 原因与文案见 mcp_secret_note_*.go，UI 明示。断开授权即删本地 token
-// （未调用服务商 revoke 端点，属已知降级）。
+// Token 存储：系统钥匙串（Windows DPAPI / macOS Keychain，
+// core/mcpsecure），Linux 显式降级明文 0600 且 UI 明示；旧版
+// mcp_oauth_tokens.json 读到即迁移进钥匙串并清掉文件内 token。
+// 断开授权即删本地 token（未调用服务商 revoke 端点，属已知降级）。
 //
 // 远程请求带 Bearer：startMCPServer 为 http server 注入带
 // mcpBearerTransport 的 http.Client，每请求取最新 token，过期自动刷新
@@ -34,6 +34,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/flint-way/core/mcpsecure"
 	"github.com/flint-way/core/platform"
 )
 
@@ -98,6 +99,9 @@ func (e *mcpEcoState) tokenPath() string {
 }
 
 // loadTokensLocked 调用方须持有 e.mu。
+// 钥匙串为主存储（account oauth:<id>，整 token JSON）；
+// mcp_oauth_tokens.json 只作 id 索引 + 旧版迁移源：文件里读到
+// 明文/DPAPI token 即迁入钥匙串，随后 saveTokensLocked 清空文件内 token。
 func (e *mcpEcoState) loadTokensLocked() {
 	if e.tokensLoaded {
 		return
@@ -105,23 +109,40 @@ func (e *mcpEcoState) loadTokensLocked() {
 	e.tokensLoaded = true
 	securePrivateFile(e.tokenPath())
 	var doc map[string]*mcpOAuthToken
-	if !e.srv.loadJSONFile(e.tokenPath(), &doc) {
-		return
-	}
+	_ = e.srv.loadJSONFile(e.tokenPath(), &doc)
+	migrated := false
 	for id, tok := range doc {
-		if tok == nil {
-			continue
+		if raw, ok := e.srv.loadMCPSecret("oauth:" + id); ok {
+			var stored mcpOAuthToken
+			if json.Unmarshal([]byte(raw), &stored) == nil && stored.AccessToken != "" {
+				cp := stored
+				e.tokens[id] = &cp
+				continue
+			}
+		}
+		if tok == nil || tok.AccessToken == "" {
+			continue // 仅索引项，钥匙串无此 token
 		}
 		tok.AccessToken = unprotectSecret(tok.AccessToken)
 		tok.RefreshToken = unprotectSecret(tok.RefreshToken)
 		e.tokens[id] = tok
+		migrated = true
+	}
+	if migrated {
+		_ = e.saveTokensLocked()
 	}
 }
 
-// saveTokensLocked 调用方须持有 e.mu。0600 + protectSecret（Win DPAPI）。
+// saveTokensLocked 调用方须持有 e.mu。token 进钥匙串；文件只留
+// id 索引（空 token）。钥匙串不可用才回退旧 protectSecret 落盘。
 func (e *mcpEcoState) saveTokensLocked() error {
 	doc := make(map[string]*mcpOAuthToken, len(e.tokens))
 	for id, tok := range e.tokens {
+		raw, merr := json.Marshal(tok)
+		if merr == nil && e.srv.storeMCPSecret("oauth:"+id, string(raw)) {
+			doc[id] = &mcpOAuthToken{} // 索引项，不含 secret
+			continue
+		}
 		cp := *tok
 		cp.AccessToken = protectSecret(tok.AccessToken)
 		cp.RefreshToken = protectSecret(tok.RefreshToken)
@@ -158,6 +179,7 @@ func (e *mcpEcoState) deleteToken(serverID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.loadTokensLocked()
+	e.srv.deleteMCPSecret("oauth:" + serverID)
 	if _, ok := e.tokens[serverID]; ok {
 		delete(e.tokens, serverID)
 		e.saveTokensLocked()
@@ -165,7 +187,7 @@ func (e *mcpEcoState) deleteToken(serverID string) {
 }
 
 func (e *mcpEcoState) oauthStatus(sp MCPServerSpec) mcpOAuthStatus {
-	st := mcpOAuthStatus{StorageNote: mcpTokenStorageNote, HasStatic: sp.Token != ""}
+	st := mcpOAuthStatus{StorageNote: e.srv.mcpStorageNote(), HasStatic: sp.Token != ""}
 	if !strings.EqualFold(sp.Transport, "http") {
 		return st
 	}
@@ -424,7 +446,7 @@ func (s *Server) startOAuthFlow(ctx context.Context, sp MCPServerSpec) (authURL,
 		verifier:  verifier,
 		state:     newOAuthState(),
 		tokenURL:  ep.TokenURL,
-		scopes:    sp.OAuthScopes,
+		scopes:    s.effectiveOAuthScopes(sp), // 只读默认，写 scope 二次授权后才带
 		expiresAt: e.now().Add(mcpOAuthFlowTTL),
 		done:      make(chan struct{}),
 	}
@@ -449,7 +471,7 @@ func (s *Server) startOAuthFlow(ctx context.Context, sp MCPServerSpec) (authURL,
 			_ = ln.Close()
 			return "", "", fmt.Errorf("该服务未配置 Client ID 且不支持动态客户端注册，请在健康面板填写 Client ID 后重试")
 		}
-		clientID, err = e.registerOAuthClient(ctx, ep.RegisterURL, flow.redirectURI, sp.OAuthScopes)
+		clientID, err = e.registerOAuthClient(ctx, ep.RegisterURL, flow.redirectURI, flow.scopes)
 		if err != nil {
 			_ = ln.Close()
 			return "", "", err
@@ -498,7 +520,7 @@ func (s *Server) startOAuthFlow(ctx context.Context, sp MCPServerSpec) (authURL,
 		}
 	}()
 
-	authURL, err = buildAuthorizeURL(ep.AuthURL, clientID, flow.redirectURI, flow.state, pkceChallengeS256(verifier), sp.OAuthScopes)
+	authURL, err = buildAuthorizeURL(ep.AuthURL, clientID, flow.redirectURI, flow.state, pkceChallengeS256(verifier), flow.scopes)
 	if err != nil {
 		e.cancelFlowIfSame(sp.ID, flow)
 		return "", "", err
@@ -669,7 +691,11 @@ func (e *mcpEcoState) validAccessToken(ctx context.Context, serverID string) str
 	if err != nil {
 		e.mu.Lock()
 		h := e.healthLocked(serverID)
-		h.LastError = "OAuth token 刷新失败，请重新授权：" + err.Error()
+		if te := mcpsecure.ClassifyTokenError(0, err, ""); te != nil {
+			h.LastError = te.Error()
+		} else {
+			h.LastError = "OAuth token 刷新失败，请重新授权：" + err.Error()
+		}
 		e.mu.Unlock()
 		// 刷新失败但旧 token 可能还没真过期（提前刷新窗口内）时仍可用。
 		if tok.ExpiresAt.IsZero() || e.now().Before(tok.ExpiresAt) {
@@ -881,7 +907,11 @@ func (s *Server) handleMCPOAuthConfig(w http.ResponseWriter, r *http.Request) {
 	s.mcpSpecs[id] = sp
 	s.saveMCPLocked()
 	s.mcpMu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	// 写 scope 默认不生效：未二次授权时只提示待授权，授权流程只带只读。
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "effective_scopes": s.effectiveOAuthScopes(sp),
+		"pending_write_scopes": s.pendingWriteScopes(sp),
+	})
 }
 
 func (s *Server) handleMCPOAuthDisconnect(w http.ResponseWriter, r *http.Request) {
