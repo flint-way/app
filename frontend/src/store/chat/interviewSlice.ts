@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { createSerialQueue, runAssess } from '@/lib/interviewAssess';
 import { InterviewGuard } from '../interviewGuard';
 import type { StreamSliceInternal } from './streamSlice';
 import type {
@@ -57,11 +58,9 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
   interviewRef.current = interview;
   // 迟到结果守卫：放弃/结束后在途 answer/confirm 返回不得复活卡片。
   const interviewGuardRef = useRef(new InterviewGuard());
-  // 自动反问评估：assessing 期间 Composer 显示轻量状态；代次令牌让
-  // 取消/超时后迟到的评估结果作废（Wails 桥无 abort）。
-  const [assessing, setAssessing] = useState(false);
-  const assessSeqRef = useRef(0);
-  const assessingGoalRef = useRef('');
+  // 自动反问评估在后台静默串行进行：不显示状态条、不占输入框、
+  // 不阻塞继续打字/发送；明确任务直发，模糊才出卡，超时自动直发。
+  const assessQueueRef = useRef(createSerialQueue());
 
   /* ---------- 自动反问（interview）：发送前评估，模糊/高风险才问 ---------- */
 
@@ -96,50 +95,32 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
   );
 
   /**
-   * 发送前评估：一次后端调用判断 direct / interview。
-   * direct（含无模型/评估失败的降级）直接发送，降级时 toast 说明；
-   * interview 进入反问卡片（问题已由模型基于任务动态生成）。
-   * 评估本身失败/超时也不丢消息，一律改直接发送。
+   * 后台静默评估：一次后端调用判断 direct / interview，全程无 UI 占用。
+   * direct（含无模型/评估失败的降级）直接发送；interview 才出反问卡
+   * （问题已由模型基于任务动态生成）；评估超时/失败自动直发、不提示。
+   * 多条消息串行排队评估，发送顺序不乱；排队期间已出反问卡的，
+   * 后续消息不再评估、直接发送（不覆盖正在答的卡，消息也不丢）。
    */
   const assessAndSend = useCallback(
-    async (goal: string) => {
+    (goal: string) => {
       const text = goal.trim();
-      if (!text) return;
-      const seq = ++assessSeqRef.current;
-      assessingGoalRef.current = text;
-      setAssessing(true);
-      try {
-        const res = await Promise.race([
-          api.interviewAssess(text, currentSessionIdRef.current || undefined),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('评估超时')), 45_000)
-          ),
-        ]);
-        if (seq !== assessSeqRef.current) return; // 已取消/超时作废
-        setAssessing(false);
-        if (res.decision === 'interview' && res.interview_id) {
-          applyInterviewResponse(text, res);
+      if (!text) return Promise.resolve();
+      const sessionId = currentSessionIdRef.current || undefined;
+      return assessQueueRef.current.enqueue(async () => {
+        if (interviewRef.current) {
+          await dispatchSend(text);
           return;
         }
-        if (res.degraded && res.degraded_reason) toast.warning(res.degraded_reason);
+        const outcome = await runAssess(() => api.interviewAssess(text, sessionId));
+        if (outcome.kind === 'interview') {
+          applyInterviewResponse(text, outcome.response);
+          return;
+        }
         await dispatchSend(text);
-      } catch (e) {
-        if (seq !== assessSeqRef.current) return;
-        setAssessing(false);
-        toast.warning(`自动判断是否需要先确认失败（${(e as Error).message}），已直接发送`);
-        await dispatchSend(text);
-      }
+      });
     },
-    [applyInterviewResponse, dispatchSend]
+    [applyInterviewResponse, currentSessionIdRef, dispatchSend]
   );
-
-  /** 取消评估、直接发送（Composer 评估状态条上的按钮）。 */
-  const cancelAssessAndSend = useCallback(() => {
-    const text = assessingGoalRef.current;
-    assessSeqRef.current += 1; // 迟到的评估结果作废
-    setAssessing(false);
-    if (text) void dispatchSend(text);
-  }, [dispatchSend]);
 
   const runInterviewStep = useCallback(
     async (fn: (id: string) => Promise<InterviewResponse>, failLabel: string) => {
@@ -257,8 +238,6 @@ export function useInterviewSlice(deps: InterviewSliceDeps) {
   const hasActiveInterview = useCallback(() => Boolean(interviewRef.current), []);
 
   return {
-    assessing,
-    cancelAssessAndSend,
     interview,
     abandonInterviewAndSend,
     answerInterview,

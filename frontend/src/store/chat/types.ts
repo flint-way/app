@@ -66,11 +66,8 @@ export interface ApprovalSlice {
   approvalHistory: ApprovalRecord[];
 }
 
-/** 反问域：发送前评估 + 访谈卡片。 */
+/** 反问域：后台静默评估（无 UI 状态）+ 访谈卡片。 */
 export interface InterviewSlice {
-  /** 自动反问评估中（发送前判断是否需要先确认）；可取消改直接发送 */
-  assessing: boolean;
-  cancelAssessAndSend: () => void;
   interview: InterviewState | null;
   /** 放弃访谈并把原目标直接发送（计划生成失败等逃生口） */
   abandonInterviewAndSend: () => Promise<void>;

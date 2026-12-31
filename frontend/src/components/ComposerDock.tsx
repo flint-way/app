@@ -93,8 +93,6 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
     composerDraftInsert,
     caps,
     readClipboardToComposer,
-    assessing,
-    cancelAssessAndSend,
     interview,
     pendingAsk,
     projectItems,
@@ -271,22 +269,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
       <div className={centered ? 'relative w-full' : 'relative mx-auto max-w-[760px]'}>
         {/* 审批停靠卡：浮在输入区正上方，不遮罩，对话可滚动、输入可继续打字 */}
         <ApprovalDock />
-        {/* 自动反问评估中：轻量状态，可取消改直接发送 */}
-        {assessing && (
-          <div className="fw-msg-in mb-2 flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-[var(--shadow-card)]">
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--accent)]" />
-              <span className="truncate">正在判断是否需要先确认…（模糊/高风险才先问，明确的直接做）</span>
-            </span>
-            <button
-              type="button"
-              onClick={cancelAssessAndSend}
-              className="shrink-0 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] hover:bg-[var(--bg-hover)] cursor-pointer"
-            >
-              直接发送
-            </button>
-          </div>
-        )}
+        {/* 自动反问评估后台静默进行：无状态条、不占输入框，模糊才出卡 */}
         {/* Steer Queue Strip */}
         {queuedCount > 0 && (
           <div className="fw-msg-in mb-2 flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-[var(--shadow-card)]">
@@ -429,9 +412,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
                     ? masterMode
                       ? '生成中：直接输入即可插话打断并转向'
                       : '生成中：发送将排队等待（开主人抢占可立即改向）'
-                    : assessing
-                      ? '正在判断是否需要先确认…'
-                      : '输入指令…（Ctrl+V 粘贴图片 · @ 引用文件 · / 快捷命令）'
+                    : '输入指令…（Ctrl+V 粘贴图片 · @ 引用文件 · / 快捷命令）'
             }
             className="w-full resize-none bg-transparent px-2 py-1 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />

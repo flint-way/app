@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // seqCompleter 按序返回预置输出/错误，并记录调用次数与 prompt。
@@ -214,5 +215,38 @@ func TestAssessSimpleChatSkipsModel(t *testing.T) {
 	}
 	if comp.calls != 0 {
 		t.Fatalf("简单对话应零评估模型调用, calls=%d", comp.calls)
+	}
+}
+
+// blockingCompleter 模拟慢模型：只等 ctx 取消。
+type blockingCompleter struct{}
+
+func (blockingCompleter) Configured() bool { return true }
+func (blockingCompleter) Complete(ctx context.Context, _, _ string) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+// TestAssessModelTimeoutDirects 评估模型超时 -> direct 自动直发，
+// 不建孤儿访谈（前端后台静默评估超时直发的后端对应）。
+func TestAssessModelTimeoutDirects(t *testing.T) {
+	old := assessModelTimeout
+	assessModelTimeout = 50 * time.Millisecond
+	defer func() { assessModelTimeout = old }()
+
+	srv := newInteractionTestServer(t)
+	srv.completerOverride = blockingCompleter{}
+	start := time.Now()
+	code, resp := postJSON(t, srv.Handler(), "/api/interview/assess", map[string]any{
+		"goal": "帮我做个记账的东西",
+	})
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("评估超时应快速直发, elapsed=%v", elapsed)
+	}
+	if code != http.StatusOK || resp["decision"] != "direct" || resp["interview_id"] != nil {
+		t.Fatalf("超时应 direct 且不建访谈: code=%d resp=%v", code, resp)
+	}
+	if resp["degraded"] != true {
+		t.Fatalf("超时 direct 应标 degraded: %v", resp)
 	}
 }

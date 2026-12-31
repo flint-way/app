@@ -114,30 +114,24 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   });
 
   const { dispatchSend } = stream;
-  const { assessAndSend, hasActiveInterview, assessing } = interview;
+  const { assessAndSend, hasActiveInterview } = interview;
   const attachmentsLength = stream.attachments.length;
   const streamBusy = stream.busy;
   const sendMessage = useCallback(
     async (overrideText?: string) => {
       const text = (overrideText ?? '').trim();
-      // 自动反问：空闲、无附件、设置未关时先评估再决定直接做还是
-      // 先反问；生成中的插话/排队、带附件发送仍走普通 chat。
-      // 设置未加载完时默认评估，后端会按设置再把关一次。
+      // 自动反问：空闲、无附件、设置未关时后台静默评估——不阻塞
+      // 输入、不占输入框，明确任务直发、模糊才出卡、超时自动直发；
+      // 评估期间继续发送的消息串行排队。生成中的插话/排队、带附件
+      // 发送仍走普通 chat。设置未加载完时默认评估，后端再把关一次。
       const autoInterview = appSettings?.agent.auto_interview !== false;
-      if (
-        autoInterview &&
-        text &&
-        attachmentsLength === 0 &&
-        !streamBusy &&
-        !hasActiveInterview() &&
-        !assessing
-      ) {
+      if (autoInterview && text && attachmentsLength === 0 && !streamBusy && !hasActiveInterview()) {
         await assessAndSend(text);
         return;
       }
       await dispatchSend(overrideText);
     },
-    [appSettings, assessing, assessAndSend, attachmentsLength, dispatchSend, hasActiveInterview, streamBusy]
+    [appSettings, assessAndSend, attachmentsLength, dispatchSend, hasActiveInterview, streamBusy]
   );
 
   const streamValue = useMemo<StreamSlice>(
@@ -212,8 +206,6 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   );
   const interviewValue = useMemo<InterviewSlice>(
     () => ({
-      assessing: interview.assessing,
-      cancelAssessAndSend: interview.cancelAssessAndSend,
       interview: interview.interview,
       abandonInterviewAndSend: interview.abandonInterviewAndSend,
       answerInterview: interview.answerInterview,
@@ -224,8 +216,6 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     [
       interview.abandonInterviewAndSend,
       interview.answerInterview,
-      interview.assessing,
-      interview.cancelAssessAndSend,
       interview.confirmInterviewPlan,
       interview.dismissInterview,
       interview.interview,

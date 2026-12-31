@@ -614,6 +614,11 @@ func (svc *interviewService) viewLocked(ctx context.Context, entry *interviewEnt
 	return resp, nil
 }
 
+// assessModelTimeout 评估模型调用上限：前端后台静默评估 8 秒超时
+// 自动直发，后端同步掐断，避免迟到结果建出无人接收的孤儿访谈。
+// var 便于测试注入短超时。
+var assessModelTimeout = 8 * time.Second
+
 // assess 发送前评估：设置关/无模型/评估失败一律 direct（失败标注
 // degraded 供前端提示），判定 interview 时用评估产出的决策点直接
 // 建访谈会话返回首问——全程一次模型调用。
@@ -641,7 +646,9 @@ func (svc *interviewService) assess(ctx context.Context, goal, sessionID, extraC
 		resp.DegradedReason = "未配置模型，无法自动判断是否需要先确认，已直接发送；配置模型后模糊/高风险任务会先反问"
 		return resp, nil
 	}
-	res, err := svc.modelAssess(ctx, goal, svc.assessContext(goal, sessionID, extraContext))
+	assessCtx, cancel := context.WithTimeout(ctx, assessModelTimeout)
+	defer cancel()
+	res, err := svc.modelAssess(assessCtx, goal, svc.assessContext(goal, sessionID, extraContext))
 	if err != nil {
 		slog.Warn("interview 自动反问评估失败，降级直接执行", "err", err)
 		resp := direct("评估失败，直接执行")
