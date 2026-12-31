@@ -316,7 +316,7 @@ function UserBubble({ data }: { data: UserMessageData }) {
             <button
               type="button"
               onClick={() => void rollbackToTurn(data.turnIndex)}
-              title="回退到此轮次之前"
+              title="回退：删除这条及之后的对话，原文放回输入框可改后重发"
               className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 opacity-0 transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--accent)] group-hover:opacity-100 cursor-pointer"
             >
               <History className="h-3 w-3" /> 回退
@@ -714,7 +714,7 @@ function ChatErrorCard({ data }: { data: AssistantTurnData }) {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void retryMessage(data.id, data.promptForRetry || '')}
+              onClick={() => void retryMessage(data.id, data.promptForRetry || '', data.turnIndex)}
               className="mt-2.5 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--accent)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--accent-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <RotateCcw className="h-3.5 w-3.5" />
@@ -880,7 +880,7 @@ function AssistantBubble({ data }: { data: AssistantTurnData }) {
             {data.promptForRetry && !busy && data.status !== 'error' && !isBlankTurn(data) && (
               <button
                 type="button"
-                onClick={() => void retryMessage(data.id, data.promptForRetry || '')}
+                onClick={() => void retryMessage(data.id, data.promptForRetry || '', data.turnIndex)}
                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <RotateCcw className="h-3 w-3" />

@@ -69,8 +69,8 @@ export interface UIContextValue {
   setNewSessionModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   deleteSessionTarget: SessionItem | null;
   setDeleteSessionTarget: React.Dispatch<React.SetStateAction<SessionItem | null>>;
-  composerDraftInsert: { text: string; seq: number } | null;
-  insertIntoComposer: (text: string) => void;
+  composerDraftInsert: { text: string; seq: number; replace?: boolean } | null;
+  insertIntoComposer: (text: string, opts?: { replace?: boolean }) => void;
   /** 对话流预览卡片「在右侧面板打开」时请求 ArtifactPane 定位的代码块 */
   requestedArtifact: { content: string; seq: number } | null;
   previewArtifactCode: (code: string) => void;
@@ -171,7 +171,7 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [newSessionModalOpen, setNewSessionModalOpen] = useState(false);
   const [deleteSessionTarget, setDeleteSessionTarget] = useState<SessionItem | null>(null);
-  const [composerDraftInsert, setComposerDraftInsert] = useState<{ text: string; seq: number } | null>(null);
+  const [composerDraftInsert, setComposerDraftInsert] = useState<{ text: string; seq: number; replace?: boolean } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -406,8 +406,8 @@ export function UIProvider({ children }: { children: React.ReactNode }) {
       .catch(() => {});
   }, []);
 
-  const insertIntoComposer = useCallback((text: string) => {
-    setComposerDraftInsert((prev) => ({ text, seq: (prev?.seq || 0) + 1 }));
+  const insertIntoComposer = useCallback((text: string, opts?: { replace?: boolean }) => {
+    setComposerDraftInsert((prev) => ({ text, seq: (prev?.seq || 0) + 1, replace: opts?.replace }));
   }, []);
 
   const [requestedArtifact, setRequestedArtifact] = useState<{ content: string; seq: number } | null>(null);

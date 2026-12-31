@@ -31,7 +31,7 @@ export interface StreamSliceDeps
       WorkbenchContextValue,
       'caps' | 'callNative' | 'currentSessionId' | 'loadSessions' | 'registerChatBridge' | 'previewFile'
     >,
-    Pick<UIContextValue, 'appSettings'> {
+    Pick<UIContextValue, 'appSettings' | 'insertIntoComposer'> {
   /** 非当前会话的主动消息缓冲（notice 域写入，历史加载时并入）。 */
   proactiveBufferRef: MutableRefObject<Map<string, ProactiveMessageData[]>>;
 }
@@ -49,6 +49,7 @@ export function useStreamSlice(deps: StreamSliceDeps) {
     registerChatBridge,
     previewFile,
     appSettings,
+    insertIntoComposer,
     proactiveBufferRef,
   } = deps;
 
@@ -197,25 +198,40 @@ export function useStreamSlice(deps: StreamSliceDeps) {
     toast.success('已截取屏幕并添加到附件');
   }, [callNative]);
 
+  /**
+   * 回退语义（明确截断）：删除第 turnIndex 条用户消息及其后全部对话
+   * （后端上下文同步截断），原文放回输入框供改后重发——不是只藏 UI，
+   * 也不会自动重跑。turnIndex 全链路 0-based。
+   */
   const rollbackToTurn = useCallback(
-    async (turnIndex: number) => {
-      if (busy) {
+    async (turnIndex: number, opts?: { skipConfirm?: boolean; skipDraft?: boolean }) => {
+      if (busyRef.current) {
         toast.info('当前有任务正在执行，请先停止');
-        return;
+        return false;
+      }
+      if (
+        !opts?.skipConfirm &&
+        !window.confirm('回退将删除这条消息及之后的全部对话，原文放回输入框。继续？')
+      ) {
+        return false;
       }
       try {
         const res = await api.rollbackSession(turnIndex);
         if (res.entries) {
           setEntries(res.entries);
+          turnIdxRef.current = res.entries.filter((e) => e.kind === 'user').length;
         } else if (currentSessionId) {
           await loadSessionMessages(currentSessionId);
         }
-        toast.success('已回退到该轮次');
+        if (!opts?.skipDraft && res.content) insertIntoComposer(res.content, { replace: true });
+        toast.success('已回退：该条及之后的对话已删除，原文已放回输入框');
+        return true;
       } catch (e) {
         toast.error('回退失败: ' + (e as Error).message);
+        return false;
       }
     },
-    [busy, currentSessionId, loadSessionMessages]
+    [currentSessionId, insertIntoComposer, loadSessionMessages]
   );
 
   const uploadFiles = useCallback(async (files: File[]) => {
@@ -352,8 +368,8 @@ export function useStreamSlice(deps: StreamSliceDeps) {
     (text: string, atts: Attachment[] = [], phase: SendPhase = 'sending') => {
       const id = `u_opt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const count = entriesRef.current.filter((e) => e.kind === 'user').length;
-      turnIdxRef.current = Math.max(turnIdxRef.current, count) + 1;
-      const turnIndex = turnIdxRef.current;
+      const turnIndex = Math.max(turnIdxRef.current, count);
+      turnIdxRef.current = turnIndex + 1;
       setEntries((prev) => [...prev, makeOptimisticEntry(id, text, atts, turnIndex, phase)]);
       return id;
     },
@@ -451,6 +467,7 @@ export function useStreamSlice(deps: StreamSliceDeps) {
             data: {
               id: activeTurnId,
               promptForRetry: text,
+              turnIndex: Math.max(0, turnIdxRef.current - 1),
               reasoning: '',
               content: '',
               toolGroups: [],
@@ -501,13 +518,32 @@ export function useStreamSlice(deps: StreamSliceDeps) {
     [addOptimisticUser, attachments, confirmOptimisticUser, masterMode, removeOptimisticUser, resetSteps, setOptimisticPhaseById]
   );
 
-  /** 原地重试失败回合：同一会话、同一条目，不走反问评估、不新建对话。 */
+  /**
+   * 任意一条可重试：最后一条原地重跑；非最后一条先回退截断到该轮
+   * （删其后对话，确认后）再重发同一 prompt，上下文与 UI 一致，
+   * 不会出现旧对话还在、回复却接在末尾的错位。
+   */
   const retryMessage = useCallback(
-    async (entryId: string, prompt: string) => {
+    async (entryId: string, prompt: string, turnIndex?: number) => {
       if (!prompt.trim()) return;
+      if (busyRef.current) {
+        toast.info('已有对话正在生成中，等它完成或先停止后再重试');
+        return;
+      }
+      const idx = entriesRef.current.findIndex(
+        (e) => e.kind === 'assistant' && e.data.id === entryId
+      );
+      const hasLater = idx >= 0 && entriesRef.current.slice(idx + 1).length > 0;
+      if (hasLater && turnIndex !== undefined && turnIndex >= 0) {
+        if (!window.confirm('重试这条将删除它之后的全部对话并从这里重跑。继续？')) return;
+        const ok = await rollbackToTurn(turnIndex, { skipConfirm: true, skipDraft: true });
+        if (!ok) return;
+        await dispatchSend(prompt);
+        return;
+      }
       await dispatchSend(prompt, { retryEntryId: entryId });
     },
-    [dispatchSend]
+    [dispatchSend, rollbackToTurn]
   );
 
   // 有文件产出才唤起右栏预览：回合刚完成且工具产出了文件时自动打开，

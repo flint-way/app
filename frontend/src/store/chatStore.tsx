@@ -70,6 +70,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     registerChatBridge: wb.registerChatBridge,
     previewFile: wb.previewFile,
     appSettings,
+    insertIntoComposer,
     proactiveBufferRef,
   });
   const presenter = usePresenterSlice();

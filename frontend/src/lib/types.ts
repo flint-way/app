@@ -111,6 +111,8 @@ export type TurnSegment =
 export interface AssistantTurnData {
   id: string;
   promptForRetry?: string;
+  /** 对应用户轮次 0-based 索引，任意条重试/回退定位用。 */
+  turnIndex?: number;
   reasoning: string;
   content: string;
   toolGroups: ToolGroup[];

@@ -203,7 +203,7 @@ export function ComposerDock({ centered = false }: { centered?: boolean } = {}) 
   // External insertion (e.g. from @引用到对话 or Extensions createPrompt)
   useEffect(() => {
     if (!composerDraftInsert) return;
-    setInput((prev) => (prev ? `${prev} ${composerDraftInsert.text}` : composerDraftInsert.text));
+    setInput((prev) => (composerDraftInsert.replace ? composerDraftInsert.text : prev ? `${prev} ${composerDraftInsert.text}` : composerDraftInsert.text));
     textareaRef.current?.focus();
   }, [composerDraftInsert]);
 

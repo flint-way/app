@@ -32,7 +32,7 @@ export const sessionsApi = {
   deleteSession: (id: string) =>
     request<{ ok: boolean }>('DELETE', '/api/sessions', { id }),
   rollbackSession: (turnIndex: number) =>
-    request<{ ok: boolean; messages?: ViewMessage[]; entries?: ChatEntry[] }>('POST', '/api/sessions/rollback', { turn_index: turnIndex }),
+    request<{ ok: boolean; content?: string; messages?: ViewMessage[]; entries?: ChatEntry[] }>('POST', '/api/sessions/rollback', { turn_index: turnIndex }),
   // FS & Workspace
   getFSTree: (path = '.', depth = 2) =>
     request<{ nodes: FSNode[] }>('GET', `/api/fs/tree?path=${encodeURIComponent(path)}&depth=${depth}`),

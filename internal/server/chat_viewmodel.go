@@ -51,13 +51,15 @@ type ToolGroupVM struct {
 
 // AssistantTurnVM 对应前端 AssistantTurnData。
 type AssistantTurnVM struct {
-	ID         string        `json:"id"`
-	Reasoning  string        `json:"reasoning"`
-	Content    string        `json:"content"`
-	ToolGroups []ToolGroupVM `json:"toolGroups"`
-	Retries    []any         `json:"retries"`
-	Status     string        `json:"status"`
-	StartedAt  int64         `json:"startedAt"`
+	ID             string        `json:"id"`
+	PromptForRetry string        `json:"promptForRetry,omitempty"`
+	TurnIndex      int           `json:"turnIndex"`
+	Reasoning      string        `json:"reasoning"`
+	Content        string        `json:"content"`
+	ToolGroups     []ToolGroupVM `json:"toolGroups"`
+	Retries        []any         `json:"retries"`
+	Status         string        `json:"status"`
+	StartedAt      int64         `json:"startedAt"`
 }
 
 // ToolMeta 返回工具的中文标签与分类，供前端与扩展中心共用。
@@ -252,7 +254,9 @@ func intPtrIfPos(v int) *int {
 // BuildChatEntries 将会话历史消息归组为前端可直接渲染的 ChatEntryVM 列表。
 func BuildChatEntries(msgs []agent2.Message) []ChatEntryVM {
 	out := make([]ChatEntryVM, 0, len(msgs))
-	userTurnCount := 0
+	userTurnCount := 0 // 下一条用户消息的 0-based 轮次索引（与 core RollbackToUserTurn 同口径）
+	lastUserText := ""
+	lastUserTurn := -1
 	var pending *AssistantTurnVM
 	now := time.Now().UnixMilli()
 
@@ -289,6 +293,8 @@ func BuildChatEntries(msgs []agent2.Message) []ChatEntryVM {
 			}
 		case "user":
 			flush()
+			lastUserText = m.Message
+			lastUserTurn = userTurnCount
 			userTurnCount++
 			atts := m.Attachments
 			if atts == nil {
@@ -300,7 +306,7 @@ func BuildChatEntries(msgs []agent2.Message) []ChatEntryVM {
 					ID:          fmt.Sprintf("hist_u_%d", i),
 					Content:     m.Message,
 					Attachments: atts,
-					TurnIndex:   userTurnCount,
+					TurnIndex:   lastUserTurn,
 				},
 			})
 		case "assistant":
@@ -310,11 +316,13 @@ func BuildChatEntries(msgs []agent2.Message) []ChatEntryVM {
 			}
 			if pending == nil {
 				pending = &AssistantTurnVM{
-					ID:         fmt.Sprintf("hist_a_%d", i),
-					ToolGroups: []ToolGroupVM{},
-					Retries:    []any{},
-					Status:     "done",
-					StartedAt:  now,
+					ID:             fmt.Sprintf("hist_a_%d", i),
+					PromptForRetry: lastUserText,
+					TurnIndex:      lastUserTurn,
+					ToolGroups:     []ToolGroupVM{},
+					Retries:        []any{},
+					Status:         "done",
+					StartedAt:      now,
 				}
 			}
 			if m.Reasoning != "" {

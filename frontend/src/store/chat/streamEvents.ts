@@ -205,8 +205,10 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
         const injAtts = payload.attachments || [];
         const nextTurnId = `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         activeTurnIdRef.current = nextTurnId;
+        const injTurnIndex = reconciled
+          ? Math.max(0, turnIdxRef.current - 1)
+          : turnIdxRef.current;
         if (!reconciled) turnIdxRef.current += 1;
-        const injTurnIndex = turnIdxRef.current;
         setEntries((prev) => [
           // 排队注入新回合开始：之前全部 streaming 条目收尾
           // （不只 active 那条，防 busy 被提前清掉时旧条目残留转圈）。
@@ -232,6 +234,7 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
             data: {
               id: nextTurnId,
               promptForRetry: msg,
+              turnIndex: injTurnIndex,
               reasoning: '',
               content: '',
               toolGroups: [],
@@ -284,14 +287,15 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
               next.splice(0, next.length, ...rec.entries);
               return;
             }
+            const preTurnIndex = turnIdxRef.current;
             turnIdxRef.current += 1;
             next.push({
               kind: 'user',
               data: {
-                id: it.id ? `u_pre_${it.id}` : `u_pre_${Date.now()}_${turnIdxRef.current}`,
+                id: it.id ? `u_pre_${it.id}` : `u_pre_${Date.now()}_${preTurnIndex}`,
                 content: it.message as string,
                 attachments: [],
-                turnIndex: turnIdxRef.current,
+                turnIndex: preTurnIndex,
               },
             });
           });
@@ -300,6 +304,7 @@ export function useChatStreamEvents(deps: ChatStreamEventsDeps) {
             data: {
               id: nextTurnId,
               promptForRetry: fresh[fresh.length - 1].message as string,
+              turnIndex: Math.max(0, turnIdxRef.current - 1),
               reasoning: '',
               content: '',
               toolGroups: [],
