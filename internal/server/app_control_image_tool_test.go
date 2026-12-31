@@ -191,7 +191,7 @@ func TestGenerateImageSuccessAndUnsupported(t *testing.T) {
 	}))
 	defer ts404.Close()
 	tool404 := &imageGenTool{srv: srv, baseURLOverride: ts404.URL}
-	_, err = tool404.Execute(context.Background(), `{"prompt":"画只猫"}`)
+	_, err = tool404.Execute(context.Background(), `{"prompt":"画只猫","source":"provider"}`)
 	if err == nil || !strings.Contains(err.Error(), "不支持") ||
 		!strings.Contains(err.Error(), "gpt-image-1") ||
 		!strings.Contains(err.Error(), "model not found") {
@@ -200,7 +200,7 @@ func TestGenerateImageSuccessAndUnsupported(t *testing.T) {
 
 	// Anthropic 原生端点直接人话报错。
 	toolAnt := &imageGenTool{srv: srv, baseURLOverride: "https://api.anthropic.com"}
-	_, err = toolAnt.Execute(context.Background(), `{"prompt":"画只猫"}`)
+	_, err = toolAnt.Execute(context.Background(), `{"prompt":"画只猫","source":"provider"}`)
 	if err == nil || !strings.Contains(err.Error(), "Anthropic") {
 		t.Fatalf("anthropic should error humanly, got: %v", err)
 	}

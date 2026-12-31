@@ -70,7 +70,7 @@ var Manifest = []Capability{
 		Usage: "能读写文件、跑命令、查资料、上网搜索、操作电脑（开关软件、体检、找文件、读 Word/Excel/PPT/PDF、截屏等）；输入区可加附件、导入剪贴板、截屏提问，@ 引用文件、/ 唤出指令，底部可切换模型与权限模式"},
 	{ID: "image-gen", Name: "生成图片", Category: "对话与做事", Anchor: "ComposerDock",
 		Entry: "中栏对话里直接说「画一张…」（generate_image 工具）",
-		Usage: "走当前模型供应商的 OpenAI 兼容 images 接口生成图片，保存到工作区 generated-images/，生成后自动打开右栏「预览」看图、对话内也内嵌缩略图可点开大图。用户让助理画图时必须调用 generate_image 真正生成，绝不能说没有生成图片的工具；供应商/模型不支持时工具会返回人话错误，如实转达并建议换支持图片的供应商/模型（如 gpt-image-1、dall-e-3）"},
+		Usage: "多图片源生成图片并下载保存到工作区 generated-images/，生成后自动打开右栏「预览」看图、对话内也内嵌缩略图可点开大图（不是只拼链接让用户自己开）。默认 source=auto：先走当前模型供应商的 OpenAI 兼容 images 接口，供应商不支持时自动降级 Pollinations 免费源（image.pollinations.ai，无需注册/API Key）下载出图；用户指定 Pollinations/免费源时用 source=pollinations（模型 flux/turbo，免费源有频率限制）；还支持 source=custom 自定义图片源（环境变量 IMAGE_URL_TEMPLATE 模板）。用户让助理画图时必须调用 generate_image 真正生成，绝不能说没有生成图片的工具、只能拼链接、注册不了自定义工具或做不了；失败时如实转达工具的人话错误"},
 	{ID: "clipboard", Name: "剪贴板读写", Category: "对话与做事", Anchor: "ClipboardPane",
 		Entry: "中栏对话里直接说「看看我复制了什么」「把这段复制到剪贴板」（clipboard 工具）；历史记录在设置→高级→剪贴板历史、Alt+Shift+V 速开",
 		Usage: "clipboard action=read/write 读写剪贴板文本，read_image 把剪贴板图片存为 PNG 文件、write_image 把本地图片写入剪贴板供粘贴（Windows/macOS，Linux 图片明确降级）。用户让助理读/写剪贴板时必须直接调用，绝不能说做不了、没有剪贴板工具或让用户自己复制粘贴"},
