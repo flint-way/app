@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -348,17 +349,52 @@ func BuildChatEntries(msgs []agent2.Message) []ChatEntryVM {
 	return out
 }
 
+// isWindowsPath 判断路径是否为 Windows 盘符/UNC 形式。这类路径在
+// 非 Windows 平台上 filepath 不认反斜杠分隔符，需单独归一化，
+// 否则拖拽引用在 Linux/macOS 上会原样带反斜杠且相对化失败。
+func isWindowsPath(p string) bool {
+	if strings.HasPrefix(p, `\\`) {
+		return true
+	}
+	return len(p) >= 3 &&
+		((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) &&
+		p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+}
+
+// normalizeDroppedPath 把拖拽路径归一化为正斜杠形式：Windows 路径
+// 按 Windows 语义处理反斜杠，其余走本机 filepath（POSIX 文件名
+// 中的反斜杠是合法字符，不动）。
+func normalizeDroppedPath(p string) string {
+	if isWindowsPath(p) {
+		slash := strings.ReplaceAll(p, `\`, "/")
+		if strings.HasPrefix(slash, "//") { // UNC：保留双斜杠前缀，path.Clean 会压成单斜杠
+			return "//" + strings.TrimPrefix(path.Clean(slash), "/")
+		}
+		return path.Clean(slash)
+	}
+	return filepath.ToSlash(filepath.Clean(p))
+}
+
 // FormatDroppedPathRefs 将拖拽进窗口的本地路径归一化为输入框 @引用 字符串。
 func FormatDroppedPathRefs(workDir string, paths []string) string {
 	if len(paths) == 0 {
 		return ""
 	}
-	wdNorm := strings.TrimRight(filepath.ToSlash(filepath.Clean(workDir)), "/")
-	wdLower := strings.ToLower(wdNorm)
+	wdNorm := strings.TrimRight(normalizeDroppedPath(workDir), "/")
+	// Windows 路径大小写不敏感；POSIX 路径必须精确匹配，
+	// 不能把仅大小写不同的目录误判为工作目录内。
+	wdCmp := wdNorm
+	if isWindowsPath(workDir) {
+		wdCmp = strings.ToLower(wdNorm)
+	}
 	refs := make([]string, 0, len(paths))
 	for _, p := range paths {
-		norm := filepath.ToSlash(filepath.Clean(p))
-		if wdLower != "" && strings.HasPrefix(strings.ToLower(norm), wdLower+"/") {
+		norm := normalizeDroppedPath(p)
+		cmp := norm
+		if isWindowsPath(p) {
+			cmp = strings.ToLower(norm)
+		}
+		if wdCmp != "" && strings.HasPrefix(cmp, wdCmp+"/") {
 			refs = append(refs, "@"+norm[len(wdNorm)+1:])
 		} else {
 			refs = append(refs, "@"+norm)

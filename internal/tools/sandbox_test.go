@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -66,10 +67,24 @@ func TestRunCommandRejectsPathCommand(t *testing.T) {
 }
 
 func TestRunCommandSplitsInlineArgsSafely(t *testing.T) {
+	// 选本机 PATH 上真有的白名单工具验证内联拆分：写死 go 时，
+	// go 不在 PATH（如仅装在 ~/workspace/tools）或位于 Linux
+	// bwrap 沙箱未绑定的目录（只绑 /usr、/bin、/lib）都会误报失败。
+	tool := ""
+	for _, cand := range []string{"git", "go"} {
+		if _, err := exec.LookPath(cand); err == nil {
+			tool = cand
+			break
+		}
+	}
+	if tool == "" {
+		t.Skip("PATH 上无 git/go，跳过内联参数执行验证")
+	}
 	rc := NewRunCommand(t.TempDir())
-	out, err := rc.Execute(context.Background(), `{"command":"go version"}`)
-	if err != nil || !strings.Contains(out, "go version") {
-		t.Fatalf("expected inline 'go version' to succeed, got out=%q err=%v", out, err)
+	payload, _ := json.Marshal(map[string]string{"command": tool + " version"})
+	out, err := rc.Execute(context.Background(), string(payload))
+	if err != nil || !strings.Contains(out, tool+" version") {
+		t.Fatalf("expected inline '%s version' to succeed, got out=%q err=%v", tool, out, err)
 	}
 
 	for _, bad := range []string{

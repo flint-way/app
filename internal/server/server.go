@@ -10,6 +10,7 @@ import (
 	"github.com/flint-way/app/internal/tools"
 	"github.com/flint-way/app/internal/ui"
 	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/presenter"
 	"github.com/flint-way/core/scheduler"
 	"io"
 	"log/slog"
@@ -98,6 +99,11 @@ type Server struct {
 	// 审批登记表（approval.go）：三类待审批统一登记，铃铛
 	// needs_approval 与过期广播据此，不借道桌宠状态。
 	approvals map[string]approvalEntry
+	// presenter 投影（presenter_projection.go）：双视图槽活投影 +
+	// 快照路径（仅测试注入 presenterPath）。
+	presenterOnce sync.Once
+	presenterSt   *presenterState
+	presenterPath string
 	// 审批等待时长覆盖（0 = 默认；仅测试注入短时长验过期）。
 	confirmTimeout time.Duration
 	planTimeout    time.Duration
@@ -458,6 +464,7 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 			s.confirms[cid] = confirmEntry{toolName: call.Function.Name, tier: risk.Tier, ch: ch}
 			s.confirmMu.Unlock()
 			s.registerApproval(entry)
+			s.presenterConfirmRequested(entry, call, risk)
 
 			s.emitInteractiveEvent("confirm", map[string]interface{}{
 				"confirm_id":      cid,
@@ -494,13 +501,20 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 			select {
 			case dec := <-ch:
 				s.unregisterApproval(cid)
+				if dec.Approved {
+					s.presenterApprovalResolved(cid, presenter.ApprovalApproved, dec.Reason, dec.AlwaysAllow)
+				} else {
+					s.presenterApprovalResolved(cid, presenter.ApprovalRejected, dec.Reason, false)
+				}
 				return dec.Approved, dec.Reason
 			case <-confirmCtx.Done():
 				cleanup()
+				s.presenterApprovalResolved(cid, presenter.ApprovalCancelled, "运行已中断或被新指令接管", false)
 				s.broadcastApprovalExpired(entry, "interrupted")
 				return false, "运行已中断或被新指令接管"
 			case <-time.After(time.Until(entry.ExpiresAt)):
 				cleanup()
+				s.presenterApprovalResolved(cid, presenter.ApprovalTimedOut, "审批超时", false)
 				s.broadcastApprovalExpired(entry, "timeout")
 				return false, "审批超时"
 			}
@@ -518,6 +532,7 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 			s.planApprovals[pid] = ch
 			s.confirmMu.Unlock()
 			s.registerApproval(entry)
+			s.presenterPlanRequested(entry, plan)
 
 			s.emitInteractiveEvent("plan", map[string]interface{}{
 				"plan_id":    pid,
@@ -541,13 +556,20 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 			select {
 			case dec := <-ch:
 				s.unregisterApproval(pid)
+				if dec.Approved {
+					s.presenterApprovalResolved(pid, presenter.ApprovalApproved, dec.Feedback, false)
+				} else {
+					s.presenterApprovalResolved(pid, presenter.ApprovalRejected, dec.Feedback, false)
+				}
 				return dec.Approved, dec.Feedback
 			case <-planCtx.Done():
 				cleanup()
+				s.presenterApprovalResolved(pid, presenter.ApprovalCancelled, "运行已中断", false)
 				s.broadcastApprovalExpired(entry, "interrupted")
 				return false, "运行已中断"
 			case <-time.After(time.Until(entry.ExpiresAt)):
 				cleanup()
+				s.presenterApprovalResolved(pid, presenter.ApprovalTimedOut, "规划审批超时", false)
 				s.broadcastApprovalExpired(entry, "timeout")
 				return false, "规划审批超时"
 			}
@@ -569,6 +591,7 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 			s.askUsers[aid] = ch
 			s.confirmMu.Unlock()
 			s.registerApproval(entry)
+			s.presenterAskRequested(entry, askReq)
 
 			s.emitInteractiveEvent("ask_user", map[string]interface{}{
 				"ask_id":     aid,
@@ -591,13 +614,16 @@ func (s *Server) newInteractionHandler() agent2.InteractionHandler {
 			select {
 			case resp := <-ch:
 				s.unregisterApproval(aid)
+				s.presenterAskResolved(aid, presenter.AskAnswered, resp.Answers)
 				return resp, nil
 			case <-askCtx.Done():
 				cleanup()
+				s.presenterAskResolved(aid, presenter.AskCancelled, nil)
 				s.broadcastApprovalExpired(entry, "interrupted")
 				return agent2.AskUserResponse{}, askCtx.Err()
 			case <-time.After(time.Until(entry.ExpiresAt)):
 				cleanup()
+				s.presenterAskResolved(aid, presenter.AskCancelled, nil)
 				s.broadcastApprovalExpired(entry, "timeout")
 				return agent2.AskUserResponse{}, fmt.Errorf("等待用户回答超时")
 			}

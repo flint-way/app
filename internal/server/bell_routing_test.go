@@ -13,6 +13,11 @@ import (
 // 不发 proactive:message 进任何对话，带自动分析 prompt，点击开新对话用。
 func TestBellRoutingGlobalOnlyBell(t *testing.T) {
 	srv := newInteractionTestServer(t)
+	// 钉白天时钟：23:00-07:00 免打扰时段投递会被抑制，
+	// 不钉时钟则本测试在夜间跑会测不到路由本身。
+	srv.proactiveNow = func() time.Time {
+		return time.Date(2026, 12, 28, 10, 0, 0, 0, time.Local)
+	}
 	var events []string
 	srv.eventSinkMu.Lock()
 	srv.eventSink = func(name string, data any) { events = append(events, name) }
@@ -58,6 +63,10 @@ func TestBellRoutingGlobalOnlyBell(t *testing.T) {
 // （proactive:message 带 source_conversation_id），读状态单条计数。
 func TestBellRoutingSourcedDualDeliver(t *testing.T) {
 	srv := newInteractionTestServer(t)
+	// 同上钉白天时钟：夜间免打扰会抑制 proactive:message 双投。
+	srv.proactiveNow = func() time.Time {
+		return time.Date(2026, 12, 28, 10, 0, 0, 0, time.Local)
+	}
 	var payload map[string]any
 	srv.eventSinkMu.Lock()
 	srv.eventSink = func(name string, data any) {

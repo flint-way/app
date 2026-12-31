@@ -22,4 +22,5 @@ func (s *Server) registerChatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/upload", s.handleUpload)
 	mux.HandleFunc("POST /api/plan/approve", s.handlePlanApprove)
 	mux.HandleFunc("POST /api/ask_user", s.handleAskUserSubmit)
+	mux.HandleFunc("GET /api/presenter/view", s.handlePresenterView)
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	agent2 "github.com/flint-way/core/agent"
+	"github.com/flint-way/core/presenter"
 	"io"
 	"log/slog"
 	"mime"
@@ -108,6 +109,7 @@ func (s *Server) handleChatQueue(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "不支持的队列模式"})
 		return
 	}
+	s.presenterQueued(item)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"queued":  s.agent.QueuedCount(),
 		"id":      item.ID,
@@ -156,6 +158,7 @@ func (s *Server) handleChatPreempt(w http.ResponseWriter, r *http.Request) {
 	// InputModePreempt 入队，loop 消费后改向重新回答；审批等待的
 	// confirmCtx 随 step 取消而释放。未在运行时仅入队（preempted=false）。
 	item, preempted := s.agent.Preempt(req.Message, req.Attachments)
+	s.presenterQueued(item)
 	if preempted {
 		s.SetPetState("thinking", "收到，立刻改向…", "", "")
 	}
@@ -229,6 +232,7 @@ func (s *Server) chatRunActive() (id string, cancelled bool) {
 
 func (s *Server) handleChatQueueClear(w http.ResponseWriter, r *http.Request) {
 	s.agent.ClearQueuedInputs()
+	s.presenterQueueCleared()
 	writeJSON(w, http.StatusOK, map[string]interface{}{"queued": 0})
 }
 
@@ -369,9 +373,13 @@ func (s *Server) runChatStream(
 				sendEvent("reasoning", map[string]string{"text": chunk})
 			}
 		case agent2.EventSteps:
+			if steps, ok := ev.Data.([]agent2.TaskStep); ok {
+				s.presenterSteps(steps)
+			}
 			sendEvent("steps", map[string]interface{}{"steps": ev.Data})
 		case agent2.EventInputInjected:
 			if in, ok := ev.Data.(agent2.QueuedInput); ok {
+				s.presenterInjected(in)
 				sendEvent("injected", injectedEventPayload(in))
 			}
 		case agent2.EventFailover:
@@ -399,16 +407,23 @@ func (s *Server) runChatStream(
 		case agent2.EventTodo:
 			sendEvent("todo", ev.Data)
 		case agent2.EventRunState:
+			if st, ok := ev.Data.(agent2.RunStatus); ok {
+				s.presenterRunState(st)
+			}
 			sendEvent("run_state", ev.Data)
 		case agent2.EventQueue:
 			sendEvent("queue", ev.Data)
 		case agent2.EventPreempt:
+			if data, ok := ev.Data.(agent2.PreemptEventData); ok {
+				s.presenterPreempted(data)
+			}
 			sendEvent("preempt", ev.Data)
 		case agent2.EventQueueDeferred:
 			// 本轮结束但排队消息未被消费（模型错误/中断/预算等）：
 			// core 已把剩余项随事件回吐且仍留在队列里，前端据此
 			// 保留排队提示（不丢），下一轮发送时一并续跑。
 			if data, ok := ev.Data.(agent2.QueueDeferredEventData); ok {
+				s.presenterQueueDeferred(data)
 				sendEvent("queue_deferred", queueDeferredPayload(data))
 			}
 		case agent2.EventTrace:
@@ -437,6 +452,7 @@ func (s *Server) runChatStream(
 	s.chatRunCancel = cancel
 	s.chatRunCtx = ctx
 	s.chatRunMu.Unlock()
+	s.startPresenterTurn(s.agent.CurrentSessionID(), chatRunID)
 	unregisterBell := s.registerBellRun(BellRunning{
 		ID:        chatRunID,
 		Title:     truncateRunes(message, 60),
@@ -510,6 +526,22 @@ func (s *Server) runChatStream(
 		if time.Since(runStarted) >= 30*time.Second {
 			s.addNotice("chat_done", "对话任务已完成", truncateRunes(message, 80), s.agent.CurrentSessionID())
 		}
+	}
+	// presenter 终局：错误卡（人话+建议+原始引用）与轮次结局
+	// 走投影下发，前端错误卡薄渲染；chat:error 保留兼容旧客户端。
+	switch {
+	case blankTurn:
+		s.presenterErrorRaised(chatRunID, emptyChatErrorInfo())
+		s.presenterTurnFinished(presenter.OutcomeModelError, "empty_response")
+	case err != nil && stoppedByUser:
+		s.presenterErrorRaised(chatRunID, classifyChatError(err))
+		s.presenterTurnFinished(presenter.OutcomeInterrupted, "用户停止")
+	case err != nil:
+		info := classifyChatError(err)
+		s.presenterErrorRaised(chatRunID, info)
+		s.presenterTurnFinished(presenter.OutcomeModelError, info.Category)
+	default:
+		s.presenterTurnFinished(presenter.OutcomeCompleted, "")
 	}
 	sendEvent("metrics", s.agent.GetMetrics())
 	sendEvent("context", map[string]int{

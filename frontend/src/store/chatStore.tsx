@@ -3,6 +3,7 @@ import { useUIStore } from './uiStore';
 import { useWorkbenchStore } from './workbenchStore';
 import { useStreamSlice } from './chat/streamSlice';
 import { useApprovalSlice } from './chat/approvalSlice';
+import { usePresenterSlice } from './chat/presenterSlice';
 import { useInterviewSlice } from './chat/interviewSlice';
 import { useNoticeSlice } from './chat/noticeSlice';
 import { useChatStreamEvents } from './chat/streamEvents';
@@ -70,7 +71,9 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     appSettings,
     proactiveBufferRef,
   });
+  const presenter = usePresenterSlice();
   const approval = useApprovalSlice({
+    presenter,
     setEntries: stream.setEntries,
     setSessionAllowed: wb.setSessionAllowed,
     setFastL1Granted: wb.setFastL1Granted,
@@ -100,7 +103,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
   });
   useChatStreamEvents({
     stream,
-    approval,
+    presenter,
     loadChanges: wb.loadChanges,
     loadFileTree: wb.loadFileTree,
     loadSessions: wb.loadSessions,

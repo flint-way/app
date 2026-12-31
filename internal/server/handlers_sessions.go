@@ -1,8 +1,6 @@
 package server
 
 import (
-	"encoding/json"
-	"errors"
 	agent2 "github.com/flint-way/core/agent"
 	"net/http"
 	"os"
@@ -38,7 +36,9 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		if sessionPlaceholderTitle(se.Title) {
 			if t := deriveSessionTitle(se.Messages); t != "" {
 				se.Title = t
-				_ = s.writeSessionFile(se)
+				// List 返回副本，必须经 UpdateTitle 写回 store（内存+文件），
+				// 直写会话文件不会更新 store，下次列表仍是占位标题。
+				_ = s.agent.MemoryStore.UpdateTitle(se.ID, t)
 			}
 		}
 		// 过滤每次启动由核心新建的空占位会话（非当前会话、无对话内容）。
@@ -280,20 +280,6 @@ func (s *Server) emitSessionsUpdate() {
 	s.emitWailsEvent("sessions:update", map[string]any{"current": current})
 }
 
-// writeSessionFile 把会话写回核心会话目录（保持 UpdatedAt 不变，用于重命名与自动标题）。
-func (s *Server) writeSessionFile(se *agent2.Session) error {
-	if se == nil || s.agent.MemoryStore == nil {
-		return errors.New("会话存储未启用")
-	}
-	raw, err := json.MarshalIndent(se, "", "  ")
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(s.agent.MemoryStore.Dir, se.ID+".json")
-	// tmp+rename 原子替换，失败直接报错，绝不回退直写会话文件。
-	return s.writeFileAtomically(path, raw, 0o600) // 会话含对话全文，私有文件
-}
-
 func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID    string `json:"id"`
@@ -320,8 +306,9 @@ func (s *Server) handleRenameSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]interface{}{"error": "会话不存在"})
 		return
 	}
-	se.Title = title
-	if err := s.writeSessionFile(se); err != nil {
+	// Get 返回副本，改 se.Title 只改副本；UpdateTitle 才更新 store
+	// 内存+会话文件（且保留 UpdatedAt，不打乱列表排序）。
+	if err := s.agent.MemoryStore.UpdateTitle(se.ID, title); err != nil {
 		writeInternalError(w, "重命名会话失败", err)
 		return
 	}
