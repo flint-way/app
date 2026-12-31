@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/charmbracelet/log v1.0.0
-	github.com/flint-way/core v0.0.0-20261231063841-d9b8da1c4884
+	github.com/flint-way/core v0.0.0-20261231074107-4966f80f9fc7
 	github.com/joho/godotenv v1.5.1
 	github.com/wailsapp/wails/v3 v3.0.0
 	golang.org/x/sys v0.49.0
